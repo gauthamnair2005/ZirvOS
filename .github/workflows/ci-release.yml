@@ -1,0 +1,203 @@
+name: ZirvOS Build, Release & README Sync
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'crates/**'
+      - 'assets/**'
+      - 'scripts/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.github/workflows/ci-release.yml'
+    tags:
+      - 'v*'
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: 'Version bump mode (auto uses Conventional Commits / patch default)'
+        required: true
+        default: 'auto'
+        type: choice
+        options:
+          - auto
+          - patch
+          - minor
+          - major
+          - none
+      prerelease:
+        description: 'Mark GitHub Release as a pre-release'
+        required: false
+        default: false
+        type: boolean
+      force_release:
+        description: 'Force creating a release even if commit has no code diff'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: zirvos-automation-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  GIT_DEFAULT_HASH: sha256
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build-and-release:
+    name: Build UEFI/ELF & Auto-Release
+    runs-on: ubuntu-latest
+    if: github.actor != 'github-actions[bot]'
+
+    steps:
+      - name: Checkout repository (full history, SHA-256)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Determine release version & mode
+        id: ver
+        run: |
+          if [[ "${{ github.ref_type }}" == "tag" ]]; then
+            echo "should_release=true" >> "$GITHUB_OUTPUT"
+            echo "next_tag=${{ github.ref_name }}" >> "$GITHUB_OUTPUT"
+            echo "previous_tag=" >> "$GITHUB_OUTPUT"
+            echo "reason=manual-tag" >> "$GITHUB_OUTPUT"
+          elif [[ "${{ github.event_name }}" == "pull_request" ]]; then
+            echo "should_release=false" >> "$GITHUB_OUTPUT"
+            echo "next_tag=pr-${{ github.event.pull_request.number }}" >> "$GITHUB_OUTPUT"
+            echo "previous_tag=" >> "$GITHUB_OUTPUT"
+            echo "reason=pull-request" >> "$GITHUB_OUTPUT"
+          else
+            BUMP="${{ inputs.bump || 'auto' }}"
+            FORCE_FLAG=""
+            if [[ "${{ inputs.force_release }}" == "true" ]]; then
+              FORCE_FLAG="--force"
+            fi
+            python3 scripts/update_readme.py next-version \
+              --bump "$BUMP" \
+              $FORCE_FLAG \
+              --github-output "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install Rust bare-metal & UEFI targets
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+          rustup target add x86_64-unknown-uefi x86_64-unknown-none
+          rustc --version
+          cargo --version
+
+      - name: Install FAT32 UEFI disk imaging tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq dosfstools mtools zip
+
+      - name: Cache Cargo build artifacts
+        uses: actions/cache@v4
+        with:
+          path: |
+            target/x86_64-unknown-uefi
+            target/x86_64-unknown-none
+          key: ${{ runner.os }}-zirvos-target-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/**/Cargo.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-zirvos-target-
+
+      - name: Build all 5 ZirvOS targets & package UEFI image
+        run: |
+          chmod +x scripts/build-ci.sh
+          ./scripts/build-ci.sh "${{ steps.ver.outputs.next_tag }}" release
+
+      - name: Upload workflow build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: zirvos-${{ steps.ver.outputs.next_tag }}
+          path: build/dist/*
+          retention-days: 30
+
+      - name: Generate Release Notes
+        if: steps.ver.outputs.should_release == 'true'
+        run: |
+          python3 scripts/update_readme.py release-notes \
+            --tag "${{ steps.ver.outputs.next_tag }}" \
+            --prev-tag "${{ steps.ver.outputs.previous_tag }}" \
+            --manifest build/dist/build-manifest.json \
+            --checksums build/dist/SHA256SUMS.txt \
+            --output build/dist/RELEASE_NOTES.md
+
+      - name: Create GitHub Release & attach bootable images
+        if: steps.ver.outputs.should_release == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ steps.ver.outputs.next_tag }}"
+          PRERELEASE_FLAG=""
+          if [[ "${{ inputs.prerelease }}" == "true" ]]; then
+            PRERELEASE_FLAG="--prerelease"
+          fi
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Updating existing release $TAG..."
+            gh release upload "$TAG" \
+              build/dist/zirvos-* \
+              build/dist/SHA256SUMS.txt \
+              build/dist/build-manifest.json \
+              --clobber
+            gh release edit "$TAG" --notes-file build/dist/RELEASE_NOTES.md
+          else
+            echo "Publishing new release $TAG..."
+            gh release create "$TAG" \
+              build/dist/zirvos-* \
+              build/dist/SHA256SUMS.txt \
+              build/dist/build-manifest.json \
+              --target "${{ github.sha }}" \
+              --title "ZirvOS ${TAG}" \
+              --notes-file build/dist/RELEASE_NOTES.md \
+              $PRERELEASE_FLAG
+          fi
+
+      - name: Sync interactive README & animated telemetry strip
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        run: |
+          git fetch --tags origin || true
+          python3 scripts/update_readme.py sync-readme \
+            --manifest build/dist/build-manifest.json \
+            --tag "${{ steps.ver.outputs.next_tag }}"
+
+          if ! git diff --quiet -- README.md docs/assets/telemetry-strip.svg docs/build-manifest.json; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add README.md docs/assets/telemetry-strip.svg docs/build-manifest.json
+            git commit -m "chore(readme): sync telemetry and release ${{ steps.ver.outputs.next_tag }} [skip ci]"
+            git pull --rebase origin main
+            git push origin HEAD:main
+          else
+            echo "README and telemetry strip are already up to date."
+          fi
+
+      - name: Write GitHub Actions Job Summary
+        run: |
+          {
+            echo "## 🚀 ZirvOS Automated Build Summary"
+            echo ""
+            echo "- **Version Tag:** \`${{ steps.ver.outputs.next_tag }}\` (\`${{ steps.ver.outputs.reason }}\`)"
+            echo "- **Release Published:** \`${{ steps.ver.outputs.should_release }}\`"
+            echo ""
+            if [[ -f build/dist/RELEASE_NOTES.md ]]; then
+              cat build/dist/RELEASE_NOTES.md
+            else
+              echo "### Manifest"
+              echo '```json'
+              cat build/dist/build-manifest.json
+              echo '```'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -2,6 +2,7 @@
 param(
     [switch]$Release,
     [switch]$RunQemu,
+    [switch]$SyncReadme,
     [string]$Ram = "8G",
     [int]$Smp = 8,
     [int]$VramMb = 128,
@@ -80,6 +81,11 @@ try {
     Write-Host ""
     Write-Host "ZirvOS ESP image staged cleanly at: $EspDir" -ForegroundColor Green
     Get-ChildItem -Recurse $EspDir -File | Format-Table Name, Length, FullName -AutoSize
+
+    if ($SyncReadme) {
+        Write-Host "==> Syncing README telemetry & animated build card..." -ForegroundColor Cyan
+        & (Join-Path $RepoRoot "scripts\sync-readme.ps1") -RustRoot $RustRoot
+    }
 
     if ($RunQemu) {
         $qemu = Get-Command qemu-system-x86_64 -ErrorAction SilentlyContinue

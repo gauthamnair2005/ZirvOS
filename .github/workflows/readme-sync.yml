@@ -1,0 +1,52 @@
+name: Maintain Interactive README Telemetry
+
+on:
+  schedule:
+    # Weekly hygiene sync every Monday at 06:00 UTC
+    - cron: '0 6 * * 1'
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - 'README.md'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: zirvos-automation-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  GIT_DEFAULT_HASH: sha256
+
+jobs:
+  sync-readme:
+    name: Refresh README Telemetry & Release Table
+    runs-on: ubuntu-latest
+    if: github.actor != 'github-actions[bot]'
+
+    steps:
+      - name: Checkout repository (full tags, SHA-256)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Synchronize README stats, release table & animated SVG
+        run: |
+          python3 scripts/update_readme.py sync-readme
+
+      - name: Commit updated README & telemetry card if changed
+        run: |
+          if ! git diff --quiet -- README.md docs/assets/telemetry-strip.svg docs/build-manifest.json; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add README.md docs/assets/telemetry-strip.svg docs/build-manifest.json
+            git commit -m "chore(readme): refresh live codebase telemetry and release table [skip ci]"
+            git pull --rebase origin main
+            git push origin HEAD:main
+          else
+            echo "No telemetry drift detected; README is already in sync."
+          fi
