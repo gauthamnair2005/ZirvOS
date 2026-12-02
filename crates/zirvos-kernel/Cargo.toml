@@ -1,0 +1,14 @@
+[package]
+name = "zirvos-kernel"
+version.workspace = true
+edition.workspace = true
+description = "Zirvium — Non-POSIX capability-based hybrid x86_64 kernel for ZirvOS"
+
+[[bin]]
+name = "zirvium"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+zirvos-abi = { path = "../zirvos-abi" }

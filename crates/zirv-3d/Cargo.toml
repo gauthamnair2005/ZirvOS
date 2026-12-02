@@ -1,0 +1,16 @@
+[package]
+name = "zirv-3d"
+version.workspace = true
+edition.workspace = true
+description = "Zirv3D — Pure-Rust Z-Buffered 3D Graphics API & Rasterizer Pipeline for ZirvOS"
+
+[lib]
+name = "zirv_3d"
+path = "src/lib.rs"
+test = false
+bench = false
+
+[dependencies]
+zirvos-abi = { path = "../zirvos-abi" }
+zirv-shell = { path = "../zirv-shell" }
+zirv-flux = { path = "../zirv-flux" }

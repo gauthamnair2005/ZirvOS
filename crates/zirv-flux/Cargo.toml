@@ -1,0 +1,15 @@
+[package]
+name = "zirv-flux"
+version.workspace = true
+edition.workspace = true
+description = "ZirvFlux — High-FPS Ring-3 Userspace Graphics Driver & Transparent Theme Compositor for ZirvOS"
+
+[lib]
+name = "zirv_flux"
+path = "src/lib.rs"
+test = false
+bench = false
+
+[dependencies]
+zirvos-abi = { path = "../zirvos-abi" }
+zirv-shell = { path = "../zirv-shell" }

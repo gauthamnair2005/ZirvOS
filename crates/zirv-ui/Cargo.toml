@@ -1,0 +1,17 @@
+[package]
+name = "zirv-ui"
+version.workspace = true
+edition.workspace = true
+description = "ZirvUI — Default Ring-3 Desktop Environment & Window Compositor for ZirvOS"
+
+[[bin]]
+name = "zirv-ui"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+zirvos-abi = { path = "../zirvos-abi" }
+zirv-shell = { path = "../zirv-shell" }
+zirv-flux = { path = "../zirv-flux" }
+zirv-3d = { path = "../zirv-3d" }

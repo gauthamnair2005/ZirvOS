@@ -1,0 +1,8 @@
+/target/
+/build/
+**/*.rs.bk
+*.iso
+*.img
+*.efi
+*.elf
+*.log

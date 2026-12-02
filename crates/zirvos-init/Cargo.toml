@@ -1,0 +1,14 @@
+[package]
+name = "zirvos-init"
+version.workspace = true
+edition.workspace = true
+description = "Ring-3 userland bootstrap service for ZirvOS"
+
+[[bin]]
+name = "zirvos-init"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+zirvos-abi = { path = "../zirvos-abi" }

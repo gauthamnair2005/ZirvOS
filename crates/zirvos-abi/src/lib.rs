@@ -1,0 +1,68 @@
+//! ZirvOS / Zirvium Shared ABI (`#![no_std]`)
+//!
+//! Defines the non-POSIX capability model, structured status codes,
+//! 4-level x86_64 64 TiB virtual memory layout, syscall numbers,
+//! IPC/Pipe/Mouse/Framebuffer descriptors, and UEFI `BootInfo`.
+
+#![no_std]
+
+pub mod boot;
+pub mod elf;
+pub mod rights;
+pub mod status;
+pub mod syscall;
+
+pub use boot::{
+    BootInfo, FramebufferInfo, ImageSliceInfo, MemoryKind, MemoryRegion, PixelFormat,
+};
+pub use rights::{Handle, Rights};
+pub use status::Status;
+pub use syscall::{
+    ArpEntryRecord, AudioInfo, AudioOp, ChannelMessageInfo, DeviceRecord, DiskRecord, DisplayMode,
+    DnsCacheRecord, DnsResult, DriverRecord, GpuAccelFlags, GpuCaps, GpuInfo, GpuOp,
+    HttpGetRequest, KeyCode, KeyEvent, MouseState, NetInfo, NetOp, ObjectType, PingResult,
+    PortPacket, PowerAction, RouteRecord, RtcTime, Signals, StaticNetConfig, StoreEntryInfo,
+    StoreOp, Syscall, SysInfo, TaskInfo, TaskRecord, TcpProbeResult, VmoMapFlags,
+};
+
+/// Standard 4 KiB page size on x86_64.
+pub const PAGE_SIZE: u64 = 4096;
+
+/// Higher-Half Direct Map (HHDM) base virtual address (`PML4[256..384]` = 64 TiB window).
+pub const HHDM_BASE: u64 = 0xFFFF_8000_0000_0000;
+
+/// Architectural 4-level x86_64 direct-map physical RAM ceiling: **64 TiB** (matches Linux 4-level / Win11 class).
+pub const HHDM_MAX_SIZE: u64 = 64 * 1024 * 1024 * 1024 * 1024;
+
+/// Dynamic kernel heap base virtual address (`PML4[384..510]` = 63 TiB virtual arena, grows on demand).
+pub const KERNEL_HEAP_BASE: u64 = 0xFFFF_C000_0000_0000;
+
+/// Zirvium kernel ELF higher-half virtual base address (-2 GiB).
+pub const KERNEL_IMAGE_BASE: u64 = 0xFFFF_FFFF_8000_0000;
+
+/// Kernel initial boot stack virtual top address.
+pub const KERNEL_BOOT_STACK_TOP: u64 = 0xFFFF_FFFF_9002_0000;
+
+/// Kernel initial boot stack size (64 KiB).
+pub const KERNEL_BOOT_STACK_SIZE: u64 = 64 * 1024;
+
+/// Default user-space address ceiling (canonical lower half, leaving a guard gap).
+pub const USER_ADDR_MAX: u64 = 0x0000_7FFF_FFFF_0000;
+
+/// Default user-space stack top for newly created tasks.
+pub const USER_STACK_TOP: u64 = 0x0000_7000_0000_0000;
+
+/// Default user-space stack size (256 KiB for ZirvUI desktop compositor & terminal apps).
+pub const USER_STACK_SIZE: u64 = 256 * 1024;
+
+/// Align `val` upwards to `align` (must be a power of two).
+#[inline]
+pub const fn align_up(val: u64, align: u64) -> u64 {
+    (val + align - 1) & !(align - 1)
+}
+
+/// Align `val` downwards to `align` (must be a power of two).
+#[inline]
+pub const fn align_down(val: u64, align: u64) -> u64 {
+    val & !(align - 1)
+}

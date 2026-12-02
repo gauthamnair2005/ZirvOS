@@ -1,0 +1,18 @@
+[package]
+name = "zirv-shell"
+version.workspace = true
+edition.workspace = true
+description = "ZirvShell — Non-POSIX terminal app engine & fallback standalone shell for ZirvOS"
+
+[lib]
+name = "zirv_shell"
+path = "src/lib.rs"
+
+[[bin]]
+name = "zirv-shell"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+zirvos-abi = { path = "../zirvos-abi" }

@@ -1,0 +1,963 @@
+//! Fast x86_64 `SYSCALL`/`SYSRET` ABI and Non-POSIX Zirvium Capability Dispatcher.
+
+use alloc::vec;
+use alloc::vec::Vec;
+use crate::arch::apic::TICK_HZ;
+use crate::arch::gdt::KERNEL_CS;
+use crate::arch::{rdmsr, wrmsr, MSR_EFER, MSR_FMASK, MSR_LSTAR, MSR_STAR};
+use crate::drivers;
+use crate::mm;
+use crate::object::channel::ChannelEndpoint;
+use crate::object::pipe::PipeEndpoint;
+use crate::object::port::Port;
+use crate::object::timer::Timer;
+use crate::object::vmo::Vmo;
+use crate::object::KObject;
+use crate::sched;
+use crate::store;
+use crate::zirvnet;
+use core::arch::global_asm;
+use zirvos_abi::status::{KResult, Status};
+use zirvos_abi::syscall::{CHANNEL_MAX_MSG_BYTES, CHANNEL_MAX_MSG_HANDLES};
+use zirvos_abi::{
+    ChannelMessageInfo, DeviceRecord, DiskRecord, DisplayMode, DriverRecord, Handle, PortPacket,
+    PowerAction, Rights, Signals, StoreEntryInfo, StoreOp, Syscall, SysInfo, TaskInfo, TaskRecord,
+    VmoMapFlags, PAGE_SIZE, USER_ADDR_MAX,
+};
+
+#[repr(C)]
+pub struct SyscallFrame {
+    pub rax: u64,
+    pub rdi: u64,
+    pub rsi: u64,
+    pub rdx: u64,
+    pub r10: u64,
+    pub r8: u64,
+    pub r9: u64,
+    pub rbx: u64,
+    pub rbp: u64,
+    pub r12: u64,
+    pub r13: u64,
+    pub r14: u64,
+    pub r15: u64,
+    pub rcx: u64,
+    pub r11: u64,
+    pub user_rsp: u64,
+}
+
+global_asm!(
+    r#"
+.global zirvos_syscall_entry
+zirvos_syscall_entry:
+    swapgs
+    mov gs:[8], rsp
+    mov rsp, gs:[0]
+
+    push qword ptr gs:[8]
+    push r11
+    push rcx
+    push r15
+    push r14
+    push r13
+    push r12
+    push rbp
+    push rbx
+    push r9
+    push r8
+    push r10
+    push rdx
+    push rsi
+    push rdi
+    push rax
+
+    cld
+    sti
+    mov rdi, rsp
+    call zirvos_syscall_dispatch
+
+    cli
+    pop rax
+    pop rdi
+    pop rsi
+    pop rdx
+    pop r10
+    pop r8
+    pop r9
+    pop rbx
+    pop rbp
+    pop r12
+    pop r13
+    pop r14
+    pop r15
+    pop rcx
+    pop r11
+    pop rsp
+    swapgs
+    sysretq
+"#
+);
+
+extern "C" {
+    fn zirvos_syscall_entry();
+}
+
+pub fn init() {
+    unsafe {
+        let mut efer = rdmsr(MSR_EFER);
+        efer |= 1 << 0;
+        wrmsr(MSR_EFER, efer);
+
+        let star: u64 = ((0x10u64) << 48) | ((KERNEL_CS as u64) << 32);
+        wrmsr(MSR_STAR, star);
+        wrmsr(MSR_LSTAR, zirvos_syscall_entry as *const () as usize as u64);
+        wrmsr(MSR_FMASK, 0x0004_0700);
+    }
+}
+
+fn validate_user_range(ptr: u64, len: usize) -> KResult<()> {
+    if len == 0 {
+        return Ok(());
+    }
+    if ptr == 0 {
+        return Err(Status::BadAddress);
+    }
+    let end = ptr.checked_add(len as u64).ok_or(Status::BadAddress)?;
+    if end > USER_ADDR_MAX {
+        return Err(Status::BadAddress);
+    }
+    Ok(())
+}
+
+unsafe fn user_slice<'a>(ptr: u64, len: usize) -> KResult<&'a [u8]> {
+    validate_user_range(ptr, len)?;
+    if len == 0 {
+        return Ok(&[]);
+    }
+    Ok(core::slice::from_raw_parts(ptr as *const u8, len))
+}
+
+unsafe fn user_slice_mut<'a>(ptr: u64, len: usize) -> KResult<&'a mut [u8]> {
+    validate_user_range(ptr, len)?;
+    if len == 0 {
+        return Ok(&mut []);
+    }
+    Ok(core::slice::from_raw_parts_mut(ptr as *mut u8, len))
+}
+
+unsafe fn write_user_struct<T: Copy>(ptr: u64, value: T) -> KResult<()> {
+    validate_user_range(ptr, core::mem::size_of::<T>())?;
+    core::ptr::write_unaligned(ptr as *mut T, value);
+    Ok(())
+}
+
+unsafe fn read_user_struct<T: Copy>(ptr: u64) -> KResult<T> {
+    validate_user_range(ptr, core::mem::size_of::<T>())?;
+    Ok(core::ptr::read_unaligned(ptr as *const T))
+}
+
+unsafe fn write_user_array<T: Copy>(ptr: u64, items: &[T]) -> KResult<usize> {
+    let total_bytes = items.len() * core::mem::size_of::<T>();
+    validate_user_range(ptr, total_bytes)?;
+    let dst = ptr as *mut T;
+    for (i, item) in items.iter().enumerate() {
+        core::ptr::write_unaligned(dst.add(i), *item);
+    }
+    Ok(items.len())
+}
+
+fn copy_fixed<const N: usize>(s: &str) -> [u8; N] {
+    let mut out = [0u8; N];
+    let bytes = s.as_bytes();
+    let len = bytes.len().min(N);
+    out[..len].copy_from_slice(&bytes[..len]);
+    out
+}
+
+#[no_mangle]
+extern "C" fn zirvos_syscall_dispatch(frame: &mut SyscallFrame) {
+    let result = dispatch(
+        frame.rax,
+        frame.rdi,
+        frame.rsi,
+        frame.rdx,
+        frame.r10,
+        frame.r8,
+        frame.r9,
+    );
+
+    match result {
+        Ok(val) => {
+            frame.rax = Status::Ok.as_i64() as u64;
+            frame.rdx = val;
+        }
+        Err(status) => {
+            frame.rax = status.as_i64() as u64;
+            frame.rdx = 0;
+        }
+    }
+}
+
+fn dispatch(
+    num: u64,
+    a0: u64,
+    a1: u64,
+    a2: u64,
+    a3: u64,
+    a4: u64,
+    a5: u64,
+) -> KResult<u64> {
+    let syscall = Syscall::from_u64(num).ok_or(Status::NotSupported)?;
+
+    match syscall {
+        Syscall::DebugWrite => {
+            let len = (a1 as usize).min(4096);
+            let bytes = unsafe { user_slice(a0, len)? };
+            if let Ok(s) = core::str::from_utf8(bytes) {
+                crate::kprint!("{}", s);
+            } else {
+                for &b in bytes {
+                    drivers::serial::write_byte(b);
+                }
+            }
+            Ok(len as u64)
+        }
+
+        Syscall::ClockMonotonic => Ok(sched::monotonic_ns()),
+
+        Syscall::ThreadYield => {
+            sched::yield_now();
+            Ok(0)
+        }
+
+        Syscall::ThreadSleep => {
+            sched::sleep_ns(a0);
+            Ok(0)
+        }
+
+        Syscall::ThreadExit => {
+            sched::exit_current_thread(a0 as i64);
+        }
+
+        Syscall::TaskInfo => {
+            let info: TaskInfo = sched::current_task_info()?;
+            unsafe { write_user_struct(a0, info)? };
+            Ok(0)
+        }
+
+        Syscall::HandleClose => {
+            let h = Handle::from_raw(a0 as u32);
+            sched::with_current_task(|task| task.handles.close(h))??;
+            Ok(0)
+        }
+
+        Syscall::HandleDuplicate => {
+            let h = Handle::from_raw(a0 as u32);
+            let mask = Rights::from_bits(a1 as u32);
+            let new_h = sched::with_current_task(|task| task.handles.duplicate(h, mask))??;
+            Ok(new_h.raw() as u64)
+        }
+
+        Syscall::ChannelCreate => {
+            let (ep_a, ep_b) = ChannelEndpoint::create_pair();
+            let pair = sched::with_current_task(|task| -> KResult<[u32; 2]> {
+                let ha = task
+                    .handles
+                    .insert(KObject::Channel(ep_a), Rights::DEFAULT_CHANNEL)?;
+                let hb = match task
+                    .handles
+                    .insert(KObject::Channel(ep_b), Rights::DEFAULT_CHANNEL)
+                {
+                    Ok(h) => h,
+                    Err(e) => {
+                        let _ = task.handles.close(ha);
+                        return Err(e);
+                    }
+                };
+                Ok([ha.raw(), hb.raw()])
+            })??;
+            unsafe { write_user_struct(a0, pair)? };
+            Ok(0)
+        }
+
+        Syscall::ChannelSend => {
+            let ch_handle = Handle::from_raw(a0 as u32);
+            let bytes_len = a2 as usize;
+            let handles_len = a4 as usize;
+            if bytes_len > CHANNEL_MAX_MSG_BYTES || handles_len > CHANNEL_MAX_MSG_HANDLES {
+                return Err(Status::InvalidArg);
+            }
+
+            let bytes = unsafe { user_slice(a1, bytes_len)? }.to_vec();
+            let raw_handles: Vec<Handle> = if handles_len > 0 {
+                let raw_bytes = unsafe { user_slice(a3, handles_len * 4)? };
+                let mut v = Vec::with_capacity(handles_len);
+                for chunk in raw_bytes.chunks_exact(4) {
+                    let h = Handle::from_raw(u32::from_le_bytes([
+                        chunk[0], chunk[1], chunk[2], chunk[3],
+                    ]));
+                    if h == ch_handle {
+                        return Err(Status::InvalidArg);
+                    }
+                    v.push(h);
+                }
+                v
+            } else {
+                Vec::new()
+            };
+
+            let (channel, transferred) = sched::with_current_task(|task| -> KResult<_> {
+                let ch = task
+                    .handles
+                    .get_with_rights(ch_handle, Rights::WRITE)?
+                    .object
+                    .as_channel()?
+                    .clone();
+                for &h in &raw_handles {
+                    task.handles.get_with_rights(h, Rights::TRANSFER)?;
+                }
+                let mut caps = Vec::with_capacity(raw_handles.len());
+                for h in raw_handles {
+                    caps.push(task.handles.take_with_rights(h, Rights::TRANSFER)?);
+                }
+                Ok((ch, caps))
+            })??;
+
+            channel.send(bytes, transferred)?;
+            Ok(0)
+        }
+
+        Syscall::ChannelRecv => {
+            let ch_handle = Handle::from_raw(a0 as u32);
+            let bytes_cap = a2 as usize;
+            let handles_cap = a4 as usize;
+
+            let channel = sched::with_current_task(|task| -> KResult<_> {
+                Ok(task
+                    .handles
+                    .get_with_rights(ch_handle, Rights::READ)?
+                    .object
+                    .as_channel()?
+                    .clone())
+            })??;
+
+            let msg = channel.recv(bytes_cap, handles_cap)?;
+            let out_bytes = unsafe { user_slice_mut(a1, msg.bytes.len())? };
+            out_bytes.copy_from_slice(&msg.bytes);
+
+            let received_handles = if !msg.handles.is_empty() {
+                sched::with_current_task(|task| -> KResult<Vec<u32>> {
+                    let mut out = Vec::with_capacity(msg.handles.len());
+                    for entry in msg.handles {
+                        out.push(task.handles.insert_entry(entry)?.raw());
+                    }
+                    Ok(out)
+                })??
+            } else {
+                Vec::new()
+            };
+
+            if !received_handles.is_empty() {
+                let dst = unsafe { user_slice_mut(a3, received_handles.len() * 4)? };
+                for (i, raw_h) in received_handles.iter().enumerate() {
+                    dst[i * 4..(i + 1) * 4].copy_from_slice(&raw_h.to_le_bytes());
+                }
+            }
+
+            if a5 != 0 {
+                let info = ChannelMessageInfo {
+                    actual_bytes: msg.bytes.len() as u32,
+                    actual_handles: received_handles.len() as u32,
+                };
+                unsafe { write_user_struct(a5, info)? };
+            }
+            Ok(msg.bytes.len() as u64)
+        }
+
+        Syscall::VmoCreate => {
+            let vmo = Vmo::create(a0)?;
+            let h = sched::with_current_task(|task| {
+                task.handles.insert(KObject::Vmo(vmo), Rights::DEFAULT_VMO)
+            })??;
+            Ok(h.raw() as u64)
+        }
+
+        Syscall::VmoRead => {
+            let vmo_h = Handle::from_raw(a0 as u32);
+            let offset = a1;
+            let len = (a3 as usize).min(1024 * 1024);
+            let vmo = sched::with_current_task(|task| -> KResult<_> {
+                Ok(task
+                    .handles
+                    .get_with_rights(vmo_h, Rights::READ)?
+                    .object
+                    .as_vmo()?
+                    .clone())
+            })??;
+            let mut kbuf = vec![0u8; len];
+            let n = vmo.read(offset, &mut kbuf)?;
+            let dst = unsafe { user_slice_mut(a2, n)? };
+            dst.copy_from_slice(&kbuf[..n]);
+            Ok(n as u64)
+        }
+
+        Syscall::VmoWrite => {
+            let vmo_h = Handle::from_raw(a0 as u32);
+            let offset = a1;
+            let len = (a3 as usize).min(1024 * 1024);
+            let src = unsafe { user_slice(a2, len)? }.to_vec();
+            let vmo = sched::with_current_task(|task| -> KResult<_> {
+                Ok(task
+                    .handles
+                    .get_with_rights(vmo_h, Rights::WRITE)?
+                    .object
+                    .as_vmo()?
+                    .clone())
+            })??;
+            let n = vmo.write(offset, &src)?;
+            Ok(n as u64)
+        }
+
+        Syscall::VmoMap => {
+            let vmo_h = Handle::from_raw(a0 as u32);
+            let vmo_offset = a1;
+            let len = a2;
+            let map_flags = VmoMapFlags(a3);
+
+            let mut required = Rights::MAP;
+            let writable = map_flags.contains(VmoMapFlags::WRITE);
+            let executable = map_flags.contains(VmoMapFlags::EXECUTE);
+            if map_flags.contains(VmoMapFlags::READ) {
+                required = required | Rights::READ;
+            }
+            if writable {
+                required = required | Rights::WRITE;
+            }
+            if executable {
+                required = required | Rights::EXECUTE;
+            }
+
+            let vmo = sched::with_current_task(|task| -> KResult<_> {
+                Ok(task
+                    .handles
+                    .get_with_rights(vmo_h, required)?
+                    .object
+                    .as_vmo()?
+                    .clone())
+            })??;
+
+            sched::map_vmo_in_current_task(vmo, vmo_offset, len, writable, executable)
+        }
+
+        Syscall::PortCreate => {
+            let port = Port::create();
+            let h = sched::with_current_task(|task| {
+                task.handles
+                    .insert(KObject::Port(port), Rights::DEFAULT_PORT)
+            })??;
+            Ok(h.raw() as u64)
+        }
+
+        Syscall::PortBind => {
+            let port_h = Handle::from_raw(a0 as u32);
+            let obj_h = Handle::from_raw(a1 as u32);
+            let key = a2;
+            let mask = Signals(a3 as u32);
+
+            let (port, obj) = sched::with_current_task(|task| -> KResult<_> {
+                let p = task
+                    .handles
+                    .get_with_rights(port_h, Rights::WRITE)?
+                    .object
+                    .as_port()?
+                    .clone();
+                let o = task
+                    .handles
+                    .get_with_rights(obj_h, Rights::WAIT)?
+                    .object
+                    .clone();
+                Ok((p, o))
+            })??;
+
+            obj.bind_port(&port, key, mask)?;
+            Ok(0)
+        }
+
+        Syscall::PortWait => {
+            let port_h = Handle::from_raw(a0 as u32);
+            let out_ptr = a1;
+            let timeout_ns = a2;
+
+            let port = sched::with_current_task(|task| -> KResult<_> {
+                Ok(task
+                    .handles
+                    .get_with_rights(port_h, Rights::READ)?
+                    .object
+                    .as_port()?
+                    .clone())
+            })??;
+
+            let pkt: PortPacket = port.wait(timeout_ns)?;
+            unsafe { write_user_struct(out_ptr, pkt)? };
+            Ok(0)
+        }
+
+        Syscall::TimerCreate => {
+            let timer = Timer::create();
+            let h = sched::with_current_task(|task| {
+                task.handles
+                    .insert(KObject::Timer(timer), Rights::DEFAULT_TIMER)
+            })??;
+            Ok(h.raw() as u64)
+        }
+
+        Syscall::TimerSet => {
+            let timer_h = Handle::from_raw(a0 as u32);
+            let delay_ns = a1;
+            let timer = sched::with_current_task(|task| -> KResult<_> {
+                Ok(task
+                    .handles
+                    .get_with_rights(timer_h, Rights::MANAGE)?
+                    .object
+                    .as_timer()?
+                    .clone())
+            })??;
+            timer.set_after(delay_ns);
+            Ok(0)
+        }
+
+        // --- First-class Zirvium Pipe syscalls ---
+        Syscall::PipeCreate => {
+            let (reader, writer) = PipeEndpoint::create_pair(a1 as usize);
+            let pair = sched::with_current_task(|task| -> KResult<[u32; 2]> {
+                let hr = task.handles.insert(
+                    KObject::Pipe(reader),
+                    Rights::READ | Rights::WAIT | Rights::TRANSFER | Rights::DUPLICATE,
+                )?;
+                let hw = match task.handles.insert(
+                    KObject::Pipe(writer),
+                    Rights::WRITE | Rights::WAIT | Rights::TRANSFER | Rights::DUPLICATE,
+                ) {
+                    Ok(h) => h,
+                    Err(e) => {
+                        let _ = task.handles.close(hr);
+                        return Err(e);
+                    }
+                };
+                Ok([hr.raw(), hw.raw()])
+            })??;
+            unsafe { write_user_struct(a0, pair)? };
+            Ok(0)
+        }
+
+        Syscall::PipeWrite => {
+            let h = Handle::from_raw(a0 as u32);
+            let len = (a2 as usize).min(64 * 1024);
+            let src = unsafe { user_slice(a1, len)? }.to_vec();
+            let pipe = sched::with_current_task(|task| -> KResult<_> {
+                Ok(task
+                    .handles
+                    .get_with_rights(h, Rights::WRITE)?
+                    .object
+                    .as_pipe()?
+                    .clone())
+            })??;
+            let n = pipe.write(&src)?;
+            Ok(n as u64)
+        }
+
+        Syscall::PipeRead => {
+            let h = Handle::from_raw(a0 as u32);
+            let cap = (a2 as usize).min(64 * 1024);
+            let pipe = sched::with_current_task(|task| -> KResult<_> {
+                Ok(task
+                    .handles
+                    .get_with_rights(h, Rights::READ)?
+                    .object
+                    .as_pipe()?
+                    .clone())
+            })??;
+            let mut kbuf = vec![0u8; cap];
+            let n = pipe.read(&mut kbuf)?;
+            let dst = unsafe { user_slice_mut(a1, n)? };
+            dst.copy_from_slice(&kbuf[..n]);
+            Ok(n as u64)
+        }
+
+        // --- Console / Input / Hardware Introspection ---
+        Syscall::ConsoleReadKey => {
+            let blocking = a1 != 0;
+            let Some(ev) = drivers::keyboard::read_key(blocking) else {
+                return Err(Status::WouldBlock);
+            };
+            unsafe { write_user_struct(a0, ev)? };
+            Ok(0)
+        }
+
+        Syscall::ConsoleClear => {
+            drivers::console::clear();
+            drivers::serial::write_str("\x1b[2J\x1b[H");
+            Ok(0)
+        }
+
+        Syscall::InputReadMouse => {
+            let st = drivers::mouse::read_state();
+            unsafe { write_user_struct(a0, st)? };
+            Ok(0)
+        }
+
+        Syscall::FbTakeover => {
+            drivers::console::set_ui_takeover(a0 != 0);
+            Ok(0)
+        }
+
+        Syscall::FbPresent => {
+            let vmo_h = Handle::from_raw(a0 as u32);
+            let vmo = sched::with_current_task(|task| -> KResult<_> {
+                Ok(task
+                    .handles
+                    .get_with_rights(vmo_h, Rights::READ)?
+                    .object
+                    .as_vmo()?
+                    .clone())
+            })??;
+            drivers::console::present_vmo(&vmo, a1 as u32, a2 as u32, a3 as u32, a4 as u32, a5 as u32)?;
+            Ok(0)
+        }
+
+        Syscall::SysInfo => {
+            let fstats = mm::frame::stats();
+            let hstats = mm::heap::stats();
+            let (fb_w, fb_h) = drivers::console::resolution();
+            let (tasks, threads) = sched::counts();
+            let pbits = crate::phys_addr_bits();
+            let hw_limit = if pbits >= 52 {
+                zirvos_abi::HHDM_MAX_SIZE
+            } else {
+                (1u64 << pbits).min(zirvos_abi::HHDM_MAX_SIZE)
+            };
+            let info = SysInfo {
+                os_name: copy_fixed::<16>("ZirvOS"),
+                kernel_name: copy_fixed::<16>("Zirvium"),
+                kernel_version: copy_fixed::<16>("0.3.0-x64"),
+                cpu_vendor: copy_fixed::<16>(crate::cpu_vendor_str()),
+                cpu_brand: copy_fixed::<48>(crate::cpu_brand_str()),
+                cpus_detected: crate::arch::smp::cpus_detected(),
+                cpus_online: crate::arch::smp::cpus_online(),
+                phys_addr_bits: pbits,
+                _pad_arch: 0,
+                arch_max_ram_bytes: hw_limit,
+                total_ram_bytes: (fstats.total_usable_frames as u64) * PAGE_SIZE,
+                free_ram_bytes: (fstats.free_frames as u64) * PAGE_SIZE,
+                max_phys_addr: fstats.max_phys_addr,
+                heap_used_bytes: hstats.allocated_bytes as u64,
+                heap_total_bytes: hstats.total_bytes as u64,
+                uptime_ns: sched::monotonic_ns(),
+                tick_hz: TICK_HZ,
+                fb_width: fb_w,
+                fb_height: fb_h,
+                driver_count: drivers::driver_count() as u32,
+                device_count: drivers::device_count() as u32,
+                disk_count: drivers::storage::disk_count() as u32,
+                live_media_mode: if drivers::storage::is_live_media_only() { 1 } else { 0 },
+                active_tasks: tasks,
+                active_threads: threads,
+            };
+            unsafe { write_user_struct(a0, info)? };
+            Ok(0)
+        }
+
+        Syscall::RtcRead => {
+            let now = drivers::rtc::read_utc();
+            unsafe { write_user_struct(a0, now)? };
+            Ok(0)
+        }
+
+        Syscall::ListDrivers => {
+            let max = (a1 as usize).min(64);
+            let recs: Vec<DriverRecord> = drivers::list_driver_records(max);
+            let n = unsafe { write_user_array(a0, &recs)? };
+            Ok(n as u64)
+        }
+
+        Syscall::ListDevices => {
+            let max = (a1 as usize).min(64);
+            let recs: Vec<DeviceRecord> = drivers::list_device_records(max);
+            let n = unsafe { write_user_array(a0, &recs)? };
+            Ok(n as u64)
+        }
+
+        Syscall::ListTasks => {
+            let max = (a1 as usize).min(64);
+            let recs: Vec<TaskRecord> = sched::list_task_records(max);
+            let n = unsafe { write_user_array(a0, &recs)? };
+            Ok(n as u64)
+        }
+
+        Syscall::ListDisks => {
+            let max = (a1 as usize).min(32);
+            let recs: Vec<DiskRecord> = drivers::storage::list_disk_records(max);
+            let n = unsafe { write_user_array(a0, &recs)? };
+            Ok(n as u64)
+        }
+
+        Syscall::DiskReadSector => {
+            let disk_idx = a0 as usize;
+            let lba = a1;
+            let cap = (a3 as usize).min(drivers::storage::SECTOR_SIZE);
+            let mut sector = [0u8; drivers::storage::SECTOR_SIZE];
+            drivers::storage::read_sector(disk_idx, lba, &mut sector)?;
+            let dst = unsafe { user_slice_mut(a2, cap)? };
+            dst.copy_from_slice(&sector[..cap]);
+            Ok(cap as u64)
+        }
+
+        Syscall::GpuInfo => {
+            let info = drivers::gpu::info();
+            unsafe { write_user_struct(a0, info)? };
+            Ok(0)
+        }
+
+        Syscall::DisplayListModes => {
+            let max = (a1 as usize).min(32);
+            let modes: Vec<DisplayMode> = drivers::gpu::list_modes(max);
+            let n = unsafe { write_user_array(a0, &modes)? };
+            Ok(n as u64)
+        }
+
+        Syscall::DisplaySetMode => {
+            let _ = drivers::gpu::set_mode(a0 as u32, a1 as u32, a2 as u32, a3 as u32, a4 as u32)?;
+            Ok(0)
+        }
+
+        Syscall::StoreOp => {
+            let op = StoreOp::from_u64(a0).ok_or(Status::InvalidArg)?;
+            match op {
+                StoreOp::List => {
+                    let max = (a4 as usize).min(64);
+                    let entries: Vec<StoreEntryInfo> = store::list(max);
+                    let n = unsafe { write_user_array(a3, &entries)? };
+                    Ok(n as u64)
+                }
+                StoreOp::Read => {
+                    let name_bytes = unsafe { user_slice(a1, (a2 as usize).min(64))? };
+                    let name = core::str::from_utf8(name_bytes).map_err(|_| Status::InvalidArg)?;
+                    let data = store::read(name)?;
+                    let cap = (a4 as usize).min(64 * 1024);
+                    let n = data.len().min(cap);
+                    let dst = unsafe { user_slice_mut(a3, n)? };
+                    dst.copy_from_slice(&data[..n]);
+                    Ok(n as u64)
+                }
+                StoreOp::Write => {
+                    let name_bytes = unsafe { user_slice(a1, (a2 as usize).min(64))? };
+                    let name = core::str::from_utf8(name_bytes).map_err(|_| Status::InvalidArg)?;
+                    let data = unsafe { user_slice(a3, (a4 as usize).min(64 * 1024))? };
+                    let n = store::write(name, data)?;
+                    Ok(n as u64)
+                }
+                StoreOp::Delete => {
+                    let name_bytes = unsafe { user_slice(a1, (a2 as usize).min(64))? };
+                    let name = core::str::from_utf8(name_bytes).map_err(|_| Status::InvalidArg)?;
+                    store::delete(name)?;
+                    Ok(0)
+                }
+            }
+        }
+
+        Syscall::NetInfo => {
+            let info = zirvnet::info();
+            unsafe { write_user_struct(a0, info)? };
+            Ok(0)
+        }
+
+        Syscall::NetOp => {
+            let op = zirvos_abi::NetOp::from_u64(a0).ok_or(Status::InvalidArg)?;
+            match op {
+                zirvos_abi::NetOp::DhcpRenew => {
+                    zirvnet::dhcp_renew()?;
+                    Ok(0)
+                }
+                zirvos_abi::NetOp::Ping => {
+                    let ip = (a1 as u32).to_be_bytes();
+                    let timeout_ms = if a2 == 0 { 1500 } else { a2 as u32 };
+                    let rtt = zirvnet::ping(ip, timeout_ms)?;
+                    Ok(rtt as u64)
+                }
+                zirvos_abi::NetOp::DnsResolve => {
+                    let name_bytes = unsafe { user_slice(a1, (a2 as usize).min(128))? };
+                    let host = core::str::from_utf8(name_bytes).map_err(|_| Status::InvalidArg)?;
+                    let ip = zirvnet::dns_resolve(host)?;
+                    Ok(u32::from_be_bytes(ip) as u64)
+                }
+                zirvos_abi::NetOp::PingEx => {
+                    let ip = (a1 as u32).to_be_bytes();
+                    let timeout_ms = ((a2 & 0xFFFF) as u32).max(100);
+                    let ttl = ((a2 >> 16) & 0xFF) as u8;
+                    let res = zirvnet::ping_ex(ip, timeout_ms, ttl)?;
+                    unsafe { write_user_struct(a3, res)? };
+                    Ok(res.ok as u64)
+                }
+                zirvos_abi::NetOp::DnsResolveEx => {
+                    let name_bytes = unsafe { user_slice(a1, (a2 as usize).min(128))? };
+                    let host = core::str::from_utf8(name_bytes).map_err(|_| Status::InvalidArg)?;
+                    let res = zirvnet::dns_resolve_ex(host)?;
+                    unsafe { write_user_struct(a3, res)? };
+                    Ok(res.ip_count as u64)
+                }
+                zirvos_abi::NetOp::DnsReverse => {
+                    let ip = (a1 as u32).to_be_bytes();
+                    let name = zirvnet::dns_reverse(ip)?;
+                    let cap = (a3 as usize).min(128);
+                    let n = name.len().min(cap);
+                    let dst = unsafe { user_slice_mut(a2, n)? };
+                    dst.copy_from_slice(&name.as_bytes()[..n]);
+                    Ok(n as u64)
+                }
+                zirvos_abi::NetOp::ArpList => {
+                    let max = (a2 as usize).min(32);
+                    let recs = zirvnet::arp_list(max);
+                    let n = unsafe { write_user_array(a1, &recs)? };
+                    Ok(n as u64)
+                }
+                zirvos_abi::NetOp::ArpResolve => {
+                    let ip = (a1 as u32).to_be_bytes();
+                    let mac = zirvnet::arp_resolve(ip)?;
+                    let dst = unsafe { user_slice_mut(a2, 6)? };
+                    dst.copy_from_slice(&mac);
+                    Ok(0)
+                }
+                zirvos_abi::NetOp::ArpFlush => {
+                    zirvnet::arp_flush();
+                    Ok(0)
+                }
+                zirvos_abi::NetOp::RouteList => {
+                    let max = (a2 as usize).min(16);
+                    let recs = zirvnet::route_list(max);
+                    let n = unsafe { write_user_array(a1, &recs)? };
+                    Ok(n as u64)
+                }
+                zirvos_abi::NetOp::DnsCacheList => {
+                    let max = (a2 as usize).min(32);
+                    let recs = zirvnet::dns_cache_list(max);
+                    let n = unsafe { write_user_array(a1, &recs)? };
+                    Ok(n as u64)
+                }
+                zirvos_abi::NetOp::DnsCacheFlush => {
+                    zirvnet::dns_cache_flush();
+                    Ok(0)
+                }
+                zirvos_abi::NetOp::DhcpRelease => {
+                    zirvnet::dhcp_release()?;
+                    Ok(0)
+                }
+                zirvos_abi::NetOp::SetStatic => {
+                    let cfg: zirvos_abi::StaticNetConfig = unsafe { read_user_struct(a1)? };
+                    zirvnet::set_static(cfg)?;
+                    Ok(0)
+                }
+                zirvos_abi::NetOp::TcpProbe => {
+                    let ip = (a1 as u32).to_be_bytes();
+                    let port = a2 as u16;
+                    let timeout_ms = if a3 == 0 { 2000 } else { a3 as u32 };
+                    let res = zirvnet::tcp_probe(ip, port, timeout_ms)?;
+                    unsafe { write_user_struct(a4, res)? };
+                    Ok(res.connected as u64)
+                }
+                zirvos_abi::NetOp::HttpGet => {
+                    let req: zirvos_abi::HttpGetRequest = unsafe { read_user_struct(a1)? };
+                    let host_b = unsafe { user_slice(req.host_ptr, (req.host_len as usize).min(128))? };
+                    let path_b = unsafe { user_slice(req.path_ptr, (req.path_len as usize).min(256))? };
+                    let host = core::str::from_utf8(host_b).map_err(|_| Status::InvalidArg)?;
+                    let path = core::str::from_utf8(path_b).map_err(|_| Status::InvalidArg)?;
+                    let cap = (req.out_cap as usize).min(8192);
+                    let data = zirvnet::http_get(
+                        req.ip,
+                        req.port,
+                        host,
+                        path,
+                        req.timeout_ms as u32,
+                        cap,
+                    )?;
+                    let n = data.len().min(cap);
+                    let dst = unsafe { user_slice_mut(req.out_ptr, n)? };
+                    dst.copy_from_slice(&data[..n]);
+                    Ok(n as u64)
+                }
+            }
+        }
+
+        Syscall::AudioInfo => {
+            let info = drivers::audio::info();
+            unsafe { write_user_struct(a0, info)? };
+            Ok(0)
+        }
+
+        Syscall::AudioOp => {
+            let op = zirvos_abi::AudioOp::from_u64(a0).ok_or(Status::InvalidArg)?;
+            match op {
+                zirvos_abi::AudioOp::SetVolume => {
+                    drivers::audio::set_volume((a1 as u8).min(100));
+                    Ok(0)
+                }
+                zirvos_abi::AudioOp::SetMute => {
+                    drivers::audio::set_mute(a1 != 0);
+                    Ok(0)
+                }
+                zirvos_abi::AudioOp::PlayTone => {
+                    let freq = if a1 == 0 { 440 } else { a1 as u32 };
+                    let ms = if a2 == 0 { 100 } else { a2 as u32 };
+                    drivers::audio::play_tone(freq, ms);
+                    Ok(0)
+                }
+                zirvos_abi::AudioOp::PlayChime => {
+                    drivers::audio::play_chime();
+                    Ok(0)
+                }
+            }
+        }
+
+        Syscall::PowerControl => {
+            let action = PowerAction::from_u64(a0).ok_or(Status::InvalidArg)?;
+            match action {
+                PowerAction::Reboot => drivers::power::reboot(),
+                PowerAction::Shutdown => drivers::power::shutdown(),
+            }
+        }
+
+        Syscall::GpuOp => {
+            let op = zirvos_abi::GpuOp::from_u64(a0).ok_or(Status::InvalidArg)?;
+            match op {
+                zirvos_abi::GpuOp::QueryCaps => {
+                    let caps = drivers::gpu::query_caps();
+                    unsafe { write_user_struct(a1, caps)? };
+                    Ok(0)
+                }
+                zirvos_abi::GpuOp::Submit3D => {
+                    let vmo_h = Handle::from_raw(a1 as u32);
+                    let offset = a2;
+                    let len = (a3 as usize).min(16 * 1024);
+                    if len == 0 {
+                        return Err(Status::InvalidArg);
+                    }
+                    let vmo = sched::with_current_task(|task| -> KResult<_> {
+                        Ok(task
+                            .handles
+                            .get_with_rights(vmo_h, Rights::READ)?
+                            .object
+                            .as_vmo()?
+                            .clone())
+                    })??;
+                    let mut buf = alloc::vec![0u8; len];
+                    vmo.read(offset, &mut buf)?;
+                    let fence = drivers::gpu::submit_3d(&buf)?;
+                    Ok(fence)
+                }
+                zirvos_abi::GpuOp::WaitFence => Ok(0),
+                zirvos_abi::GpuOp::Blit2D => {
+                    drivers::gpu::blit_2d(a1 as u32, a2 as u32, a3 as u32, a4 as u32)?;
+                    Ok(0)
+                }
+            }
+        }
+    }
+}

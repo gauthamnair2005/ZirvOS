@@ -1,0 +1,842 @@
+//! Raw x86_64 Ring-3 Zirvium `SYSCALL` wrappers for ZirvShell.
+
+#![allow(dead_code)]
+
+use core::arch::asm;
+use zirvos_abi::status::{KResult, Status};
+use zirvos_abi::{
+    ChannelMessageInfo, DeviceRecord, DiskRecord, DisplayMode, DriverRecord, GpuInfo, Handle,
+    KeyEvent, MouseState, PowerAction, Rights, RtcTime, StoreEntryInfo, StoreOp, Syscall, SysInfo,
+    TaskRecord, VmoMapFlags,
+};
+
+#[inline(always)]
+fn raw_syscall6(
+    num: Syscall,
+    a0: u64,
+    a1: u64,
+    a2: u64,
+    a3: u64,
+    a4: u64,
+    a5: u64,
+) -> (Status, u64) {
+    let status_raw: i64;
+    let ret_val: u64;
+    unsafe {
+        asm!(
+            "syscall",
+            inlateout("rax") (num as u64) => status_raw,
+            in("rdi") a0,
+            in("rsi") a1,
+            inlateout("rdx") a2 => ret_val,
+            in("r10") a3,
+            in("r8") a4,
+            in("r9") a5,
+            out("rcx") _,
+            out("r11") _,
+            options(nostack)
+        );
+    }
+    (Status::from_i64(status_raw), ret_val)
+}
+
+#[inline]
+fn to_result(pair: (Status, u64)) -> KResult<u64> {
+    if pair.0.is_ok() {
+        Ok(pair.1)
+    } else {
+        Err(pair.0)
+    }
+}
+
+pub fn write_str(s: &str) {
+    let bytes = s.as_bytes();
+    let mut off = 0;
+    while off < bytes.len() {
+        let chunk = (bytes.len() - off).min(2048);
+        let _ = raw_syscall6(
+            Syscall::DebugWrite,
+            unsafe { bytes.as_ptr().add(off) as u64 },
+            chunk as u64,
+            0,
+            0,
+            0,
+            0,
+        );
+        off += chunk;
+    }
+}
+
+pub fn clock_monotonic() -> u64 {
+    raw_syscall6(Syscall::ClockMonotonic, 0, 0, 0, 0, 0, 0).1
+}
+
+pub fn thread_sleep(ns: u64) {
+    let _ = raw_syscall6(Syscall::ThreadSleep, ns, 0, 0, 0, 0, 0);
+}
+
+pub fn thread_exit(code: i64) -> ! {
+    let _ = raw_syscall6(Syscall::ThreadExit, code as u64, 0, 0, 0, 0, 0);
+    loop {}
+}
+
+pub fn console_read_key(blocking: bool) -> KResult<KeyEvent> {
+    let mut ev = KeyEvent::default();
+    to_result(raw_syscall6(
+        Syscall::ConsoleReadKey,
+        &mut ev as *mut KeyEvent as u64,
+        if blocking { 1 } else { 0 },
+        0,
+        0,
+        0,
+        0,
+    ))?;
+    Ok(ev)
+}
+
+pub fn console_clear() {
+    let _ = raw_syscall6(Syscall::ConsoleClear, 0, 0, 0, 0, 0, 0);
+}
+
+pub fn input_read_mouse() -> KResult<MouseState> {
+    let mut st = MouseState::default();
+    to_result(raw_syscall6(
+        Syscall::InputReadMouse,
+        &mut st as *mut MouseState as u64,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ))?;
+    Ok(st)
+}
+
+pub fn fb_takeover(enable: bool) -> KResult<()> {
+    to_result(raw_syscall6(
+        Syscall::FbTakeover,
+        if enable { 1 } else { 0 },
+        0,
+        0,
+        0,
+        0,
+        0,
+    ))?;
+    Ok(())
+}
+
+pub fn fb_present(
+    vmo: Handle,
+    x: u32,
+    y: u32,
+    w: u32,
+    h: u32,
+    src_stride_px: u32,
+) -> KResult<()> {
+    to_result(raw_syscall6(
+        Syscall::FbPresent,
+        vmo.raw() as u64,
+        x as u64,
+        y as u64,
+        w as u64,
+        h as u64,
+        src_stride_px as u64,
+    ))?;
+    Ok(())
+}
+
+pub fn handle_close(h: Handle) -> KResult<()> {
+    to_result(raw_syscall6(Syscall::HandleClose, h.raw() as u64, 0, 0, 0, 0, 0))?;
+    Ok(())
+}
+
+pub fn handle_duplicate(h: Handle, mask: Rights) -> KResult<Handle> {
+    let raw = to_result(raw_syscall6(
+        Syscall::HandleDuplicate,
+        h.raw() as u64,
+        mask.bits() as u64,
+        0,
+        0,
+        0,
+        0,
+    ))?;
+    Ok(Handle::from_raw(raw as u32))
+}
+
+pub fn pipe_create(capacity: usize) -> KResult<(Handle, Handle)> {
+    let mut pair = [0u32; 2];
+    to_result(raw_syscall6(
+        Syscall::PipeCreate,
+        pair.as_mut_ptr() as u64,
+        capacity as u64,
+        0,
+        0,
+        0,
+        0,
+    ))?;
+    Ok((Handle::from_raw(pair[0]), Handle::from_raw(pair[1])))
+}
+
+pub fn pipe_write(h: Handle, data: &[u8]) -> KResult<usize> {
+    let n = to_result(raw_syscall6(
+        Syscall::PipeWrite,
+        h.raw() as u64,
+        data.as_ptr() as u64,
+        data.len() as u64,
+        0,
+        0,
+        0,
+    ))?;
+    Ok(n as usize)
+}
+
+pub fn pipe_read(h: Handle, dst: &mut [u8]) -> KResult<usize> {
+    let n = to_result(raw_syscall6(
+        Syscall::PipeRead,
+        h.raw() as u64,
+        dst.as_mut_ptr() as u64,
+        dst.len() as u64,
+        0,
+        0,
+        0,
+    ))?;
+    Ok(n as usize)
+}
+
+pub fn channel_create() -> KResult<(Handle, Handle)> {
+    let mut pair = [0u32; 2];
+    to_result(raw_syscall6(
+        Syscall::ChannelCreate,
+        pair.as_mut_ptr() as u64,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ))?;
+    Ok((Handle::from_raw(pair[0]), Handle::from_raw(pair[1])))
+}
+
+pub fn channel_send(ch: Handle, bytes: &[u8], handles: &[Handle]) -> KResult<()> {
+    to_result(raw_syscall6(
+        Syscall::ChannelSend,
+        ch.raw() as u64,
+        bytes.as_ptr() as u64,
+        bytes.len() as u64,
+        handles.as_ptr() as u64,
+        handles.len() as u64,
+        0,
+    ))?;
+    Ok(())
+}
+
+pub fn channel_recv(
+    ch: Handle,
+    bytes: &mut [u8],
+    handles: &mut [Handle],
+) -> KResult<ChannelMessageInfo> {
+    let mut info = ChannelMessageInfo::default();
+    to_result(raw_syscall6(
+        Syscall::ChannelRecv,
+        ch.raw() as u64,
+        bytes.as_mut_ptr() as u64,
+        bytes.len() as u64,
+        handles.as_mut_ptr() as u64,
+        handles.len() as u64,
+        &mut info as *mut ChannelMessageInfo as u64,
+    ))?;
+    Ok(info)
+}
+
+pub fn vmo_create(size: u64) -> KResult<Handle> {
+    let raw = to_result(raw_syscall6(Syscall::VmoCreate, size, 0, 0, 0, 0, 0))?;
+    Ok(Handle::from_raw(raw as u32))
+}
+
+pub fn vmo_write(h: Handle, offset: u64, data: &[u8]) -> KResult<usize> {
+    let n = to_result(raw_syscall6(
+        Syscall::VmoWrite,
+        h.raw() as u64,
+        offset,
+        data.as_ptr() as u64,
+        data.len() as u64,
+        0,
+        0,
+    ))?;
+    Ok(n as usize)
+}
+
+pub fn vmo_map(h: Handle, offset: u64, len: u64, flags: VmoMapFlags) -> KResult<u64> {
+    to_result(raw_syscall6(
+        Syscall::VmoMap,
+        h.raw() as u64,
+        offset,
+        len,
+        flags.0,
+        0,
+        0,
+    ))
+}
+
+pub fn sys_info() -> KResult<SysInfo> {
+    let mut info = SysInfo::default();
+    to_result(raw_syscall6(
+        Syscall::SysInfo,
+        &mut info as *mut SysInfo as u64,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ))?;
+    Ok(info)
+}
+
+pub fn rtc_read() -> KResult<RtcTime> {
+    let mut t = RtcTime::default();
+    to_result(raw_syscall6(
+        Syscall::RtcRead,
+        &mut t as *mut RtcTime as u64,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ))?;
+    Ok(t)
+}
+
+pub fn list_drivers(buf: &mut [DriverRecord]) -> KResult<usize> {
+    let n = to_result(raw_syscall6(
+        Syscall::ListDrivers,
+        buf.as_mut_ptr() as u64,
+        buf.len() as u64,
+        0,
+        0,
+        0,
+        0,
+    ))?;
+    Ok(n as usize)
+}
+
+pub fn list_devices(buf: &mut [DeviceRecord]) -> KResult<usize> {
+    let n = to_result(raw_syscall6(
+        Syscall::ListDevices,
+        buf.as_mut_ptr() as u64,
+        buf.len() as u64,
+        0,
+        0,
+        0,
+        0,
+    ))?;
+    Ok(n as usize)
+}
+
+pub fn list_tasks(buf: &mut [TaskRecord]) -> KResult<usize> {
+    let n = to_result(raw_syscall6(
+        Syscall::ListTasks,
+        buf.as_mut_ptr() as u64,
+        buf.len() as u64,
+        0,
+        0,
+        0,
+        0,
+    ))?;
+    Ok(n as usize)
+}
+
+pub fn list_disks(buf: &mut [DiskRecord]) -> KResult<usize> {
+    let n = to_result(raw_syscall6(
+        Syscall::ListDisks,
+        buf.as_mut_ptr() as u64,
+        buf.len() as u64,
+        0,
+        0,
+        0,
+        0,
+    ))?;
+    Ok(n as usize)
+}
+
+pub fn disk_read_sector(disk_idx: u64, lba: u64, buf: &mut [u8]) -> KResult<usize> {
+    let n = to_result(raw_syscall6(
+        Syscall::DiskReadSector,
+        disk_idx,
+        lba,
+        buf.as_mut_ptr() as u64,
+        buf.len() as u64,
+        0,
+        0,
+    ))?;
+    Ok(n as usize)
+}
+
+pub fn gpu_info() -> KResult<GpuInfo> {
+    let mut info = GpuInfo::default();
+    to_result(raw_syscall6(
+        Syscall::GpuInfo,
+        &mut info as *mut GpuInfo as u64,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ))?;
+    Ok(info)
+}
+
+pub fn display_list_modes(buf: &mut [DisplayMode]) -> KResult<usize> {
+    let n = to_result(raw_syscall6(
+        Syscall::DisplayListModes,
+        buf.as_mut_ptr() as u64,
+        buf.len() as u64,
+        0,
+        0,
+        0,
+        0,
+    ))?;
+    Ok(n as usize)
+}
+
+pub fn display_set_mode(
+    width: u32,
+    height: u32,
+    refresh_hz: u32,
+    vsync_flag: u32,
+    brightness_pct: u32,
+) -> KResult<()> {
+    to_result(raw_syscall6(
+        Syscall::DisplaySetMode,
+        width as u64,
+        height as u64,
+        refresh_hz as u64,
+        vsync_flag as u64,
+        brightness_pct as u64,
+        0,
+    ))?;
+    Ok(())
+}
+
+pub fn store_list(buf: &mut [StoreEntryInfo]) -> KResult<usize> {
+    let n = to_result(raw_syscall6(
+        Syscall::StoreOp,
+        StoreOp::List as u64,
+        0,
+        0,
+        buf.as_mut_ptr() as u64,
+        buf.len() as u64,
+        0,
+    ))?;
+    Ok(n as usize)
+}
+
+pub fn store_read(name: &str, buf: &mut [u8]) -> KResult<usize> {
+    let n = to_result(raw_syscall6(
+        Syscall::StoreOp,
+        StoreOp::Read as u64,
+        name.as_ptr() as u64,
+        name.len() as u64,
+        buf.as_mut_ptr() as u64,
+        buf.len() as u64,
+        0,
+    ))?;
+    Ok(n as usize)
+}
+
+pub fn store_write(name: &str, data: &[u8]) -> KResult<usize> {
+    let n = to_result(raw_syscall6(
+        Syscall::StoreOp,
+        StoreOp::Write as u64,
+        name.as_ptr() as u64,
+        name.len() as u64,
+        data.as_ptr() as u64,
+        data.len() as u64,
+        0,
+    ))?;
+    Ok(n as usize)
+}
+
+pub fn store_delete(name: &str) -> KResult<()> {
+    to_result(raw_syscall6(
+        Syscall::StoreOp,
+        StoreOp::Delete as u64,
+        name.as_ptr() as u64,
+        name.len() as u64,
+        0,
+        0,
+        0,
+    ))?;
+    Ok(())
+}
+
+pub fn net_info() -> KResult<zirvos_abi::NetInfo> {
+    let mut info = zirvos_abi::NetInfo::default();
+    to_result(raw_syscall6(
+        Syscall::NetInfo,
+        &mut info as *mut zirvos_abi::NetInfo as u64,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ))?;
+    Ok(info)
+}
+
+pub fn net_dhcp_renew() -> KResult<()> {
+    to_result(raw_syscall6(
+        Syscall::NetOp,
+        zirvos_abi::NetOp::DhcpRenew as u64,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ))?;
+    Ok(())
+}
+
+pub fn net_ping(ip: [u8; 4], timeout_ms: u32) -> KResult<u32> {
+    let rtt = to_result(raw_syscall6(
+        Syscall::NetOp,
+        zirvos_abi::NetOp::Ping as u64,
+        u32::from_be_bytes(ip) as u64,
+        timeout_ms as u64,
+        0,
+        0,
+        0,
+    ))?;
+    Ok(rtt as u32)
+}
+
+pub fn net_dns_resolve(host: &str) -> KResult<[u8; 4]> {
+    let packed = to_result(raw_syscall6(
+        Syscall::NetOp,
+        zirvos_abi::NetOp::DnsResolve as u64,
+        host.as_ptr() as u64,
+        host.len() as u64,
+        0,
+        0,
+        0,
+    ))?;
+    Ok((packed as u32).to_be_bytes())
+}
+
+pub fn net_ping_ex(ip: [u8; 4], timeout_ms: u32, ttl: u8) -> KResult<zirvos_abi::PingResult> {
+    let mut res = zirvos_abi::PingResult::default();
+    let packed_t = (timeout_ms.min(0xFFFF) as u64) | ((ttl as u64) << 16);
+    to_result(raw_syscall6(
+        Syscall::NetOp,
+        zirvos_abi::NetOp::PingEx as u64,
+        u32::from_be_bytes(ip) as u64,
+        packed_t,
+        &mut res as *mut zirvos_abi::PingResult as u64,
+        0,
+        0,
+    ))?;
+    Ok(res)
+}
+
+pub fn net_dns_resolve_ex(host: &str) -> KResult<zirvos_abi::DnsResult> {
+    let mut res = zirvos_abi::DnsResult::default();
+    to_result(raw_syscall6(
+        Syscall::NetOp,
+        zirvos_abi::NetOp::DnsResolveEx as u64,
+        host.as_ptr() as u64,
+        host.len() as u64,
+        &mut res as *mut zirvos_abi::DnsResult as u64,
+        0,
+        0,
+    ))?;
+    Ok(res)
+}
+
+pub fn net_dns_reverse(ip: [u8; 4], out: &mut [u8]) -> KResult<usize> {
+    let n = to_result(raw_syscall6(
+        Syscall::NetOp,
+        zirvos_abi::NetOp::DnsReverse as u64,
+        u32::from_be_bytes(ip) as u64,
+        out.as_mut_ptr() as u64,
+        out.len() as u64,
+        0,
+        0,
+    ))?;
+    Ok(n as usize)
+}
+
+pub fn net_arp_list(buf: &mut [zirvos_abi::ArpEntryRecord]) -> KResult<usize> {
+    let n = to_result(raw_syscall6(
+        Syscall::NetOp,
+        zirvos_abi::NetOp::ArpList as u64,
+        buf.as_mut_ptr() as u64,
+        buf.len() as u64,
+        0,
+        0,
+        0,
+    ))?;
+    Ok(n as usize)
+}
+
+pub fn net_arp_resolve(ip: [u8; 4]) -> KResult<[u8; 6]> {
+    let mut mac = [0u8; 6];
+    to_result(raw_syscall6(
+        Syscall::NetOp,
+        zirvos_abi::NetOp::ArpResolve as u64,
+        u32::from_be_bytes(ip) as u64,
+        mac.as_mut_ptr() as u64,
+        0,
+        0,
+        0,
+    ))?;
+    Ok(mac)
+}
+
+pub fn net_arp_flush() -> KResult<()> {
+    to_result(raw_syscall6(
+        Syscall::NetOp,
+        zirvos_abi::NetOp::ArpFlush as u64,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ))?;
+    Ok(())
+}
+
+pub fn net_route_list(buf: &mut [zirvos_abi::RouteRecord]) -> KResult<usize> {
+    let n = to_result(raw_syscall6(
+        Syscall::NetOp,
+        zirvos_abi::NetOp::RouteList as u64,
+        buf.as_mut_ptr() as u64,
+        buf.len() as u64,
+        0,
+        0,
+        0,
+    ))?;
+    Ok(n as usize)
+}
+
+pub fn net_dns_cache_list(buf: &mut [zirvos_abi::DnsCacheRecord]) -> KResult<usize> {
+    let n = to_result(raw_syscall6(
+        Syscall::NetOp,
+        zirvos_abi::NetOp::DnsCacheList as u64,
+        buf.as_mut_ptr() as u64,
+        buf.len() as u64,
+        0,
+        0,
+        0,
+    ))?;
+    Ok(n as usize)
+}
+
+pub fn net_dns_cache_flush() -> KResult<()> {
+    to_result(raw_syscall6(
+        Syscall::NetOp,
+        zirvos_abi::NetOp::DnsCacheFlush as u64,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ))?;
+    Ok(())
+}
+
+pub fn net_dhcp_release() -> KResult<()> {
+    to_result(raw_syscall6(
+        Syscall::NetOp,
+        zirvos_abi::NetOp::DhcpRelease as u64,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ))?;
+    Ok(())
+}
+
+pub fn net_set_static(cfg: &zirvos_abi::StaticNetConfig) -> KResult<()> {
+    to_result(raw_syscall6(
+        Syscall::NetOp,
+        zirvos_abi::NetOp::SetStatic as u64,
+        cfg as *const zirvos_abi::StaticNetConfig as u64,
+        0,
+        0,
+        0,
+        0,
+    ))?;
+    Ok(())
+}
+
+pub fn net_tcp_probe(ip: [u8; 4], port: u16, timeout_ms: u32) -> KResult<zirvos_abi::TcpProbeResult> {
+    let mut res = zirvos_abi::TcpProbeResult::default();
+    to_result(raw_syscall6(
+        Syscall::NetOp,
+        zirvos_abi::NetOp::TcpProbe as u64,
+        u32::from_be_bytes(ip) as u64,
+        port as u64,
+        timeout_ms as u64,
+        &mut res as *mut zirvos_abi::TcpProbeResult as u64,
+        0,
+    ))?;
+    Ok(res)
+}
+
+pub fn net_http_get(
+    ip: [u8; 4],
+    port: u16,
+    host: &str,
+    path: &str,
+    timeout_ms: u16,
+    out: &mut [u8],
+) -> KResult<usize> {
+    let req = zirvos_abi::HttpGetRequest {
+        ip,
+        port,
+        timeout_ms,
+        host_ptr: host.as_ptr() as u64,
+        host_len: host.len() as u64,
+        path_ptr: path.as_ptr() as u64,
+        path_len: path.len() as u64,
+        out_ptr: out.as_mut_ptr() as u64,
+        out_cap: out.len() as u64,
+    };
+    let n = to_result(raw_syscall6(
+        Syscall::NetOp,
+        zirvos_abi::NetOp::HttpGet as u64,
+        &req as *const zirvos_abi::HttpGetRequest as u64,
+        0,
+        0,
+        0,
+        0,
+    ))?;
+    Ok(n as usize)
+}
+
+pub fn audio_info() -> KResult<zirvos_abi::AudioInfo> {
+    let mut info = zirvos_abi::AudioInfo::default();
+    to_result(raw_syscall6(
+        Syscall::AudioInfo,
+        &mut info as *mut zirvos_abi::AudioInfo as u64,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ))?;
+    Ok(info)
+}
+
+pub fn audio_set_volume(pct: u8) -> KResult<()> {
+    to_result(raw_syscall6(
+        Syscall::AudioOp,
+        zirvos_abi::AudioOp::SetVolume as u64,
+        pct as u64,
+        0,
+        0,
+        0,
+        0,
+    ))?;
+    Ok(())
+}
+
+pub fn audio_set_mute(muted: bool) -> KResult<()> {
+    to_result(raw_syscall6(
+        Syscall::AudioOp,
+        zirvos_abi::AudioOp::SetMute as u64,
+        if muted { 1 } else { 0 },
+        0,
+        0,
+        0,
+        0,
+    ))?;
+    Ok(())
+}
+
+pub fn audio_play_tone(freq_hz: u32, duration_ms: u32) -> KResult<()> {
+    to_result(raw_syscall6(
+        Syscall::AudioOp,
+        zirvos_abi::AudioOp::PlayTone as u64,
+        freq_hz as u64,
+        duration_ms as u64,
+        0,
+        0,
+        0,
+    ))?;
+    Ok(())
+}
+
+pub fn audio_play_chime() -> KResult<()> {
+    to_result(raw_syscall6(
+        Syscall::AudioOp,
+        zirvos_abi::AudioOp::PlayChime as u64,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ))?;
+    Ok(())
+}
+
+pub fn power_control(action: PowerAction) -> ! {
+    let _ = raw_syscall6(Syscall::PowerControl, action as u64, 0, 0, 0, 0, 0);
+    loop {}
+}
+
+/// Query detailed Zirv3D v2.0 hardware GPU accelerator capabilities.
+pub fn gpu_caps() -> KResult<zirvos_abi::GpuCaps> {
+    let mut caps = zirvos_abi::GpuCaps::default();
+    to_result(raw_syscall6(
+        Syscall::GpuOp,
+        zirvos_abi::GpuOp::QueryCaps as u64,
+        &mut caps as *mut zirvos_abi::GpuCaps as u64,
+        0,
+        0,
+        0,
+        0,
+    ))?;
+    Ok(caps)
+}
+
+/// Submit a VMO-backed hardware 3D command buffer (VirGL 3D / hardware GPU queue).
+pub fn gpu_submit_3d(vmo: Handle, offset: u64, len: u64) -> KResult<u64> {
+    to_result(raw_syscall6(
+        Syscall::GpuOp,
+        zirvos_abi::GpuOp::Submit3D as u64,
+        vmo.raw() as u64,
+        offset,
+        len,
+        0,
+        0,
+    ))
+}
+
+/// Wait for a submitted GPU fence to complete.
+pub fn gpu_wait_fence(fence_id: u64) -> KResult<()> {
+    to_result(raw_syscall6(
+        Syscall::GpuOp,
+        zirvos_abi::GpuOp::WaitFence as u64,
+        fence_id,
+        0,
+        0,
+        0,
+        0,
+    ))?;
+    Ok(())
+}
+
+/// Trigger an accelerated dirty-rect 2D DMA scanout flush.
+pub fn gpu_blit_2d(x: u32, y: u32, w: u32, h: u32) -> KResult<()> {
+    to_result(raw_syscall6(
+        Syscall::GpuOp,
+        zirvos_abi::GpuOp::Blit2D as u64,
+        x as u64,
+        y as u64,
+        w as u64,
+        h as u64,
+        0,
+    ))?;
+    Ok(())
+}
