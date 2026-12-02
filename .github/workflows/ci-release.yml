@@ -118,7 +118,7 @@ jobs:
           ./scripts/build-ci.sh "${{ steps.ver.outputs.next_tag }}" release
 
       - name: Upload workflow build artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: zirvos-${{ steps.ver.outputs.next_tag }}
           path: build/dist/*
