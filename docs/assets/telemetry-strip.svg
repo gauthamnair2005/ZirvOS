@@ -62,7 +62,7 @@
   <!-- Animated Proportional Binary Footprint Bar -->
   <g clip-path="url(#barClip)" class="bar-glow">
     <rect x="40.0" y="136" width="557.0" height="16" fill="#6366f1"/>
-    <rect x="597.0" y="136" width="349.9" height="16" fill="#38bdf8"/>
+    <rect x="597.0" y="136" width="349.8" height="16" fill="#38bdf8"/>
     <rect x="946.8" y="136" width="106.4" height="16" fill="#34d399"/>
     <rect x="1053.3" y="136" width="19.7" height="16" fill="#fbbf24"/>
     <rect x="1073.0" y="136" width="8.0" height="16" fill="#f472b6"/>

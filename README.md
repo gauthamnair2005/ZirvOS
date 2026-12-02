@@ -102,7 +102,7 @@ flowchart LR
 | `ZIRVUI.ELF` | `x86_64-unknown-none` | ZirvUI Desktop · ZirvFlux · Zirv3D v2.0 · Games | **831.5 KiB** |
 | **Total OS** | **5 Binaries (`v0.3.0`)** | **`89` `.rs` files · `35,761` LOC · `0` external crates** | **1.52 MiB** |
 
-> ⚡ **Latest Automated Build:** [`v0.3.0`](https://github.com/gauthamnair2005/ZirvOS/releases/tag/v0.3.0) · Commit `c81a0d8` · Synced `2026-12-02` · [Download UEFI Disk Image & ESP Zip](https://github.com/gauthamnair2005/ZirvOS/releases/latest)
+> ⚡ **Latest Automated Build:** [`v0.3.0`](https://github.com/gauthamnair2005/ZirvOS/releases/tag/v0.3.0) · Commit `b3c7ff8` · Synced `2026-12-02` · [Download UEFI Disk Image & ESP Zip](https://github.com/gauthamnair2005/ZirvOS/releases/latest)
 <!-- ZIRVOS:LIVE_TELEMETRY_END -->
 
 ---
@@ -237,7 +237,7 @@ Every code push to `main` automatically runs [`.github/workflows/ci-release.yml`
 <!-- ZIRVOS:RECENT_RELEASES_START -->
 | Release | Date | Commit | Summary | Download |
 | :--- | :--- | :---: | :--- | :---: |
-| [`v0.3.0`](https://github.com/gauthamnair2005/ZirvOS/releases/latest) | `2026-12-02` | `c81a0d8` | Automated CI release pipeline enabled | [Releases](https://github.com/gauthamnair2005/ZirvOS/releases) |
+| [`v0.3.0`](https://github.com/gauthamnair2005/ZirvOS/releases/tag/v0.3.0) | `2026-12-02` | `b3c7ff8` | feat(ci): add automated release pipeline and interactive animated README | [Assets](https://github.com/gauthamnair2005/ZirvOS/releases/tag/v0.3.0) |
 <!-- ZIRVOS:RECENT_RELEASES_END -->
 
 <details>
