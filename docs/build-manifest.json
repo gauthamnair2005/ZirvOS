@@ -1,9 +1,9 @@
 {
   "version": "v0.3.0",
-  "commit": "963e087",
+  "commit": "7328741",
   "profile": "release",
   "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)",
-  "built_at_utc": "2026-12-02T08:11:41Z",
+  "built_at_utc": "2026-12-02T08:34:02Z",
   "binaries": {
     "BOOTX64.EFI": 10752,
     "ZIRVIUM.ELF": 534832,
