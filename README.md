@@ -7,6 +7,8 @@
 <br/>
 
 [![Build & Auto-Release](https://github.com/gauthamnair2005/ZirvOS/actions/workflows/ci-release.yml/badge.svg)](https://github.com/gauthamnair2005/ZirvOS/actions/workflows/ci-release.yml)
+[![Security & CodeQL](https://github.com/gauthamnair2005/ZirvOS/actions/workflows/security.yml/badge.svg)](https://github.com/gauthamnair2005/ZirvOS/security)
+[![Website & Docs](https://img.shields.io/badge/Website-GitHub%20Pages-0ea5e9?style=flat-square&logo=githubpages&logoColor=white)](https://gauthamnair2005.github.io/ZirvOS/)
 [![Latest Release](https://img.shields.io/github/v/release/gauthamnair2005/ZirvOS?style=flat-square&logo=github&color=0ea5e9)](https://github.com/gauthamnair2005/ZirvOS/releases/latest)
 [![Pure Rust](https://img.shields.io/badge/Rust-100%25%20Pure%20%7C%200%20Ext%20Crates-f97316?style=flat-square&logo=rust&logoColor=white)](#-live-build-telemetry)
 [![Target](https://img.shields.io/badge/Arch-x86__64%20UEFI-6366f1?style=flat-square&logo=intel&logoColor=white)](#%EF%B8%8F-architecture--data-flow)
@@ -15,7 +17,7 @@
 **A modern, non-POSIX, capability-based hybrid x86_64 operating system written from scratch in 100% pure Rust**  
 *Zero external crates · Zero C code · Real TCP/IP Internet · SSE2 PBR 3D Engine · Frosted-Glass Ring-3 Desktop*
 
-[Visual Tour](#-live-visual-tour) · [Architecture](#%EF%B8%8F-architecture--data-flow) · [Live Telemetry](#-live-build-telemetry) · [Subsystems](#-explore-subsystems) · [ZirvShell](#-zirvshell-live-preview) · [Quick Start](#-quick-start) · [Releases](#-automated-releases--changelog)
+[🌐 Official Website](https://gauthamnair2005.github.io/ZirvOS/) · [📘 User Guide](docs/user-guide.md) · [⚙️ Developer Manual](docs/developer-guide.md) · [🛡️ Security Policy](SECURITY.md) · [🎬 Visual Tour](#-live-visual-tour) · [📊 Telemetry](#-live-build-telemetry) · [⚡ Quick Start](#-quick-start) · [📦 Releases](#-automated-releases--changelog)
 
 </div>
 
@@ -223,6 +225,19 @@ qemu-system-x86_64 -machine q35 -cpu qemu64,+smep,+pdpe1gb -smp 4 -m 4G \
 3. Decompress `zirvos-<version>-uefi.img.gz` and launch with QEMU + OVMF (or flash to a UEFI USB drive).
 
 </details>
+
+---
+
+## 📚 Documentation, Website & Security
+
+| Resource | Web Portal | Markdown Source |
+| :--- | :--- | :--- |
+| **Official ZirvOS Website** | [**gauthamnair2005.github.io/ZirvOS**](https://gauthamnair2005.github.io/ZirvOS/) | [`site/`](site/) |
+| **Ultra-Extensive User Guide** | [Interactive User Guide](https://gauthamnair2005.github.io/ZirvOS/docs.html?doc=user-guide) | [`docs/user-guide.md`](docs/user-guide.md) |
+| **Developer &amp; Kernel Engineering Manual** | [Interactive Developer Manual](https://gauthamnair2005.github.io/ZirvOS/docs.html?doc=developer-guide) | [`docs/developer-guide.md`](docs/developer-guide.md) |
+| **Security Architecture &amp; Threat Model** | [Interactive Security Center](https://gauthamnair2005.github.io/ZirvOS/security.html) | [`docs/security-architecture.md`](docs/security-architecture.md) |
+| **Security Policy &amp; Private Advisories** | [GitHub Security Tab](https://github.com/gauthamnair2005/ZirvOS/security) | [`SECURITY.md`](SECURITY.md) |
+| **Contributing &amp; Code of Conduct** | [Contributor Guide](CONTRIBUTING.md) | [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md) |
 
 ---
 

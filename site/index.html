@@ -1,0 +1,345 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark" data-accent="cyan">
+<head>
+  <meta charset="UTF-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>ZirvOS — 100% Pure-Rust Non-POSIX Capability Operating System</title>
+  <meta name="description" content="ZirvOS: A modern non-POSIX, capability-based hybrid x86_64 OS built from scratch in 100% pure Rust with Zirvium Kernel, ZirvFlux, Zirv3D v2.0 PBR, ZirvNet v1.0 TCP/IP, and ZirvUI Desktop."/>
+  <link rel="stylesheet" href="styles.css"/>
+</head>
+<body data-page="home">
+  <header class="navbar">
+    <div class="container nav-inner">
+      <a href="index.html" class="brand">
+        <span class="brand-mark">Z</span>
+        <span>ZirvOS</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary">
+        <a href="index.html" class="active">Overview</a>
+        <a href="#showcase">Showcase</a>
+        <a href="#architecture">Architecture</a>
+        <a href="#terminal">ZirvShell</a>
+        <a href="#downloads">Downloads</a>
+        <a href="docs.html">Documentation</a>
+        <a href="security.html">Security</a>
+      </nav>
+      <div class="nav-controls">
+        <div class="accent-picker" title="ZirvUI Accent Color">
+          <button class="accent-dot active" data-accent-pick="cyan" style="background:#38bdf8" aria-label="Cyan accent"></button>
+          <button class="accent-dot" data-accent-pick="indigo" style="background:#6366f1" aria-label="Indigo accent"></button>
+          <button class="accent-dot" data-accent-pick="emerald" style="background:#10b981" aria-label="Emerald accent"></button>
+          <button class="accent-dot" data-accent-pick="violet" style="background:#a855f7" aria-label="Violet accent"></button>
+          <button class="accent-dot" data-accent-pick="amber" style="background:#f59e0b" aria-label="Amber accent"></button>
+          <button class="accent-dot" data-accent-pick="rose" style="background:#f43f5e" aria-label="Rose accent"></button>
+        </div>
+        <button class="icon-btn" id="theme-toggle" type="button" aria-label="Toggle Dark or Light Mode">☀ Light</button>
+        <a class="icon-btn" href="https://github.com/gauthamnair2005/ZirvOS" target="_blank" rel="noopener">GitHub ↗</a>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <!-- Hero Section -->
+    <section class="hero">
+      <canvas id="hero-grid" aria-hidden="true"></canvas>
+      <div class="container hero-content">
+        <div class="eyebrow-pill">
+          <span class="pulse-dot"></span>
+          <span id="hero-release-pill">Latest Release v0.3.0 · x86_64 UEFI · 0 External Crates</span>
+        </div>
+        <h1>A Modern OS Crafted in <span class="gradient-text">100% Pure Rust</span></h1>
+        <p class="hero-sub">
+          Non-POSIX, capability-based hybrid x86_64 architecture combining the <strong>Zirvium Kernel</strong>,
+          <strong>ZirvFlux</strong> frosted-glass compositor, <strong>Zirv3D v2.0</strong> SSE2 PBR engine,
+          <strong>ZirvNet v1.0</strong> real TCP/IP stack, and <strong>ZirvUI</strong> desktop — all in ~1.52 MiB.
+        </p>
+        <div class="cta-row">
+          <a class="btn btn-primary" id="hero-download-btn" href="https://github.com/gauthamnair2005/ZirvOS/releases/latest">
+            ⬇ Download UEFI Image
+          </a>
+          <a class="btn btn-secondary" href="docs.html">📚 Read User &amp; Dev Docs</a>
+          <a class="btn btn-secondary" href="security.html">🛡️ Security Notices</a>
+        </div>
+
+        <div class="stats-grid">
+          <div class="stat-card">
+            <div class="stat-label">Complete OS Footprint</div>
+            <div class="stat-value" id="stat-footprint">1.52 MiB</div>
+            <div class="stat-sub">5 UEFI / ELF binaries total</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-label">Pure Rust Codebase</div>
+            <div class="stat-value" id="stat-loc">35,761 LOC</div>
+            <div class="stat-sub" id="stat-files">89 .rs files · 8 crates</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-label">Supply Chain</div>
+            <div class="stat-value" style="color:var(--success)">0 External</div>
+            <div class="stat-sub">Zero third-party crates or C</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-label">Memory Architecture</div>
+            <div class="stat-value">64 TiB HHDM</div>
+            <div class="stat-sub">1G/2M huge pages · SMP 250 Hz</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Interactive Showcase -->
+    <section class="section" id="showcase">
+      <div class="container">
+        <div class="section-head">
+          <div class="section-kicker">Booted Live in QEMU · 1920×1080</div>
+          <h2>Explore ZirvUI, Zirv3D v2.0 &amp; ZirvNet Live</h2>
+          <p>Switch views below to inspect real booted screenshots or watch the animated tour. Click the display to zoom.</p>
+        </div>
+
+        <div class="showcase-tabs" role="tablist">
+          <button class="tab-btn active" data-slide="tour">🎬 Animated Tour</button>
+          <button class="tab-btn" data-slide="velocity">🏎️ Neon Velocity 3D PBR</button>
+          <button class="tab-btn" data-slide="zirvnet">🌐 ZirvNet Live HTTP/DNS</button>
+          <button class="tab-btn" data-slide="theft">🌆 Theft Run 3D Chase</button>
+          <button class="tab-btn" data-slide="taskmgr">📈 Task Manager &amp; HDA</button>
+          <button class="tab-btn" data-slide="start">💎 Frosted Start Menu</button>
+          <button class="tab-btn" data-slide="light">☀️ Light Mode &amp; Drivers</button>
+        </div>
+
+        <div class="monitor-frame">
+          <div class="monitor-bar">
+            <div class="win-dots"><span></span><span></span><span></span></div>
+            <span id="showcase-title">ZirvOS Live Booted Tour (6 Views · QEMU 1920×1080)</span>
+            <span style="font-family:var(--font-mono);font-size:0.76rem;color:#38bdf8">ZirvFlux + Zirv3D v2.0</span>
+          </div>
+          <div class="monitor-stage" id="showcase-stage">
+            <img id="showcase-img" src="screenshots/zirvos-tour.gif" alt="ZirvOS Live Showcase"/>
+          </div>
+          <div class="monitor-caption">
+            <div id="showcase-desc"><strong>Automated Visual Tour:</strong> Cycling across Zirv3D v2.0 PBR games, ZirvNet live HTTP 200 OK, Task Manager + Intel HDA audio, Start Menu, and Light Mode.</div>
+            <span class="badge">Click image to zoom</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Interactive Architecture & Virtual Memory Map -->
+    <section class="section" id="architecture">
+      <div class="container">
+        <div class="section-head">
+          <div class="section-kicker">Capability-Based Hybrid Architecture</div>
+          <h2>Click Any Subsystem to Inspect Internals</h2>
+          <p>Explore how Ring-3 applications communicate over zero-copy VMOs and generational capabilities down to bare x86_64 metal.</p>
+        </div>
+
+        <div class="arch-grid">
+          <div class="layer-stack">
+            <div class="layer-band">
+              <div class="layer-title">Ring-3 Unprivileged Userspace (≤ 0x0000_7FFF_FFFF_0000)</div>
+              <div class="module-pills">
+                <button class="mod-btn active" data-mod="zirvui"><strong>ZirvUI Desktop</strong><span>ZIRVUI.ELF · WM &amp; 8 Apps</span></button>
+                <button class="mod-btn" data-mod="zirv3d"><strong>Zirv3D v2.0</strong><span>SSE2 PBR · Hi-Z · HDR</span></button>
+                <button class="mod-btn" data-mod="zirvflux"><strong>ZirvFlux</strong><span>Frosted VMO Compositor</span></button>
+                <button class="mod-btn" data-mod="zirvshell"><strong>ZirvShell &amp; Init</strong><span>Pipes · Capability Verify</span></button>
+              </div>
+            </div>
+            <div class="layer-band">
+              <div class="layer-title">Ring-0 Zirvium Hybrid Kernel (0xFFFF_FFFF_8000_0000)</div>
+              <div class="module-pills">
+                <button class="mod-btn" data-mod="kernel"><strong>Memory &amp; SMP Core</strong><span>64 TiB HHDM · 250 Hz</span></button>
+                <button class="mod-btn" data-mod="caps"><strong>CSpace &amp; Syscalls</strong><span>41 Syscalls · 11 Rights</span></button>
+                <button class="mod-btn" data-mod="zirvnet"><strong>ZirvNet v1.0</strong><span>Eth·ARP·IP·DHCP·DNS·TCP</span></button>
+                <button class="mod-btn" data-mod="drivers"><strong>Hybrid Drivers</strong><span>VirtIO · E1000e · HDA · AHCI</span></button>
+              </div>
+            </div>
+            <div class="layer-band">
+              <div class="layer-title">UEFI Firmware &amp; Hardware Fabric</div>
+              <div class="module-pills">
+                <button class="mod-btn" data-mod="boot"><strong>UEFI Bootloader</strong><span>BOOTX64.EFI · 10.5 KiB</span></button>
+              </div>
+            </div>
+          </div>
+
+          <aside class="inspector-panel" id="arch-inspector">
+            <h3 id="insp-title">ZirvUI Desktop Environment</h3>
+            <div class="inspector-meta" id="insp-badges">
+              <span class="badge">crates/zirv-ui</span>
+              <span class="badge">Ring-3</span>
+              <span class="badge">831.5 KiB</span>
+            </div>
+            <p id="insp-body" style="color:var(--text-muted);margin:0 0 12px;">
+              Default graphical desktop environment featuring draggable icon grids, frosted Start menu, pinnable/reorderable taskbar, Dark &amp; Light modes with 6 accents, Task Manager, unified Settings, Games Hub, Files, Notes, Calculator, Clock, and embedded ZirvShell Terminal.
+            </p>
+            <a id="insp-link" href="docs.html?doc=developer-guide">Read deep internals in Developer Manual →</a>
+
+            <div class="mem-map">
+              <div class="layer-title">x86_64 Canonical Virtual Memory Map</div>
+              <div class="mem-row"><code>0xFFFF_FFFF_8000_0000</code><span>ZIRVIUM.ELF (-2 GiB)</span></div>
+              <div class="mem-row"><code>0xFFFF_C000_0000_0000</code><span>63 TiB Kernel Heap</span></div>
+              <div class="mem-row"><code>0xFFFF_8000_0000_0000</code><span>64 TiB HHDM (1G/2M)</span></div>
+              <div class="mem-row"><code>0x0000_7FFF_FFFF_0000</code><span>USER_ADDR_MAX Ceiling</span></div>
+              <div class="mem-row"><code>0x0000_0000_0040_0000</code><span>Ring-3 ELF User VMA</span></div>
+            </div>
+          </aside>
+        </div>
+      </div>
+    </section>
+
+    <!-- Interactive ZirvShell Terminal Simulator -->
+    <section class="section" id="terminal">
+      <div class="container">
+        <div class="section-head">
+          <div class="section-kicker">Try ZirvShell in Your Browser</div>
+          <h2>Interactive Non-POSIX Terminal &amp; Pipe Simulator</h2>
+          <p>Click any command chip below or type real ZirvShell commands — including native pipe stages like <code>dev list | filter virtio | count</code>.</p>
+        </div>
+
+        <div class="terminal-shell">
+          <div class="monitor-bar">
+            <div class="win-dots"><span></span><span></span><span></span></div>
+            <span>ZirvShell v0.3 — Interactive Web Preview (ZirvNet v1.0 + Zirv3D v2.0)</span>
+            <span style="font-family:var(--font-mono);font-size:0.75rem;color:#34d399">eth0 UP 1000 Mbps</span>
+          </div>
+          <div class="term-chips">
+            <button class="term-chip" data-cmd="sys info">sys info</button>
+            <button class="term-chip" data-cmd="net info">net info</button>
+            <button class="term-chip" data-cmd="ping 1.1.1.1">ping 1.1.1.1</button>
+            <button class="term-chip" data-cmd="dns google.com">dns google.com</button>
+            <button class="term-chip" data-cmd="http example.com /">http example.com /</button>
+            <button class="term-chip" data-cmd="gpu info">gpu info</button>
+            <button class="term-chip" data-cmd="dev list | filter virtio">dev list | filter virtio</button>
+            <button class="term-chip" data-cmd="cap demo">cap demo</button>
+            <button class="term-chip" data-cmd="help">help</button>
+          </div>
+          <div class="term-output" id="term-output" aria-live="polite"></div>
+          <form class="term-input-row" id="term-form">
+            <span class="term-prompt">zirv&gt;</span>
+            <input id="term-input" type="text" autocomplete="off" spellcheck="false" placeholder="Type a command (e.g., net info, route, arp, http example.com /) and press Enter..."/>
+          </form>
+        </div>
+      </div>
+    </section>
+
+    <!-- Live Downloads, Binary Footprint & QEMU Command Builder -->
+    <section class="section" id="downloads">
+      <div class="container">
+        <div class="section-head">
+          <div class="section-kicker">Automated CI Builds &amp; Verified Checksums</div>
+          <h2>Download Releases &amp; Generate QEMU Boot Command</h2>
+          <p>Every push to <code>main</code> builds a bootable 64 MiB FAT32 UEFI image, ESP archive, and SHA-256 checksums automatically.</p>
+        </div>
+
+        <div class="card" style="margin-bottom:24px;">
+          <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;">
+            <h3 style="margin:0;">Binary Footprint Breakdown</h3>
+            <span class="badge" id="fp-total-badge">1.52 MiB Total · 5 Binaries</span>
+          </div>
+          <div class="footprint-bar" id="footprint-bar"></div>
+          <div class="fp-legend" id="footprint-legend"></div>
+        </div>
+
+        <div class="cards-2">
+          <div class="card">
+            <h3>📦 Official GitHub Releases</h3>
+            <p style="margin-bottom:16px;">Fetched live from GitHub Releases with verified <code>SHA256SUMS.txt</code>.</p>
+            <div id="releases-list">
+              <div class="release-item">
+                <div><strong>v0.3.0</strong> <span class="badge">Latest</span><br/><small style="color:var(--text-muted)">Loading live release assets from GitHub...</small></div>
+                <a class="asset-pill" href="https://github.com/gauthamnair2005/ZirvOS/releases/latest">View on GitHub ↗</a>
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <h3>⚡ Interactive QEMU Launch Generator</h3>
+            <p style="margin-bottom:14px;">Customize your VM hardware profile and copy the exact launch command.</p>
+            <div class="builder-controls">
+              <div class="field">
+                <label for="q-host">Host Platform</label>
+                <select id="q-host">
+                  <option value="win-ps1">Windows (build.ps1)</option>
+                  <option value="linux-kvm">Linux (QEMU + KVM)</option>
+                  <option value="linux-tcg">Linux/macOS (QEMU TCG)</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="q-gpu">Display / GPU</label>
+                <select id="q-gpu">
+                  <option value="std">Standard VGA (128 MiB)</option>
+                  <option value="virtio">VirtIO-GPU 1.0</option>
+                  <option value="virtio-gl">VirtIO-GPU GL (VirGL)</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="q-ram">Memory</label>
+                <select id="q-ram">
+                  <option value="4G" selected>4 GiB</option>
+                  <option value="8G">8 GiB</option>
+                  <option value="2G">2 GiB</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="q-smp">CPU Cores</label>
+                <select id="q-smp">
+                  <option value="4" selected>4 Cores</option>
+                  <option value="8">8 Cores</option>
+                  <option value="2">2 Cores</option>
+                </select>
+              </div>
+            </div>
+            <div class="code-box">
+              <button class="copy-btn" type="button" id="copy-qemu-btn">Copy</button>
+              <code id="qemu-cmd-out"></code>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Documentation & Security Highlights -->
+    <section class="section">
+      <div class="container">
+        <div class="section-head">
+          <div class="section-kicker">Extensive Documentation &amp; Security Governance</div>
+          <h2>Everything Needed to Run, Build &amp; Audit ZirvOS</h2>
+        </div>
+        <div class="cards-3">
+          <div class="card">
+            <h3>📘 Ultra-Extensive User Guide</h3>
+            <p style="margin-bottom:16px;">Step-by-step UEFI/QEMU booting, ZirvUI desktop mastery, Zirv3D game controls, full ZirvShell pipe command manual, ZirvNet diagnostics, and troubleshooting.</p>
+            <a href="docs.html?doc=user-guide">Open User Guide →</a>
+          </div>
+          <div class="card">
+            <h3>⚙️ Developer &amp; Kernel Manual</h3>
+            <p style="margin-bottom:16px;">Complete 64-bit virtual memory layout, all 41 syscalls &amp; 11 capability rights, `NetDriver` &amp; VirtIO driver guides, `IrqSpinLock` discipline, and Zirv3D v2.0 internals.</p>
+            <a href="docs.html?doc=developer-guide">Open Developer Manual →</a>
+          </div>
+          <div class="card">
+            <h3>🛡️ Security Center &amp; Notices</h3>
+            <p style="margin-bottom:16px;">GitHub Security Policy, private advisory reporting, hardware isolation guarantees (`SMEP`, `NXE`, `SWAPGS`), CodeQL &amp; zero-crate supply-chain audits, and honest experimental notices.</p>
+            <a href="security.html">Open Security Center →</a>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="container footer-inner">
+      <div><strong>ZirvOS</strong> — 100% Pure-Rust Non-POSIX Operating System · SHA-256 Git · Automated Releases</div>
+      <div class="footer-links">
+        <a href="docs.html?doc=user-guide">User Guide</a>
+        <a href="docs.html?doc=developer-guide">Developer Manual</a>
+        <a href="security.html">Security Policy</a>
+        <a href="https://github.com/gauthamnair2005/ZirvOS/releases">Releases</a>
+        <a href="https://github.com/gauthamnair2005/ZirvOS">GitHub</a>
+      </div>
+    </div>
+  </footer>
+
+  <div class="lightbox" id="lightbox" role="dialog" aria-modal="true" aria-label="Zoomed Screenshot">
+    <img id="lightbox-img" src="" alt="Zoomed ZirvOS Screenshot"/>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>

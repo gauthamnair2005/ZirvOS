@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark" data-accent="cyan">
+<head>
+  <meta charset="UTF-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>Documentation — ZirvOS User, Developer &amp; Security Manuals</title>
+  <meta name="description" content="Ultra-extensive searchable User Guide, Developer &amp; Kernel Engineering Manual, and Security Architecture for ZirvOS."/>
+  <link rel="stylesheet" href="styles.css"/>
+</head>
+<body data-page="docs">
+  <header class="navbar">
+    <div class="container nav-inner">
+      <a href="index.html" class="brand">
+        <span class="brand-mark">Z</span>
+        <span>ZirvOS</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary">
+        <a href="index.html">Overview</a>
+        <a href="docs.html" class="active">Documentation</a>
+        <a href="security.html">Security</a>
+        <a href="https://github.com/gauthamnair2005/ZirvOS/releases">Releases</a>
+      </nav>
+      <div class="nav-controls">
+        <div class="accent-picker" title="ZirvUI Accent Color">
+          <button class="accent-dot active" data-accent-pick="cyan" style="background:#38bdf8" aria-label="Cyan accent"></button>
+          <button class="accent-dot" data-accent-pick="indigo" style="background:#6366f1" aria-label="Indigo accent"></button>
+          <button class="accent-dot" data-accent-pick="emerald" style="background:#10b981" aria-label="Emerald accent"></button>
+          <button class="accent-dot" data-accent-pick="violet" style="background:#a855f7" aria-label="Violet accent"></button>
+          <button class="accent-dot" data-accent-pick="amber" style="background:#f59e0b" aria-label="Amber accent"></button>
+          <button class="accent-dot" data-accent-pick="rose" style="background:#f43f5e" aria-label="Rose accent"></button>
+        </div>
+        <button class="icon-btn" id="theme-toggle" type="button">☀ Light</button>
+        <a class="icon-btn" href="https://github.com/gauthamnair2005/ZirvOS" target="_blank" rel="noopener">GitHub ↗</a>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <div class="docs-layout">
+      <aside class="docs-sidebar" aria-label="Documentation Navigation">
+        <input class="doc-search-box" id="doc-search" type="search" placeholder="Search all docs... (Ctrl+K)" aria-label="Search documentation"/>
+        <div id="doc-search-results" class="search-results" hidden></div>
+
+        <div class="doc-nav-group">
+          <div class="layer-title">Manuals</div>
+          <button class="doc-nav-btn active" data-doc-id="user-guide">📘 User Guide</button>
+          <button class="doc-nav-btn" data-doc-id="developer-guide">⚙️ Developer &amp; Kernel Manual</button>
+          <button class="doc-nav-btn" data-doc-id="security-architecture">🛡️ Security Architecture</button>
+          <button class="doc-nav-btn" data-doc-id="security-policy">🔒 Security Policy (SECURITY.md)</button>
+        </div>
+
+        <div class="doc-nav-group">
+          <div class="layer-title">On This Page</div>
+          <ul class="toc-list" id="doc-toc"></ul>
+        </div>
+      </aside>
+
+      <article class="docs-article" id="doc-content">
+        <h1>Loading ZirvOS Documentation...</h1>
+        <p style="color:var(--text-muted)">Fetching compiled documentation bundle (`data/docs.json`). If viewing directly from local disk without running `scripts/build_site.py`, browse the Markdown manuals in <code>docs/</code>.</p>
+      </article>
+    </div>
+  </main>
+
+  <footer class="footer">
+    <div class="container footer-inner">
+      <div><strong>ZirvOS Docs</strong> — Auto-compiled from canonical Markdown sources in <code>docs/</code> &amp; <code>SECURITY.md</code></div>
+      <div class="footer-links">
+        <a href="index.html">Home</a>
+        <a href="security.html">Security Center</a>
+        <a href="https://github.com/gauthamnair2005/ZirvOS/tree/main/docs">Edit on GitHub ↗</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="app.js"></script>
+</body>
+</html>

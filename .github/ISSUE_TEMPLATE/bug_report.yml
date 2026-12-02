@@ -1,0 +1,44 @@
+name: Bug Report
+description: Report a kernel panic, driver issue, Zirv3D/ZirvNet bug, or ZirvUI glitch
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        > **Security Notice:** If this bug has security implications (privilege escalation, memory corruption, remote packet crash), **do not submit a public issue** — use [Private Vulnerability Reporting](https://github.com/gauthamnair2005/ZirvOS/security/advisories/new).
+  - type: dropdown
+    id: subsystem
+    attributes:
+      label: Affected Subsystem
+      options:
+        - zirvos-boot (UEFI Bootloader)
+        - zirvos-kernel (Memory / SMP / Capabilities / Syscalls)
+        - ZirvNet v1.0 (Network Stack / NIC Drivers)
+        - Zirv3D v2.0 / ZirvFlux (Graphics / VirtIO-GPU / VBE)
+        - ZirvUI Desktop / Built-in Apps
+        - ZirvShell / Init
+        - Build / CI / Website / Docs
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Release Tag or Commit SHA
+      placeholder: "e.g., v0.3.0 or 3c6cedf"
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Host & QEMU / Hardware Environment
+      placeholder: "OS, QEMU version, OVMF firmware, flags (-Gpu std|virtio, -Accel whpx|tcg, -Ram, -Smp)"
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to Reproduce & Serial / Panic Output
+      placeholder: "Paste exact steps and COM1 serial log output..."
+    validations:
+      required: true

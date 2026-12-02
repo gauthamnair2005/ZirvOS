@@ -1,0 +1,110 @@
+name: Security Scanning & Supply-Chain Audit
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  schedule:
+    # Weekly automated security scan every Monday at 05:00 UTC
+    - cron: '0 5 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  security-events: write
+  actions: read
+
+env:
+  GIT_DEFAULT_HASH: sha256
+
+jobs:
+  codeql:
+    name: CodeQL Analysis (${{ matrix.language }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        language: ['rust', 'javascript-typescript', 'actions']
+
+    steps:
+      - name: Checkout repository (SHA-256)
+        uses: actions/checkout@v4
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@v3
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: none
+          queries: security-extended
+
+      - name: Perform CodeQL Analysis
+        uses: github/codeql-action/analyze@v3
+        with:
+          category: "/language:${{ matrix.language }}"
+
+  supply-chain-audit:
+    name: Zero-Dependency & Unsafe Boundary Audit
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository (SHA-256)
+        uses: actions/checkout@v4
+
+      - name: Enforce zero external crate dependencies & audit unsafe inventory
+        run: |
+          python3 - <<'PY'
+          import pathlib, re, sys
+
+          root = pathlib.Path(".")
+          lock_text = (root / "Cargo.lock").read_text(encoding="utf-8")
+          ext_sources = re.findall(r'(?m)^source\s*=\s*"([^"]+)"', lock_text)
+          if ext_sources:
+              print(f"::error::External dependencies detected in Cargo.lock: {ext_sources}")
+              sys.exit(1)
+
+          crate_stats = []
+          total_unsafe = 0
+          for crate_dir in sorted((root / "crates").iterdir()):
+              if not (crate_dir / "Cargo.toml").exists():
+                  continue
+              unsafe_hits = 0
+              files = 0
+              for rs in crate_dir.rglob("*.rs"):
+                  files += 1
+                  txt = rs.read_text(encoding="utf-8", errors="ignore")
+                  unsafe_hits += len(re.findall(r"\bunsafe\b", txt))
+              total_unsafe += unsafe_hits
+              crate_stats.append((crate_dir.name, files, unsafe_hits))
+
+          summary = [
+              "## 🛡️ ZirvOS Security & Supply-Chain Audit",
+              "",
+              "- **External Crates (`Cargo.lock`):** `0` ✅ (100% Pure Rust verified)",
+              f"- **Tracked `unsafe` occurrences across kernel/ABI/drivers/SIMD:** `{total_unsafe}`",
+              "",
+              "| Crate | `.rs` Files | `unsafe` Occurrences | Expected Boundary |",
+              "| :--- | ---: | ---: | :--- |",
+          ]
+          boundaries = {
+              "zirvos-abi": "ABI layout / raw handles",
+              "zirvos-boot": "UEFI boot services & paging handoff",
+              "zirvos-kernel": "Ring-0 MMIO, DMA, ASM, GDT/IDT/SMP",
+              "zirvos-init": "Ring-3 raw syscall entry",
+              "zirv-shell": "Ring-3 syscall wrappers & static pipe buffers",
+              "zirv-flux": "VMO raw pixel span blits",
+              "zirv-3d": "Inline SSE2 SIMD rasterization & math",
+              "zirv-ui": "Ring-3 VMO framebuffer & compositor host",
+          }
+          for name, files, hits in crate_stats:
+              summary.append(f"| `{name}` | {files} | {hits} | {boundaries.get(name, 'Workspace crate')} |")
+
+          import os
+          step_summary = os.environ.get("GITHUB_STEP_SUMMARY")
+          if step_summary:
+              with open(step_summary, "a", encoding="utf-8") as fh:
+                  fh.write("\n".join(summary) + "\n")
+          print("\n".join(summary))
+          PY

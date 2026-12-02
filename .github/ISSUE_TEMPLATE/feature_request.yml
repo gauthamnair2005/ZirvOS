@@ -1,0 +1,17 @@
+name: Feature Request
+description: Propose a new driver, subsystem capability, ZirvUI app, or developer enhancement
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: Feature Summary & Motivation
+      placeholder: "Describe the capability, driver, or enhancement and how it fits ZirvOS's non-POSIX pure-Rust architecture..."
+    validations:
+      required: true
+  - type: textarea
+    id: design
+    attributes:
+      label: Proposed ABI / Architecture Notes (Optional)
+      placeholder: "Affected crates, syscalls, capability rights, or UI changes..."

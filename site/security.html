@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark" data-accent="cyan">
+<head>
+  <meta charset="UTF-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>Security Center &amp; Notices — ZirvOS</title>
+  <meta name="description" content="ZirvOS Security Policy, Private Vulnerability Reporting, Threat Model, CodeQL &amp; Zero-Dependency Supply-Chain Guarantees."/>
+  <link rel="stylesheet" href="styles.css"/>
+</head>
+<body data-page="security">
+  <header class="navbar">
+    <div class="container nav-inner">
+      <a href="index.html" class="brand">
+        <span class="brand-mark">Z</span>
+        <span>ZirvOS</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary">
+        <a href="index.html">Overview</a>
+        <a href="docs.html">Documentation</a>
+        <a href="security.html" class="active">Security</a>
+        <a href="https://github.com/gauthamnair2005/ZirvOS/releases">Releases</a>
+      </nav>
+      <div class="nav-controls">
+        <button class="icon-btn" id="theme-toggle" type="button">☀ Light</button>
+        <a class="icon-btn" href="https://github.com/gauthamnair2005/ZirvOS/security" target="_blank" rel="noopener">GitHub Security Tab ↗</a>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <section class="section" style="padding-top:52px;">
+      <div class="container">
+        <div class="section-head">
+          <div class="section-kicker">GitHub Security Compliant · Coordinated Disclosure</div>
+          <h2>ZirvOS Security Center &amp; Notices</h2>
+          <p>Zero external crate supply chain, Ring-0/Ring-3 hardware isolation, generational capability handles, continuous CodeQL scanning, and transparent experimental disclosures.</p>
+        </div>
+
+        <div class="cta-row">
+          <a class="btn btn-primary" href="https://github.com/gauthamnair2005/ZirvOS/security/advisories/new" target="_blank" rel="noopener">
+            🔒 Report a Vulnerability Privately
+          </a>
+          <a class="btn btn-secondary" href="docs.html?doc=security-architecture">📖 Full Security Architecture</a>
+          <a class="btn btn-secondary" href="docs.html?doc=security-policy">📄 Read SECURITY.md</a>
+        </div>
+
+        <div class="cards-3" style="margin-bottom:28px;">
+          <div class="card">
+            <h3>🛡️ Hardware &amp; Ring Isolation</h3>
+            <p><code>SYSCALL/SYSRET</code> transitions clear <code>IF/TF/DF/AC</code> via <code>MSR_FMASK</code>, switch to per-CPU stacks via <code>SWAPGS</code>, enable <code>CR4.SMEP</code> &amp; <code>EFER.NXE</code>, isolate Double Fault/NMI on TSS <code>IST1/IST2</code>, and bounds-check every user pointer against <code>USER_ADDR_MAX</code>.</p>
+          </div>
+          <div class="card">
+            <h3>🔑 Capability Enforcement</h3>
+            <p>32-bit generational <code>Handle</code> values reject closed or ABA handles. Every kernel object checks both <code>ObjectType</code> and 11-bit <code>Rights</code> attenuation; <code>DEFAULT_VMO</code> omits <code>EXECUTE</code> by default.</p>
+          </div>
+          <div class="card">
+            <h3>📦 Zero-Crate Supply Chain</h3>
+            <p>CI automatically verifies <strong>0 external crates</strong> in <code>Cargo.lock</code>, runs GitHub CodeQL (<code>rust</code>, <code>javascript-typescript</code>, <code>actions</code>), uses SHA-256 Git, and publishes <code>SHA256SUMS.txt</code> on every release.</p>
+          </div>
+        </div>
+
+        <div class="cards-2" style="margin-bottom:28px;">
+          <div class="card">
+            <h3>⏱️ Supported Versions &amp; Disclosure SLAs</h3>
+            <p style="margin-bottom:12px;">Security fixes target the active <strong>v0.3.x</strong> release line on <code>main</code> and ship automatically as versioned GitHub Releases.</p>
+            <ul style="color:var(--text-muted);padding-left:20px;margin:0;">
+              <li><strong>Acknowledgement:</strong> Within 72 hours of private advisory submission.</li>
+              <li><strong>Triage &amp; CVSS v3.1 classification:</strong> Within 7 days.</li>
+              <li><strong>Patch &amp; QEMU verification:</strong> 14–30 days (critical Ring-0/ZirvNet prioritized).</li>
+              <li><strong>Coordinated Disclosure:</strong> Upon patch release, or 90 days maximum.</li>
+            </ul>
+          </div>
+
+          <div class="card" style="border-color:rgba(251, 191, 36, 0.45);">
+            <h3>⚠️ Experimental OS Security Notice</h3>
+            <p style="margin-bottom:12px;">ZirvOS is under active systems engineering and should not yet store sensitive production credentials:</p>
+            <ul style="color:var(--text-muted);padding-left:20px;margin:0;">
+              <li><strong>Plaintext ZirvNet v1.0:</strong> IPv4/TCP/HTTP/DNS/DHCP are currently unencrypted (TLS 1.3 &amp; DoH/DoT are on the roadmap).</li>
+              <li><strong>Deterministic Load Addresses:</strong> KASLR, Ring-3 ASLR, and <code>CR4.SMAP</code> are planned for <code>v0.4+</code>.</li>
+              <li><strong>Unsigned UEFI Image:</strong> Disable Secure Boot for bare-metal testing and verify artifacts via <code>SHA256SUMS.txt</code>.</li>
+            </ul>
+          </div>
+        </div>
+
+        <div class="card">
+          <h3>🔐 Verify Downloaded Release Checksums</h3>
+          <p style="margin-bottom:12px;">Always verify downloaded release images against the CI-generated <code>SHA256SUMS.txt</code> attached to each GitHub Release:</p>
+          <div class="code-box">
+            <button class="copy-btn" type="button" data-copy-target="sha-cmd">Copy</button>
+            <code id="sha-cmd"># Linux / macOS
+sha256sum -c SHA256SUMS.txt
+
+# Windows PowerShell
+Get-Content SHA256SUMS.txt | ForEach-Object {
+  $expected, $file = $_ -split '\s+', 2
+  if (Test-Path $file) {
+    $actual = (Get-FileHash -Algorithm SHA256 $file).Hash.ToLowerInvariant()
+    "$file : $(if ($actual -eq $expected) {'OK'} else {'MISMATCH!'})"
+  }
+}</code>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="container footer-inner">
+      <div><strong>ZirvOS Security</strong> — Compliant with GitHub Security Advisories, CodeQL &amp; Dependabot</div>
+      <div class="footer-links">
+        <a href="index.html">Home</a>
+        <a href="docs.html">Documentation</a>
+        <a href="https://github.com/gauthamnair2005/ZirvOS/security">GitHub Security Tab ↗</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="app.js"></script>
+</body>
+</html>
