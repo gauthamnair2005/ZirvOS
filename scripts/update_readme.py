@@ -104,6 +104,9 @@ def cmd_next_version(args: argparse.Namespace) -> None:
     if latest_tag is None:
         next_ver = cargo_ver
         bump_reason = "initial-release"
+    elif skip_release:
+        next_ver = latest_ver
+        bump_reason = "skipped"
     else:
         commits = commits_since(latest_tag)
         if not commits and not args.force:
