@@ -4,7 +4,7 @@
   <meta charset="UTF-8"/>
   <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
   <title>Security — ZirvOS</title>
-  <meta name="description" content="ZirvOS Security Policy, Private Vulnerability Reporting, Threat Model, CodeQL &amp; Zero-Dependency Supply-Chain Guarantees."/>
+  <meta name="description" content="ZirvOS Security Policy, Private Vulnerability Reporting, CVSS SLAs, ZirvFS Integrity, Threat Model, CodeQL &amp; Zero-Crate Supply-Chain Guarantees."/>
   <link rel="icon" type="image/png" href="favicon.png"/>
   <link rel="stylesheet" href="styles.css"/>
 </head>
@@ -21,6 +21,7 @@
         <a href="index.html">Overview</a>
         <a href="docs.html">Docs</a>
         <a href="security.html" class="active">Security</a>
+        <a href="https://github.com/gauthamnair2005/ZirvOS/wiki" target="_blank" rel="noopener">Wiki</a>
         <a href="https://github.com/gauthamnair2005/ZirvOS/releases">Releases</a>
       </nav>
       <div class="actions">
@@ -34,47 +35,57 @@
     <section class="sec">
       <div class="wrap">
         <h2>Security Center &amp; Disclosures</h2>
-        <p class="sec-sub">Zero third-party crate supply chain, hardware Ring-0/Ring-3 isolation, generational capabilities, continuous CodeQL scanning, and coordinated vulnerability reporting.</p>
+        <p class="sec-sub">Zero third-party crate supply chain, hardware Ring-0/Ring-3 isolation, generational capabilities, ZirvFS cryptographic integrity, Boot-ESP write protection, and coordinated vulnerability reporting.</p>
 
-        <div class="btn-row" style="margin-bottom:36px;">
+        <div class="btn-row" style="margin-bottom:32px;">
           <a class="btn btn-primary" href="https://github.com/gauthamnair2005/ZirvOS/security/advisories/new" target="_blank" rel="noopener">Report a Vulnerability</a>
           <a class="btn btn-outline" href="docs.html?doc=security-architecture">Security Architecture</a>
           <a class="btn btn-outline" href="docs.html?doc=security-policy">SECURITY.md</a>
         </div>
 
-        <div class="three-col" style="margin-bottom:24px;">
+        <div class="two-col" style="margin-bottom:24px;">
           <div class="panel">
-            <h3>Hardware &amp; Ring Isolation</h3>
-            <p style="margin:0;"><code>SYSCALL/SYSRET</code> clears <code>IF/TF/DF/AC</code> via <code>MSR_FMASK</code>, swaps to per-CPU stacks via <code>SWAPGS</code>, enforces <code>CR4.SMEP</code> and <code>EFER.NXE</code>, isolates Double Fault/NMI on TSS <code>IST1/IST2</code>, and validates every user pointer against <code>USER_ADDR_MAX</code>.</p>
+            <h3>Hardware &amp; Syscall Isolation</h3>
+            <p style="margin:0;"><code>SYSCALL/SYSRET</code> clears <code>IF/TF/DF/AC</code> via <code>MSR_FMASK</code>, swaps to per-CPU stacks via <code>SWAPGS</code>, enforces <code>CR4.SMEP</code> and <code>EFER.NXE</code>, isolates Double Fault/NMI on TSS <code>IST1/IST2</code>, and checks every Ring-3 pointer with <code>validate_user_range()</code> against <code>USER_ADDR_MAX</code>.</p>
           </div>
           <div class="panel">
-            <h3>Capability Enforcement</h3>
-            <p style="margin:0;">32-bit generational <code>Handle</code> values reject stale or ABA handles. Every kernel object checks both <code>ObjectType</code> and 11-bit <code>Rights</code> attenuation; <code>DEFAULT_VMO</code> omits <code>EXECUTE</code> by default.</p>
+            <h3>Generational Capabilities</h3>
+            <p style="margin:0;">32-bit generational <code>Handle</code> values pack <code>(generation: u16, index: u16)</code> to defeat stale-handle and ABA replay. Every object checks <code>ObjectType</code> and 11-bit <code>Rights</code> attenuation; <code>DEFAULT_VMO</code> omits <code>EXECUTE</code> by default.</p>
+          </div>
+          <div class="panel">
+            <h3>ZirvFS Integrity &amp; Boot-ESP Guard</h3>
+            <p style="margin:0;">4-way mirrored Uberblocks, per-block CRC32C, and FIPS 180-4 SHA-256 Merkle digests detect and self-heal bit-rot under Mirror2 / 3+1 XOR. Physical AHCI drives default read-only, and <code>guard_boot_esp()</code> blocks destructive ops on the live Boot ESP unless <code>--force</code> is set.</p>
           </div>
           <div class="panel">
             <h3>Zero-Crate Supply Chain</h3>
-            <p style="margin:0;">CI enforces <strong>0 external crates</strong> in <code>Cargo.lock</code>, runs CodeQL (<code>rust</code>, <code>javascript-typescript</code>, <code>actions</code>), uses SHA-256 Git, and publishes <code>SHA256SUMS.txt</code> per release.</p>
+            <p style="margin:0;">CI enforces <strong>0 external crates</strong> in <code>Cargo.lock</code>, runs GitHub CodeQL (<code>rust</code>, <code>javascript-typescript</code>, <code>actions</code>), uses SHA-256 Git, ships pure HTML/CSS/JS web assets (zero SVG/CDN scripts), and publishes <code>SHA256SUMS.txt</code> per release.</p>
           </div>
         </div>
 
         <div class="two-col" style="margin-bottom:24px;">
           <div class="panel">
-            <h3>Supported Versions &amp; SLAs</h3>
-            <p>Security fixes target the active <strong>v0.4.x</strong> release line on <code>main</code> and publish automatically as versioned GitHub Releases.</p>
-            <ul style="color:var(--ink-2);padding-left:18px;margin:0;font-size:0.88rem;">
-              <li><strong>Acknowledgement:</strong> Within 72 hours of private advisory submission.</li>
-              <li><strong>Triage &amp; CVSS v3.1:</strong> Within 7 days.</li>
-              <li><strong>Patch &amp; QEMU verification:</strong> 14–30 days.</li>
-              <li><strong>Coordinated Disclosure:</strong> Upon patch release, or 90 days maximum.</li>
-            </ul>
+            <h3>Supported Versions &amp; CVSS SLAs</h3>
+            <table class="sec-table">
+              <thead>
+                <tr><th>Severity / Line</th><th>Ack</th><th>Target Fix</th></tr>
+              </thead>
+              <tbody>
+                <tr><td><strong>v0.5.x</strong> (current <code>main</code>)</td><td>Active</td><td>Full patches &amp; CI</td></tr>
+                <tr><td><strong>v0.4.x</strong></td><td>Maintenance</td><td>Upgrade to latest</td></tr>
+                <tr><td>Critical (<code>9.0–10.0</code>)</td><td>≤ 48h</td><td>7–14 days</td></tr>
+                <tr><td>High (<code>7.0–8.9</code>)</td><td>≤ 72h</td><td>14–21 days</td></tr>
+                <tr><td>Medium (<code>4.0–6.9</code>)</td><td>≤ 72h</td><td>21–30 days</td></tr>
+              </tbody>
+            </table>
           </div>
 
           <div class="panel notice-box">
-            <h3>Experimental OS Notice</h3>
-            <p>ZirvOS is under active systems engineering and should not yet store sensitive production credentials:</p>
-            <ul style="color:var(--ink-2);padding-left:18px;margin:0;font-size:0.88rem;">
-              <li><strong>Plaintext ZirvNet v1.0:</strong> IPv4/TCP/HTTP/DNS/DHCP are currently unencrypted (TLS 1.3 is planned).</li>
-              <li><strong>Deterministic Load Addresses:</strong> KASLR, Ring-3 ASLR, and <code>CR4.SMAP</code> are on the roadmap.</li>
+            <h3>Experimental OS Security Notices</h3>
+            <p>ZirvOS is under active systems engineering and is not yet recommended for confidential production secrets:</p>
+            <ul style="color:var(--muted);padding-left:18px;margin:0;font-size:0.86rem;">
+              <li><strong>Plaintext ZirvNet v1.0:</strong> IPv4/TCP/HTTP/DNS/DHCP are currently unencrypted (TLS 1.3 &amp; DoH/DoT are planned).</li>
+              <li><strong>ZirvFS Integrity vs. Encryption:</strong> CRC32C &amp; SHA-256 protect against accidental corruption, not at-rest confidentiality (AEAD planned for ZirvFS v2).</li>
+              <li><strong>Static Load Addresses &amp; SMAP:</strong> KASLR, Ring-3 ASLR, and <code>CR4.SMAP</code> are on the security roadmap.</li>
               <li><strong>Unsigned UEFI Image:</strong> Disable Secure Boot for bare-metal tests and verify <code>SHA256SUMS.txt</code>.</li>
             </ul>
           </div>
@@ -82,7 +93,7 @@
 
         <div class="panel">
           <h3>Verify Release Checksums</h3>
-          <p>Always verify downloaded release images against the CI-generated <code>SHA256SUMS.txt</code> attached to each GitHub Release:</p>
+          <p>Always verify downloaded release images against the CI-generated <code>SHA256SUMS.txt</code> attached to every GitHub Release:</p>
           <div class="code-block">
             <button class="copy-btn" type="button" data-copy-target="sha-cmd">Copy</button>
             <code id="sha-cmd"># Linux / macOS
@@ -108,11 +119,12 @@ Get-Content SHA256SUMS.txt | ForEach-Object {
         <span class="z-mark z-sm" aria-hidden="true">
           <span class="z-top"></span><span class="z-diag"></span><span class="z-bot"></span><span class="z-dot"></span>
         </span>
-        <span><strong>ZirvOS Security</strong> · Advisories · CodeQL · Dependabot</span>
+        <span>ZirvOS Security · Advisories · CodeQL · Dependabot</span>
       </div>
       <div class="footer-links">
         <a href="index.html">Overview</a>
         <a href="docs.html">Docs</a>
+        <a href="https://github.com/gauthamnair2005/ZirvOS/wiki">Wiki</a>
         <a href="https://github.com/gauthamnair2005/ZirvOS/security">GitHub Security</a>
       </div>
     </div>

@@ -78,31 +78,31 @@
         title: "ZirvShell & Ring-3 Init",
         badges: ["crates/zirv-shell", "crates/zirvos-init", "257.8 KiB"],
         body: "Non-POSIX structured command & native kernel Pipe shell — includes mkfs.zirvfs, mkfs.fat32, GPT part/fdisk, lsblk, blkid, df, mount, fsck, and network diagnostics.",
-        link: "docs.html?doc=user-guide",
+        link: "docs.html?doc=zirvshell-reference",
       },
       kernel: {
         title: "Zirvium Kernel — Memory & SMP",
         badges: ["crates/zirvos-kernel", "Ring-0", "655.1 KiB"],
         body: "64 TiB 4-level x86_64 Higher-Half Direct Map (1 GiB / 2 MiB huge pages), 63 TiB kernel heap arena, ACPI MADT + pure-Rust INIT-SIPI-SIPI SMP, 250 Hz LAPIC scheduler, and TSS IST1/IST2 stacks.",
-        link: "docs.html?doc=developer-guide",
+        link: "docs.html?doc=architecture-reference",
       },
       caps: {
         title: "CSpace Capabilities & Syscalls",
-        badges: ["crates/zirvos-abi", "42 Syscalls", "11 Rights"],
+        badges: ["crates/zirvos-abi", "46 Syscalls", "11 Rights"],
         body: "Unforgeable 32-bit generational Handle capabilities across Task, Thread, Channel, Vmo, Port, Timer, Pipe, Irq, and Mmio objects with rights attenuation and USER_ADDR_MAX validation.",
-        link: "docs.html?doc=developer-guide",
+        link: "docs.html?doc=architecture-reference",
       },
       zirvfs: {
         title: "ZirvFS v1.0 Filesystem",
         badges: ["zirvos-kernel/src/zirvfs", "CRC32C + SHA-256", "CoW + VCS"],
         body: "Copy-on-Write filesystem with 4-way mirrored atomic Uberblocks, per-file immutable versions, O(1) commits/branches/rollbacks, Mirror2 & 3+1 XOR self-healing, SSD wear leveling + TRIM, HDD C-LOOK seek sorting, and GPT/FAT32/ZirvFS formatters.",
-        link: "docs.html?doc=developer-guide",
+        link: "docs.html?doc=zirvfs-guide",
       },
       zirvnet: {
         title: "ZirvNet v1.0 TCP/IP Stack",
         badges: ["zirvos-kernel/src/zirvnet", "RFC 791/792/793/1035/2131"],
         body: "Hardware-agnostic NetDriver stack implementing Ethernet II, ARP, IPv4 + CIDR LPM routing + lo0 loopback, ICMP ping/traceroute, DHCPv4, cached DNS, and live TCP + HTTP/1.1 GET.",
-        link: "docs.html?doc=developer-guide",
+        link: "docs.html?doc=zirvnet-guide",
       },
       drivers: {
         title: "Hybrid PCIe & Platform Drivers",
@@ -114,7 +114,7 @@
         title: "Pure-Rust UEFI Bootloader",
         badges: ["crates/zirvos-boot", "x86_64-unknown-uefi", "10.5 KiB"],
         body: "Zero-dependency PE32+ UEFI loader configuring 1 GiB/2 MiB 64 TiB HHDM page tables, discovering GOP & ACPI RSDP, loading all ELFs from ESP, exiting Boot Services, and jumping to higher-half _start.",
-        link: "docs.html?doc=developer-guide",
+        link: "docs.html?doc=architecture-reference",
       },
     };
 
@@ -415,19 +415,34 @@
   async function initDocs() {
     const contentEl = document.getElementById("doc-content");
     const tocEl = document.getElementById("doc-toc");
+    const pagerEl = document.getElementById("doc-pager");
     const searchEl = document.getElementById("doc-search");
     const resultsEl = document.getElementById("doc-search-results");
     if (!contentEl || !tocEl) return;
 
-    let bundle = null;
-    try {
-      const res = await fetch("data/docs.json");
-      if (res.ok) bundle = await res.json();
-    } catch {}
+    const DOC_ORDER = [
+      "getting-started",
+      "user-guide",
+      "zirvfs-guide",
+      "zirvnet-guide",
+      "zirvshell-reference",
+      "architecture-reference",
+      "developer-guide",
+      "security-architecture",
+      "security-policy",
+    ];
+
+    let bundle = window.ZIRVOS_DOCS || null;
+    if (!bundle) {
+      try {
+        const res = await fetch("data/docs.json");
+        if (res.ok) bundle = await res.json();
+      } catch {}
+    }
     if (!bundle || !bundle.docs) return;
 
     const selectDoc = (docId, anchor = "") => {
-      const doc = bundle.docs[docId] || bundle.docs["user-guide"];
+      const doc = bundle.docs[docId] || bundle.docs["getting-started"] || bundle.docs["user-guide"];
       if (!doc) return;
       document.querySelectorAll("[data-doc-id]").forEach((b) => b.classList.toggle("active", b.dataset.docId === doc.id));
       contentEl.innerHTML = doc.html;
@@ -456,10 +471,32 @@
         tocEl.appendChild(li);
       });
 
-      const url = new URL(window.location.href);
-      url.searchParams.set("doc", doc.id);
-      url.hash = anchor ? `#${anchor}` : "";
-      window.history.replaceState({}, "", url);
+      if (pagerEl) {
+        pagerEl.textContent = "";
+        const avail = DOC_ORDER.filter((id) => bundle.docs[id]);
+        const idx = avail.indexOf(doc.id);
+        const mkBtn = (label, targetId, alignRight) => {
+          const b = document.createElement("button");
+          b.type = "button";
+          b.className = "pager-btn";
+          if (alignRight) b.style.marginLeft = "auto";
+          const sm = document.createElement("small");
+          sm.textContent = label;
+          b.appendChild(sm);
+          b.appendChild(document.createTextNode(bundle.docs[targetId].title));
+          b.addEventListener("click", () => selectDoc(targetId));
+          return b;
+        };
+        if (idx > 0) pagerEl.appendChild(mkBtn("← Previous", avail[idx - 1], false));
+        if (idx >= 0 && idx + 1 < avail.length) pagerEl.appendChild(mkBtn("Next →", avail[idx + 1], true));
+      }
+
+      try {
+        const url = new URL(window.location.href);
+        url.searchParams.set("doc", doc.id);
+        url.hash = anchor ? `#${anchor}` : "";
+        window.history.replaceState({}, "", url);
+      } catch {}
 
       if (anchor) document.getElementById(anchor)?.scrollIntoView({ behavior: "smooth" });
       else window.scrollTo({ top: 0, behavior: "smooth" });
@@ -510,6 +547,6 @@
     });
 
     const params = new URLSearchParams(window.location.search);
-    selectDoc(params.get("doc") || "user-guide", window.location.hash.replace(/^#/, ""));
+    selectDoc(params.get("doc") || "getting-started", window.location.hash.replace(/^#/, ""));
   }
 })();

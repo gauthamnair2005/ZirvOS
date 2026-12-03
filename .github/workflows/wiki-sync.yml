@@ -1,0 +1,47 @@
+name: Sync GitHub Wiki
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'wiki/**'
+      - '.github/workflows/wiki-sync.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  sync-wiki:
+    name: Publish wiki/ pages to GitHub Wiki
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Clone & push GitHub Wiki repository
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          WIKI_URL="https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.wiki.git"
+          rm -rf /tmp/zirvos-wiki
+          if ! git clone "$WIKI_URL" /tmp/zirvos-wiki; then
+            echo "::warning::GitHub Wiki repository is not yet initialized. Open Settings -> Features -> Wikis and create the first Wiki page in the GitHub UI, then re-run this workflow."
+            exit 0
+          fi
+
+          find /tmp/zirvos-wiki -maxdepth 1 -type f -name '*.md' -delete
+          cp wiki/*.md /tmp/zirvos-wiki/
+
+          cd /tmp/zirvos-wiki
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "GitHub Wiki is already up to date."
+          else
+            git commit -m "docs(wiki): sync wiki pages from main (${{ github.sha }})"
+            git push origin HEAD:master || git push origin HEAD:main
+            echo "GitHub Wiki synchronized successfully."
+          fi

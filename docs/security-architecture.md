@@ -1,101 +1,135 @@
-# ZirvOS Security Architecture, Threat Model & Notices
+# ZirvOS Security Architecture, Threat Model & Hardening Manual
 
-> **Vulnerability Reporting:** Never open public issues for security vulnerabilities. Follow [SECURITY.md](../SECURITY.md) and submit private reports via [GitHub Private Security Advisories](https://github.com/gauthamnair2005/ZirvOS/security/advisories/new).
+> **Coordinated Vulnerability Disclosure:** Never open public GitHub issues for security vulnerabilities. Follow [SECURITY.md](../SECURITY.md) and submit private advisories at [GitHub Private Vulnerability Reporting](https://github.com/gauthamnair2005/ZirvOS/security/advisories/new).
 
-This document defines the security model, hardware/software isolation boundaries, network parser defenses, supply-chain guarantees, `unsafe` code audit policy, and security roadmap for **ZirvOS**.
+This specification documents the complete trust boundaries, CPU/syscall isolation invariants, capability security model, **ZirvFS v1.0** storage integrity & Boot-ESP safeguards, **ZirvNet v1.0** network parser defenses, supply-chain verification, `unsafe` audit policy, threat model matrix, and hardening roadmap for **ZirvOS (`v0.5.x`)**.
 
 ---
 
-## 1. Security Model & Trust Boundaries
+## 1. Trust Domains & Architectural Isolation
 
-ZirvOS separates execution into three primary trust domains:
+ZirvOS divides system execution into four explicit trust domains with strictly enforced hardware and ABI transitions:
 
-| Trust Domain | Components | Privileges | Isolation Enforcement |
+| Trust Domain | Components | Privilege Level | Primary Enforcement Boundary |
 | :--- | :--- | :--- | :--- |
-| **Firmware / Boot TCB** | UEFI Firmware + `BOOTX64.EFI` | Ring-0 physical memory &amp; page table setup | Runs before `ExitBootServices`, hands immutable `BootInfo` (`BOOT_INFO_MAGIC`) to `ZIRVIUM.ELF` |
-| **Ring-0 Kernel TCB** | `ZIRVIUM.ELF` (MM, SMP, CSpace, Syscalls, ZirvNet, Drivers) | Full x86_64 supervisor privileges | Higher-half mapping (`>= 0xFFFF_8000_0000_0000`), `CR4.SMEP`, `EFER.NXE`, `IST1`/`IST2` fault stacks |
-| **Ring-3 Unprivileged Tasks** | `INIT.ELF`, `ZIRVUI.ELF`, `ZIRVSHELL.ELF`, user apps | Lower-half user space (`<= 0x0000_7FFF_FFFF_0000`), zero ambient authority | Per-task page tables (`Vmar`), unforgeable generational `Handle` capabilities &amp; strict `Rights` bitmasks |
+| **Boot & Firmware TCB** | UEFI Firmware + `BOOTX64.EFI` | Ring-0 pre-exit | Configures `1 GiB`/`2 MiB` 64 TiB HHDM page tables, hands immutable `BootInfo` (`BOOT_INFO_MAGIC`) to `ZIRVIUM.ELF` |
+| **Ring-0 Kernel TCB** | `ZIRVIUM.ELF` (MM, SMP, CSpace, Syscalls, ZirvFS, ZirvNet, Drivers) | x86_64 CPL=0 | Higher-half address space (`>= 0xFFFF_8000_0000_0000`), `CR4.SMEP`, `EFER.NXE`, `MSR_FMASK`, TSS `IST1`/`IST2` |
+| **Ring-3 Unprivileged Tasks** | `INIT.ELF`, `ZIRVUI.ELF`, `ZIRVSHELL.ELF`, user processes | x86_64 CPL=3 | Lower-half user VMAR (`<= 0x0000_7FFF_FFFF_0000`), zero ambient authority, 32-bit generational `Handle` capabilities |
+| **Untrusted External I/O** | Network frames (NIC RX), external SATA disks, user inputs | External / DMA | Zero-panic bounds-checked parsers, AHCI write-lock, Boot-ESP guard, CRC32C/SHA-256 verification |
 
 ---
 
 ## 2. Hardware Privilege & Syscall Hardening
 
-### CPU Protection Bits (`crates/zirvos-kernel/src/arch/`)
-- **W^X &amp; No-Execute (`EFER.NXE`):** ELF sections are separated cleanly in every linker script (`text = R|X`, `rodata = R`, `data/bss = R|W`). Data pages and stack pages are mapped non-executable.
-- **Supervisor Mode Execution Prevention (`CR4.SMEP`):** Enabled whenever CPUID advertises SMEP, preventing Ring-0 kernel code from accidentally executing Ring-3 user pages.
-- **Dedicated Interrupt Stack Tables (`GDT`/`TSS`):** `IST1` handles Double Faults (`#DF`) and `IST2` handles Non-Maskable Interrupts (`#NMI`), protecting against kernel stack overflow triple-fault exploitation.
-- **Hardened `SYSCALL` Entry (`crates/zirvos-kernel/src/syscall/mod.rs`):**
-  - `MSR_FMASK = 0x0004_0700` atomically clears `IF` (interrupts), `TF` (single-step trap), `DF` (string direction), and `AC` (alignment check) on entry to `zirvos_syscall_entry` before switching stacks via `SWAPGS` (`gs:[0]`).
-  - Every pointer/slice argument originating in Ring-3 is verified by `validate_user_range(ptr, len)`: rejects null addresses, arithmetic wrap-around (`checked_add`), and any address exceeding `USER_ADDR_MAX` (`0x0000_7FFF_FFFF_0000`), blocking confused-deputy kernel memory disclosure or overwrite.
+### CPU Protection Mechanisms (`crates/zirvos-kernel/src/arch/`)
+- **W^X & No-Execute (`EFER.NXE`):** All linker scripts cleanly partition `.text` (`R|X`), `.rodata` (`R`), and `.data`/`.bss` (`R|W`). Kernel heap pages, user stacks, and default VMOs are mapped non-executable.
+- **Supervisor Mode Execution Prevention (`CR4.SMEP`):** Enabled on every BSP and SMP AP whenever CPUID advertises SMEP, preventing Ring-0 from executing code residing in Ring-3 pages.
+- **Dedicated Interrupt Stack Tables (`GDT`/`TSS`):** `IST1` handles Double Faults (`#DF`) and `IST2` handles Non-Maskable Interrupts (`#NMI`), eliminating kernel stack-overflow triple-fault escalation paths.
+- **Atomic `SYSCALL` Entry (`crates/zirvos-kernel/src/syscall/mod.rs`):**
+  - `MSR_FMASK = 0x0004_0700` atomically clears `IF` (interrupts), `TF` (trap flag), `DF` (direction flag), and `AC` (alignment check) on CPU entry before switching to the per-CPU kernel stack via `SWAPGS` (`gs:[0]`).
+  - `SYSRET` restores canonical user RIP/RSP with CPL=3 segments and re-enables user flags safely.
+
+### User Pointer & Buffer Validation (`validate_user_range`)
+Every single one of ZirvOS's **42 syscalls** (including all 30 sub-operations under `Syscall::FsOp = 97`) validates Ring-3 memory pointers before any read or write:
+1. Rejects null pointers (`ptr == 0`) for non-zero lengths.
+2. Uses `ptr.checked_add(len)` to reject 64-bit integer wrap-around attacks crossing into the canonical higher half.
+3. Enforces `end <= USER_ADDR_MAX` (`0x0000_7FFF_FFFF_0000`), blocking confused-deputy kernel memory reads or writes.
+4. Copies fixed-size `#[repr(C)]` request structs into kernel stack storage before validation to eliminate Time-of-Check-to-Time-of-Use (TOCTOU) double-fetch races.
 
 ---
 
 ## 3. Capability Isolation vs. Ambient Authority
 
-ZirvOS eliminates classic POSIX confused-deputy attack classes (arbitrary path traversal, ambient `root` file descriptors, integer FD guessing):
+ZirvOS rejects POSIX ambient authority (global root filesystem paths, forgeable sequential integer FDs, ambient `setuid` binaries):
 
-1. **Generational 32-Bit Handles (`Handle`):** Each handle packs `(generation: u16, index: u16)`. Closing a handle increments the slot generation, ensuring stale or replayed handles fail immediately with `Status::InvalidHandle` (`-3`).
-2. **Strict Rights Attenuation (`Rights`):** `Syscall::HandleDuplicate` only permits retaining or removing rights—never escalating them. Operations lacking required rights fail with `Status::RightsViolation` (`-4`).
-3. **Non-Executable Default VMOs:** `Rights::DEFAULT_VMO` grants `DUPLICATE | TRANSFER | READ | WRITE | MAP | MANAGE | INSPECT` and intentionally omits `Rights::EXECUTE`, enforcing W^X discipline by default.
-4. **Bounded IPC &amp; Pipe Quotas:** Channel payloads are capped at `CHANNEL_MAX_MSG_BYTES = 16 KiB` and `CHANNEL_MAX_MSG_HANDLES = 16`, and default pipes are capped at `PIPE_DEFAULT_CAPACITY = 16 KiB`, preventing trivial Ring-3 kernel heap exhaustion.
-
----
-
-## 4. Network Attack Surface & ZirvNet v1.0 Defenses
-
-Because **ZirvNet v1.0** parses untrusted network frames inside Ring-0, every protocol module in `crates/zirvos-kernel/src/zirvnet/` enforces defensive parsing invariants:
-
-- **Zero-Panic Slice Bounds Checking:** Every Ethernet II, ARP, IPv4, ICMPv4, UDP, DHCPv4, DNS, and TCP parser validates minimum header length, `IHL` / data-offset bounds, and payload lengths using safe Rust slicing (`get()` / explicit length checks) before reading fields, silently dropping malformed or truncated packets.
-
-### ZirvFS v1.0 Data Integrity & Storage Safety Guarantees
-- **End-to-End Bit-Rot Detection &amp; Self-Healing:** Every 4 KiB CoW block is verified via Castagnoli CRC32C on read and scrub; `Mirror2` cross-zone replicas and `ParityRaidZ` 3+1 XOR stripes automatically reconstruct and CoW-heal corrupted blocks before returning data to Ring-3.
-- **Cryptographic Merkle Trees:** File versions and whole-filesystem commit snapshots carry FIPS 180-4 SHA-256 digests (`root_merkle`) anchored inside the CRC32C-verified 4-way Uberblock ring.
-- **Foreign Disk Write Protection:** `drivers/ahci.rs` refuses DMA writes (`Status::AccessDenied`) to any physical SATA disk that does not carry an explicit `ZIRVFS1\0` superblock signature on sector 0, preventing accidental overwrite of host/UEFI partitions.
-- **Path Sanitization:** `ZirvFsVolume::normalize_path()` strictly rejects `..` traversal segments, backslashes, empty paths, and oversized paths before accessing any inode.
-- **Checksum Verification:** Validates IPv4 header checksums and RFC 768/793 pseudo-header transport checksums.
-- **DNS Pointer Compression Loop Protection (`dns.rs`):** Limits DNS label decompression jump depth and offsets to prevent infinite-loop DoS from maliciously crafted RFC 1035 compression pointers.
-- **Fixed-Capacity Aging Tables:** The ARP Neighbor Table (32 entries, aging `Reachable → Stale`), DNS TTL cache (32 entries, TTL-bounded), and CIDR Routing Table use fixed-cap structures so network floods cannot exhaust kernel heap memory.
-- **Subnet-Scoped ARP:** Restricts ARP resolution to on-link destinations and routes off-subnet traffic strictly through the configured gateway via CIDR Longest-Prefix-Match.
-
-### Plaintext Networking Security Notice
-> **Important:** `ZirvNet v1.0` currently provides unencrypted IPv4 transport (`ICMP`, `UDP`, `DHCPv4`, `DNS`, `TCP`, `HTTP/1.1`). **Do not transmit credentials, API keys, or confidential data over `http` or untrusted LANs** until TLS 1.3 and encrypted DNS (DoH/DoT) land on the roadmap.
+| Mechanism | Implementation (`crates/zirvos-abi` &amp; `zirvos-kernel/src/cap`) | Security Property |
+| :--- | :--- | :--- |
+| **Generational Handles** | 32-bit `Handle` = `(generation: u16 << 16) \| index: u16` | Closing a slot bumps `generation`; stale/replayed/ABA handles fail with `Status::InvalidHandle` (`-3`). |
+| **Strict Rights Attenuation** | 11-bit `Rights` mask checked on every handle dereference | `Syscall::HandleDuplicate` can only retain or strip rights—never amplify. Missing bits return `Status::RightsViolation` (`-4`). |
+| **Non-Executable Default VMOs** | `Rights::DEFAULT_VMO` excludes `Rights::EXECUTE` | Shared framebuffers and IPC memory mappings enforce W^X by default. |
+| **Bounded IPC &amp; Pipes** | `CHANNEL_MAX_MSG_BYTES = 16 KiB`, `MAX_HANDLES = 16`, `PIPE_DEFAULT_CAPACITY = 16 KiB` | Prevents Ring-3 tasks from exhausting Ring-0 kernel heap via unbounded queued messages. |
 
 ---
 
-## 5. Supply-Chain Integrity & CI Verification
+## 4. ZirvFS v1.0 Storage Integrity & Destructive-Op Defenses
 
-ZirvOS maintains one of the smallest possible software supply-chain footprints for a full graphical OS:
+Because **ZirvFS v1.0** manages raw block devices, partition tables, formatting, and versioned user data directly in Ring-0 (`crates/zirvos-kernel/src/zirvfs/`), it enforces multi-layered safety and integrity controls:
 
-1. **Zero External Dependencies:** `Cargo.lock` contains **only** the 8 in-repo workspace crates (`0` third-party crates from crates.io, `0` C/C++ libraries).
-2. **Continuous Automated Security Checks (`.github/workflows/security.yml`):**
-   - **GitHub CodeQL (`security-extended`):** Scans `rust`, `javascript-typescript`, and `actions` on every push, PR, and weekly Monday schedule, publishing SARIF findings directly to the **GitHub Security → Code scanning** tab.
-   - **Zero-Dependency Gate:** CI automatically fails if any external `source = "..."` entry ever appears in `Cargo.lock`.
-   - **`unsafe` Boundary Inventory:** Tracks `unsafe` occurrences per crate on every run for reviewer visibility.
-   - **Dependabot (`.github/dependabot.yml`):** Monitors GitHub Actions workflow pins weekly for security updates.
-3. **SHA-256 End-to-End Integrity:**
-   - The Git repository itself uses Git's native **SHA-256** object format (`object-format=sha256`).
-   - Every automated GitHub Release publishes `SHA256SUMS.txt` covering `zirvos-<tag>-uefi.img.gz`, `zirvos-<tag>-esp.zip`, `zirvos-<tag>-binaries.tar.gz`, and `build-manifest.json`.
+### End-to-End Integrity & Self-Healing
+- **Per-Block Castagnoli CRC32C (`checksum.rs`):** Every 4 KiB Copy-on-Write block is checksummed on write and verified on every read and background scrub.
+- **4-Way Atomic Uberblock Ring (`superblock.rs`):** Two outer-zone (`LBA 0`, `LBA 1`) and two inner-zone (`LBA N-2`, `LBA N-1`) Uberblock slots commit transactions atomically per `txg` with CRC32C verification. A sudden power loss rolls cleanly back to the highest valid committed `txg`.
+- **FIPS 180-4 SHA-256 Merkle Anchoring:** Every immutable file version (`FileVersion`) and whole-filesystem VCS commit computes a pure-Rust SHA-256 digest anchored into the superblock's `root_merkle`.
+- **Transparent Bit-Rot Recovery:** Under `Mirror2` (cross-zone 2× ditto blocks) or `Parity` (3+1 XOR stripes), corrupted reads are reconstructed on the fly, verified against CRC32C, and re-written via CoW to a fresh healthy block.
 
----
+### Physical Drive Protection & Boot-ESP Guard
+- **Default AHCI Read-Only Lock (`drivers/ahci.rs`):** Physical SATA disks default to `writable = false` unless a valid `ZIRVFS1\0` superblock is present or an authorized kernel format/partition syscall explicitly unlocks the target drive after passing safety checks.
+- **Live Boot-ESP Guard (`zirvfs/tools.rs` — `detect_boot_esp()` / `guard_boot_esp()`):**
+  - Inspects LBA 0 and GPT headers for UEFI Boot ESP signatures (OEM `"QEMU"`, volume label `"ZIRVOS"`, EFI System Partition GUID `C12A7328-F81F-11D2-BA4B-00A0C93EC93B`).
+  - Refuses destructive operations (`mkfs.zirvfs`, `mkfs.fat32`, `format`, `part init`, `part add`, `wipefs`) with `Status::AccessDenied` unless the operator explicitly passes `--force` (`flags & 0x01`).
+- **Path &amp; Partition Validation:**
+  - `ZirvFsVolume::normalize_path()` rejects `..` traversal components, backslashes, NUL bytes, empty paths, and lengths exceeding `MAX_FS_PATH`.
+  - GPT parser validates `EFI PART` signature, header size, IEEE 802.3 CRC32 (`0xEDB88320`), entry count bounds, and non-overlapping LBA ranges against physical disk capacity.
 
-## 6. `unsafe` Code Audit Policy
-
-In bare-metal OS engineering, `unsafe` is necessary only at hardware and ABI boundaries. Contributors must adhere to these boundaries:
-
-- **Allowed `unsafe` zones:** CPU control registers &amp; MSRs (`arch/`), page table &amp; frame allocator raw pointers (`mm/`), PCIe MMIO/DMA ring buffers (`drivers/`), inline SSE2 SIMD intrinsics (`zirv-3d/src/simd.rs`), and Ring-3 `syscall` inline assembly (`zirv-shell/src/sys.rs`).
-- **Disallowed `unsafe` zones:** Protocol packet parsers (`zirvnet/{eth,arp,ipv4,icmp,dhcp,dns,tcp}.rs`), capability rights verification (`cap/`), ZirvUI layout/business logic, and command parsers (`zirv-shell`).
-- **Review Rule:** Every new `unsafe` block must document its memory/aliasing/hardware invariant in a `// SAFETY:` comment.
+> **Confidentiality Disclosure:** CRC32C and SHA-256 verify **integrity and tamper-evidence against accidental corruption**, not at-rest confidentiality. Authenticated volume encryption (XChaCha20-Poly1305) is scheduled for ZirvFS v2.
 
 ---
 
-## 7. Security Roadmap
+## 5. ZirvNet v1.0 Network Attack Surface Defenses
 
-Planned hardening milestones tracked across future `v0.4+` releases:
+Because **ZirvNet v1.0** (`crates/zirvos-kernel/src/zirvnet/`) parses untrusted L2–L4 frames inside Ring-0, every protocol parser adheres to strict zero-panic defensive rules:
 
-| Milestone | Target Area | Status |
+- **Zero-Panic Slice Bounds Checking:** Ethernet II, ARP, IPv4 (`IHL >= 5`, `total_len <= frame.len()`), ICMPv4, UDP, DHCPv4 options TLV loops, DNS labels, and TCP (`data_offset >= 5`) exclusively use checked Rust slicing (`get()` / `split_at_checked`-style guards). Truncated or malformed frames are silently dropped.
+- **Checksum Verification:** Validates RFC 1071 IPv4 header checksums and RFC 768/793 pseudo-header checksums before processing payloads.
+- **DNS Compression Pointer Loop Guard (`dns.rs`):** Caps compression-pointer jumps and backward-only pointer bounds to eliminate infinite-loop CPU DoS from malicious RFC 1035 packets.
+- **Fixed-Capacity Aging Tables:** The ARP neighbor table (32 slots, `Reachable → Stale` aging), DNS TTL cache (32 slots, TTL-bounded), and CIDR routing table use bounded static tables so packet floods cannot exhaust kernel heap memory.
+- **Subnet-Scoped ARP &amp; CIDR LPM Routing:** Only resolves on-link peers via ARP; off-subnet packets strictly traverse the longest-prefix-match gateway route.
+
+> **Plaintext Transport Disclosure:** `ZirvNet v1.0` currently provides unencrypted IPv4 transport (`ICMP`, `UDP`, `DHCPv4`, `DNS`, `TCP`, `HTTP/1.1`). Do not send credentials, tokens, or sensitive payloads over `http` or untrusted networks until TLS 1.3 lands.
+
+---
+
+## 6. Supply-Chain Integrity, CI Gates & Web Security
+
+1. **Zero External Dependencies (`0` Crates):** `Cargo.lock` contains only the 8 local workspace crates (`0` crates.io dependencies, `0` C/C++ libraries). `.github/workflows/security.yml` fails CI automatically if any external `source = "..."` entry ever appears.
+2. **Continuous GitHub CodeQL (`security-extended`):** Scans `rust`, `javascript-typescript`, and `actions` on every push, PR, and weekly schedule, publishing SARIF alerts to the GitHub Security tab.
+3. **SHA-256 End-to-End Provenance:**
+   - Git repository uses SHA-256 object hashing (`object-format=sha256`).
+   - Every automated release publishes `SHA256SUMS.txt` and `build-manifest.json`.
+   - Weekly Dependabot alerts monitor GitHub Actions versions (`.github/dependabot.yml`).
+4. **Minimalist Website Security (`site/`):**
+   - **Zero external JS/CDN scripts** and **zero inline `<svg>` elements** (eliminating third-party script supply chain & SVG script-injection vectors).
+   - Dynamic API data (GitHub Releases, manifest telemetry, ZirvShell output) renders via DOM `textContent` and validates release download URLs against `https://github.com/` before creating anchor links.
+
+---
+
+## 7. Threat Model Matrix & `unsafe` Audit Policy
+
+### Threat Matrix Summary
+
+| Threat Vector | Primary Mitigation in ZirvOS | Residual Risk / Roadmap |
+| :--- | :--- | :--- |
+| Ring-3 → Ring-0 arbitrary kernel R/W via syscall pointers | `validate_user_range()` + stack copy before use | Add `CR4.SMAP` with `STAC`/`CLAC` usercopy helpers |
+| Code execution on data/stack/VMO pages | `EFER.NXE` W^X + `CR4.SMEP` + `DEFAULT_VMO` without `EXECUTE` | Add KASLR + Ring-3 PIE ASLR |
+| Stale handle / ABA privilege confusion | 32-bit generational `Handle` + strict `Rights` attenuation | Complete Ring-3 driver isolation (`Rights::HARDWARE`) |
+| Accidental host/boot disk destruction | Default AHCI read-only lock + `guard_boot_esp()` requiring `--force` | Add hardware-backed TPM/Secure Boot measurement |
+| Silent disk corruption / bit-rot | 4-way Uberblocks + CRC32C + Mirror2 / 3+1 XOR CoW healing | Add AEAD volume encryption for confidentiality |
+| Malformed network frame crash / DoS | Zero-panic checked slicing + DNS loop guard + fixed aging tables | Add SYN cookies, rate limiting, and TLS 1.3 |
+| Third-party crate supply-chain compromise | `0` external crates enforced by CI gate + CodeQL | Add SLSA provenance attestations & UEFI signing |
+
+### `unsafe` Code Audit Policy
+- **Permitted `unsafe` zones:** CPU MSRs/control registers (`arch/`), page table & physical frame pointers (`mm/`), PCIe MMIO/DMA rings (`drivers/`), inline SSE2 SIMD (`zirv-3d/src/simd.rs`), VMO pixel blits (`zirv-flux/src/surface.rs`), and Ring-3 `syscall` stubs (`zirv-shell/src/sys.rs`).
+- **Prohibited `unsafe` zones:** Network packet parsers (`zirvnet/`), ZirvFS metadata/CoW/VCS logic (`zirvfs/`), capability checks (`cap/`), ZirvUI app logic, and ZirvShell command parsing.
+- **Review Rule:** Every `unsafe` block must document its aliasing, lifetime, and hardware precondition in a `// SAFETY:` comment.
+
+---
+
+## 8. Security Roadmap
+
+| Milestone | Target Subsystem | Status |
 | :--- | :--- | :---: |
-| `CR4.SMAP` (Supervisor Mode Access Prevention) with `STAC`/`CLAC` usercopy guards | `zirvos-kernel/src/arch` &amp; `syscall` | Planned |
-| Kernel ASLR (KASLR) &amp; Ring-3 PIE ASLR (seeded from `RDRAND` / RDTSC entropy) | `zirvos-boot` &amp; `sched/elf_loader` | Planned |
-| Migrate NIC, Storage &amp; Audio drivers into isolated Ring-3 tasks using `Rights::HARDWARE` | `drivers/` &amp; `cap/` | Planned |
-| Pure-Rust cryptographic primitives (`ChaCha20-Poly1305`, `X25519`, `SHA-256`) &amp; TLS 1.3 | `zirvnet/` | Planned |
-| Signed UEFI Secure Boot (`BOOTX64.EFI`) &amp; SLSA build provenance attestations | `.github/workflows/ci-release.yml` | Planned |
+| `CR4.SMAP` (Supervisor Mode Access Prevention) + `STAC`/`CLAC` usercopy guards | `zirvos-kernel/src/arch` &amp; `syscall` | Planned |
+| Kernel ASLR (KASLR) &amp; Ring-3 PIE ASLR seeded from `RDRAND`/TSC entropy | `zirvos-boot` &amp; `sched/elf_loader` | Planned |
+| Pure-Rust AEAD encryption (`XChaCha20-Poly1305`) for ZirvFS v2 volumes | `zirvos-kernel/src/zirvfs` | Planned |
+| Pure-Rust TLS 1.3 (`X25519` + `ChaCha20-Poly1305` + `SHA-256`) &amp; DoH/DoT | `zirvos-kernel/src/zirvnet` | Planned |
+| Migrate AHCI, NIC, and HDA drivers to Ring-3 tasks via `Rights::HARDWARE` | `drivers/` &amp; `cap/` | Planned |
+| UEFI Secure Boot signing (`BOOTX64.EFI`) &amp; SLSA Level 2 release provenance | `.github/workflows/ci-release.yml` | Planned |

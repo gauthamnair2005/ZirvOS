@@ -17,7 +17,7 @@
 **A modern, non-POSIX, capability-based hybrid x86_64 operating system written from scratch in 100% pure Rust**  
 *Zero external crates · Zero C code · ZirvFS v1.0 CoW/VCS · Real TCP/IP Networking · Executive Ring-3 Workstation*
 
-[Official Website](https://gauthamnair2005.github.io/ZirvOS/) · [User Guide](docs/user-guide.md) · [Developer Manual](docs/developer-guide.md) · [Security Policy](SECURITY.md) · [Architecture](#architecture--data-flow) · [Telemetry](#live-build-telemetry) · [Quick Start](#quick-start) · [Releases](#automated-releases--changelog)
+[Official Website](https://gauthamnair2005.github.io/ZirvOS/) · [Web Docs](https://gauthamnair2005.github.io/ZirvOS/docs.html) · [GitHub Wiki](https://github.com/gauthamnair2005/ZirvOS/wiki) · [Security Policy](SECURITY.md) · [Architecture](#architecture--data-flow) · [Telemetry](#live-build-telemetry) · [Quick Start](#quick-start) · [Releases](#automated-releases--changelog)
 
 </div>
 
@@ -212,14 +212,20 @@ qemu-system-x86_64 -machine q35 -cpu qemu64,+smep,+pdpe1gb -smp 4 -m 4G \
 
 ---
 
-## Documentation, Website & Security
+## Documentation, Website, Wiki & Security
 
 | Resource | Web Portal | Markdown Source |
 | :--- | :--- | :--- |
 | **Official ZirvOS Website** | [**gauthamnair2005.github.io/ZirvOS**](https://gauthamnair2005.github.io/ZirvOS/) | [`site/`](site/) |
-| **Ultra-Extensive User Guide** | [Interactive User Guide](https://gauthamnair2005.github.io/ZirvOS/docs.html?doc=user-guide) | [`docs/user-guide.md`](docs/user-guide.md) |
-| **Developer &amp; Kernel Engineering Manual** | [Interactive Developer Manual](https://gauthamnair2005.github.io/ZirvOS/docs.html?doc=developer-guide) | [`docs/developer-guide.md`](docs/developer-guide.md) |
-| **Security Architecture &amp; Threat Model** | [Interactive Security Center](https://gauthamnair2005.github.io/ZirvOS/security.html) | [`docs/security-architecture.md`](docs/security-architecture.md) |
+| **GitHub Wiki (12 Pages)** | [**ZirvOS Wiki**](https://github.com/gauthamnair2005/ZirvOS/wiki) | [`wiki/`](wiki/) |
+| **Getting Started &amp; Troubleshooting** | [Web Getting Started](https://gauthamnair2005.github.io/ZirvOS/docs.html?doc=getting-started) | [`docs/getting-started.md`](docs/getting-started.md) |
+| **User Guide** | [Web User Guide](https://gauthamnair2005.github.io/ZirvOS/docs.html?doc=user-guide) | [`docs/user-guide.md`](docs/user-guide.md) |
+| **ZirvFS v1.0 &amp; Disk Admin Manual** | [Web ZirvFS Manual](https://gauthamnair2005.github.io/ZirvOS/docs.html?doc=zirvfs-guide) | [`docs/zirvfs-guide.md`](docs/zirvfs-guide.md) |
+| **ZirvNet v1.0 Networking Manual** | [Web ZirvNet Manual](https://gauthamnair2005.github.io/ZirvOS/docs.html?doc=zirvnet-guide) | [`docs/zirvnet-guide.md`](docs/zirvnet-guide.md) |
+| **ZirvShell Command Reference** | [Web ZirvShell Reference](https://gauthamnair2005.github.io/ZirvOS/docs.html?doc=zirvshell-reference) | [`docs/zirvshell-reference.md`](docs/zirvshell-reference.md) |
+| **Architecture &amp; Syscall ABI Reference** | [Web Architecture Reference](https://gauthamnair2005.github.io/ZirvOS/docs.html?doc=architecture-reference) | [`docs/architecture-reference.md`](docs/architecture-reference.md) |
+| **Developer &amp; Kernel Engineering Manual** | [Web Developer Manual](https://gauthamnair2005.github.io/ZirvOS/docs.html?doc=developer-guide) | [`docs/developer-guide.md`](docs/developer-guide.md) |
+| **Security Architecture &amp; Threat Model** | [Web Security Center](https://gauthamnair2005.github.io/ZirvOS/security.html) | [`docs/security-architecture.md`](docs/security-architecture.md) |
 | **Security Policy &amp; Private Advisories** | [GitHub Security Tab](https://github.com/gauthamnair2005/ZirvOS/security) | [`SECURITY.md`](SECURITY.md) |
 | **Contributing &amp; Code of Conduct** | [Contributor Guide](CONTRIBUTING.md) | [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md) |
 

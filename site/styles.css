@@ -340,6 +340,24 @@ button, select, input { font-family: inherit; }
 .panel p { margin: 0 0 10px; font-size: 0.88rem; color: var(--muted); }
 .notice-box { border-left: 3px solid var(--warn); }
 
+.sec-table { width: 100%; border-collapse: collapse; font-size: 0.82rem; margin-top: 6px; }
+.sec-table th, .sec-table td { padding: 6px 8px; border-bottom: 1px solid var(--line); text-align: left; }
+.sec-table th { color: var(--dim); font-family: var(--mono); font-size: 0.7rem; text-transform: uppercase; }
+.sec-table td { color: var(--muted); }
+.sec-table strong { color: var(--ink); }
+
+.doc-pager {
+  display: flex; justify-content: space-between; align-items: center; gap: 12px;
+  margin-top: 40px; padding-top: 20px; border-top: 1px solid var(--line);
+}
+.pager-btn {
+  background: var(--subtle); border: 1px solid var(--line); border-radius: 7px;
+  padding: 9px 14px; font-size: 0.84rem; color: var(--ink); cursor: pointer;
+  text-align: left;
+}
+.pager-btn:hover { border-color: var(--accent); color: var(--accent); }
+.pager-btn small { display: block; font-family: var(--mono); font-size: 0.68rem; color: var(--dim); text-transform: uppercase; }
+
 /* Footer */
 .footer { padding: 28px 0; font-size: 0.8rem; color: var(--dim); }
 .footer-inner { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; }

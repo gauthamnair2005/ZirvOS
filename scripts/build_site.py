@@ -23,7 +23,12 @@ SITE_SRC = REPO_ROOT / "site"
 OUT_DIR = REPO_ROOT / "_site"
 
 DOC_SPECS = [
+    ("getting-started", "Getting Started & Troubleshooting", REPO_ROOT / "docs" / "getting-started.md"),
     ("user-guide", "User Guide", REPO_ROOT / "docs" / "user-guide.md"),
+    ("zirvfs-guide", "ZirvFS v1.0 & Disk Admin Manual", REPO_ROOT / "docs" / "zirvfs-guide.md"),
+    ("zirvnet-guide", "ZirvNet v1.0 Networking Manual", REPO_ROOT / "docs" / "zirvnet-guide.md"),
+    ("zirvshell-reference", "ZirvShell Command Reference", REPO_ROOT / "docs" / "zirvshell-reference.md"),
+    ("architecture-reference", "Architecture & Syscall ABI Reference", REPO_ROOT / "docs" / "architecture-reference.md"),
     ("developer-guide", "Developer & Kernel Manual", REPO_ROOT / "docs" / "developer-guide.md"),
     ("security-architecture", "Security Architecture & Threat Model", REPO_ROOT / "docs" / "security-architecture.md"),
     ("security-policy", "Security Policy (SECURITY.md)", REPO_ROOT / "SECURITY.md"),
@@ -57,14 +62,19 @@ def render_inline(text: str) -> str:
             return f'<a href="{url}" target="_blank" rel="noopener">{label}</a>'
         base, frag = (url.split("#", 1) + [""])[:2]
         frag_sfx = f"#{frag}" if frag else ""
-        if base.endswith("security-architecture.md"):
-            return f'<a href="docs.html?doc=security-architecture{frag_sfx}">{label}</a>'
-        if base.endswith("SECURITY.md"):
-            return f'<a href="docs.html?doc=security-policy{frag_sfx}">{label}</a>'
-        if base.endswith("developer-guide.md"):
-            return f'<a href="docs.html?doc=developer-guide{frag_sfx}">{label}</a>'
-        if base.endswith("user-guide.md"):
-            return f'<a href="docs.html?doc=user-guide{frag_sfx}">{label}</a>'
+        for slug, fname in (
+            ("getting-started", "getting-started.md"),
+            ("user-guide", "user-guide.md"),
+            ("zirvfs-guide", "zirvfs-guide.md"),
+            ("zirvnet-guide", "zirvnet-guide.md"),
+            ("zirvshell-reference", "zirvshell-reference.md"),
+            ("architecture-reference", "architecture-reference.md"),
+            ("developer-guide", "developer-guide.md"),
+            ("security-architecture", "security-architecture.md"),
+            ("security-policy", "SECURITY.md"),
+        ):
+            if base.endswith(fname):
+                return f'<a href="docs.html?doc={slug}{frag_sfx}">{label}</a>'
         return f'<a href="{url}">{label}</a>'
 
     text = re.sub(r"\[([^\]]+)\]\(([^)]+)\)", repl_link, text)
@@ -262,15 +272,21 @@ def build_site() -> None:
         }
         search_index.extend(entries)
 
-    (data_dir / "docs.json").write_text(
-        json.dumps({"docs": docs_map, "search": search_index}, ensure_ascii=False),
-        encoding="utf-8",
-    )
+    bundle_json = json.dumps({"docs": docs_map, "search": search_index}, ensure_ascii=False)
+    (data_dir / "docs.json").write_text(bundle_json, encoding="utf-8")
+    (data_dir / "docs-bundle.js").write_text(f"window.ZIRVOS_DOCS = {bundle_json};\n", encoding="utf-8")
+
+    # Also sync compiled bundle directly into site/data/ for direct site/ hosting & offline viewing
+    site_data_dir = SITE_SRC / "data"
+    site_data_dir.mkdir(parents=True, exist_ok=True)
+    (site_data_dir / "docs.json").write_text(bundle_json, encoding="utf-8")
+    (site_data_dir / "docs-bundle.js").write_text(f"window.ZIRVOS_DOCS = {bundle_json};\n", encoding="utf-8")
 
     # Copy build-manifest.json for live telemetry fallback
     manifest_src = REPO_ROOT / "docs" / "build-manifest.json"
     if manifest_src.exists():
         shutil.copy2(manifest_src, data_dir / "manifest.json")
+        shutil.copy2(manifest_src, site_data_dir / "manifest.json")
 
     # Prevent GitHub Pages Jekyll processing
     (OUT_DIR / ".nojekyll").write_text("", encoding="utf-8")

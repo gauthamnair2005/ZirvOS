@@ -4,7 +4,7 @@
   <meta charset="UTF-8"/>
   <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
   <title>Documentation — ZirvOS</title>
-  <meta name="description" content="Searchable User Guide, Developer &amp; Kernel Manual, and Security Documentation for ZirvOS."/>
+  <meta name="description" content="Complete searchable documentation for ZirvOS: Getting Started, User Guide, ZirvFS v1.0, ZirvNet v1.0, ZirvShell Reference, Architecture &amp; Syscall ABI, Developer Manual, and Security."/>
   <link rel="icon" type="image/png" href="favicon.png"/>
   <link rel="stylesheet" href="styles.css"/>
 </head>
@@ -21,6 +21,7 @@
         <a href="index.html">Overview</a>
         <a href="docs.html" class="active">Docs</a>
         <a href="security.html">Security</a>
+        <a href="https://github.com/gauthamnair2005/ZirvOS/wiki" target="_blank" rel="noopener">Wiki</a>
         <a href="https://github.com/gauthamnair2005/ZirvOS/releases">Releases</a>
       </nav>
       <div class="actions">
@@ -33,12 +34,23 @@
   <main class="wrap">
     <div class="docs-grid">
       <aside class="docs-nav" aria-label="Documentation navigation">
-        <input class="search-input" id="doc-search" type="search" placeholder="Search docs... (Ctrl+K)" aria-label="Search documentation"/>
+        <input class="search-input" id="doc-search" type="search" placeholder="Search 9 manuals... (Ctrl+K)" aria-label="Search documentation"/>
         <div id="doc-search-results" class="search-hits" hidden></div>
 
-        <div class="nav-label">Manuals</div>
-        <button class="doc-btn active" data-doc-id="user-guide" type="button">User Guide</button>
+        <div class="nav-label">Start Here</div>
+        <button class="doc-btn active" data-doc-id="getting-started" type="button">Getting Started</button>
+        <button class="doc-btn" data-doc-id="user-guide" type="button">User Guide</button>
+
+        <div class="nav-label">Subsystems</div>
+        <button class="doc-btn" data-doc-id="zirvfs-guide" type="button">ZirvFS &amp; Disk Admin</button>
+        <button class="doc-btn" data-doc-id="zirvnet-guide" type="button">ZirvNet TCP/IP</button>
+        <button class="doc-btn" data-doc-id="zirvshell-reference" type="button">ZirvShell Reference</button>
+
+        <div class="nav-label">Kernel &amp; ABI</div>
+        <button class="doc-btn" data-doc-id="architecture-reference" type="button">Architecture &amp; Syscalls</button>
         <button class="doc-btn" data-doc-id="developer-guide" type="button">Developer Manual</button>
+
+        <div class="nav-label">Security</div>
         <button class="doc-btn" data-doc-id="security-architecture" type="button">Security Architecture</button>
         <button class="doc-btn" data-doc-id="security-policy" type="button">Security Policy</button>
 
@@ -46,10 +58,13 @@
         <ul class="toc" id="doc-toc"></ul>
       </aside>
 
-      <article class="prose" id="doc-content">
-        <h1>ZirvOS Documentation</h1>
-        <p>Loading compiled documentation bundle (<code>data/docs.json</code>). If opening directly from disk without running <code>scripts/build_site.py</code>, browse the canonical Markdown manuals in <code>docs/</code>.</p>
-      </article>
+      <div>
+        <article class="prose" id="doc-content">
+          <h1>ZirvOS Documentation</h1>
+          <p>Loading compiled documentation bundle...</p>
+        </article>
+        <nav class="doc-pager" id="doc-pager" aria-label="Manual pagination"></nav>
+      </div>
     </div>
   </main>
 
@@ -59,16 +74,18 @@
         <span class="z-mark z-sm" aria-hidden="true">
           <span class="z-top"></span><span class="z-diag"></span><span class="z-bot"></span><span class="z-dot"></span>
         </span>
-        <span><strong>ZirvOS Docs</strong> · Compiled from <code>docs/</code> &amp; <code>SECURITY.md</code></span>
+        <span>ZirvOS Docs · 9 Manuals · Synced from <code>docs/</code> &amp; <code>SECURITY.md</code></span>
       </div>
       <div class="footer-links">
         <a href="index.html">Overview</a>
         <a href="security.html">Security</a>
+        <a href="https://github.com/gauthamnair2005/ZirvOS/wiki">GitHub Wiki</a>
         <a href="https://github.com/gauthamnair2005/ZirvOS/tree/main/docs">Edit on GitHub</a>
       </div>
     </div>
   </footer>
 
+  <script src="data/docs-bundle.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

@@ -1,0 +1,32 @@
+{
+    "version":  "v0.3.0",
+    "commit":  "f3ff27f",
+    "profile":  "release",
+    "rustc":  "rustc 1.100.0 (0ef1bc386 2026-11-09)",
+    "built_at_utc":  "2026-12-03T05:34:07Z",
+    "binaries":  {
+                     "BOOTX64.EFI":  10752,
+                     "ZIRVIUM.ELF":  670800,
+                     "INIT.ELF":  30128,
+                     "ZIRVSHELL.ELF":  233840,
+                     "ZIRVUI.ELF":  964168
+                 },
+    "total_bytes":  1909688,
+    "codebase":  {
+                     "crates":  [
+                                    "zirv-3d",
+                                    "zirv-flux",
+                                    "zirvos-abi",
+                                    "zirvos-boot",
+                                    "zirvos-init",
+                                    "zirvos-kernel",
+                                    "zirv-shell",
+                                    "zirv-ui"
+                                ],
+                     "crate_count":  8,
+                     "rs_files":  98,
+                     "loc":  42569,
+                     "external_crates":  0,
+                     "icon_count":  15
+                 }
+}
