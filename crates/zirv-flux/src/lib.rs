@@ -100,7 +100,7 @@ impl FluxCompositor {
             cursor_drawn: false,
             hardware_supported: hw_ok,
             transparent_theme: enabled,
-            theme_mode: ThemeMode::Dark,
+            theme_mode: ThemeMode::Light,
             accent_idx: 0,
             vram_mib: gpu.vram_size / (1024 * 1024),
             fps_window_start_ns: sys::clock_monotonic(),
@@ -209,49 +209,48 @@ impl FluxCompositor {
         let pal = self.palette();
 
         if pal.is_light {
-            // Executive Light Mode: crisp corporate platinum & warm stone architectural gradient
+            // Executive Daylight Mode: crisp architectural alabaster & cool linen gradient
             for y in 0..fh {
                 let ty = (y * 255) / fh;
-                let base_r = 242u32.saturating_sub(((ty * 14) >> 8) as u32);
-                let base_g = 244u32.saturating_sub(((ty * 13) >> 8) as u32);
-                let base_b = 247u32.saturating_sub(((ty * 10) >> 8) as u32);
+                let base_r = 244u32.saturating_sub(((ty * 12) >> 8) as u32);
+                let base_g = 247u32.saturating_sub(((ty * 10) >> 8) as u32);
+                let base_b = 251u32.saturating_sub(((ty * 7) >> 8) as u32);
                 let row_off = (y * fw) as usize;
                 for x in 0..fw {
                     let tx = (x * 255) / fw.max(1);
-                    // Subtle architectural diagonal light plane
-                    let diag = if (x * 3 + y * 5) > (fw * 3) { 4u32 } else { 0u32 };
-                    let r = base_r.saturating_sub(((tx * 8) >> 8) as u32).saturating_sub(diag).min(255);
-                    let g = base_g.saturating_sub(((tx * 7) >> 8) as u32).saturating_sub(diag).min(255);
+                    // Whisper-soft architectural diagonal paper fold
+                    let diag = if (x * 3 + y * 5) > (fw * 3) { 3u32 } else { 0u32 };
+                    let r = base_r.saturating_sub(((tx * 7) >> 8) as u32).saturating_sub(diag).min(255);
+                    let g = base_g.saturating_sub(((tx * 6) >> 8) as u32).saturating_sub(diag).min(255);
                     let b = base_b.saturating_sub(diag / 2).min(255);
                     unsafe {
                         *self.frosted.ptr.add(row_off + x as usize) = (r << 16) | (g << 8) | b;
                     }
                 }
             }
-            Self::paint_radial_orb(&mut self.frosted, (fw * 82) / 100, (fh * 18) / 100, (fw * 46) / 100, pal.accent, 18);
-            Self::paint_radial_orb(&mut self.frosted, (fw * 18) / 100, (fh * 82) / 100, (fw * 44) / 100, 0x9CA3AF, 16);
+            Self::paint_radial_orb(&mut self.frosted, (fw * 84) / 100, (fh * 16) / 100, (fw * 48) / 100, pal.accent, 14);
+            Self::paint_radial_orb(&mut self.frosted, (fw * 14) / 100, (fh * 84) / 100, (fw * 44) / 100, 0x94A3B8, 12);
         } else {
-            // Executive Dark Mode: neutral obsidian-charcoal with architectural diagonal tonal planes
+            // Executive Night Mode: calm slate-graphite with understated architectural planes
             for y in 0..fh {
                 let ty = (y * 255) / fh;
-                let base_r = 14 + ((ty * 8) >> 8) as u32;
-                let base_g = 16 + ((ty * 10) >> 8) as u32;
-                let base_b = 20 + ((ty * 13) >> 8) as u32;
+                let base_r = 16 + ((ty * 7) >> 8) as u32;
+                let base_g = 20 + ((ty * 9) >> 8) as u32;
+                let base_b = 28 + ((ty * 12) >> 8) as u32;
                 let row_off = (y * fw) as usize;
                 for x in 0..fw {
                     let tx = (x * 255) / fw.max(1);
                     let diag = if (x * 3 + y * 5) > (fw * 3) { 3u32 } else { 0u32 };
-                    let r = (base_r + ((tx * 6) >> 8) as u32 + diag).min(255);
-                    let g = (base_g + ((tx * 7) >> 8) as u32 + diag).min(255);
-                    let b = (base_b + ((tx * 10) >> 8) as u32 + diag + 1).min(255);
+                    let r = (base_r + ((tx * 5) >> 8) as u32 + diag).min(255);
+                    let g = (base_g + ((tx * 6) >> 8) as u32 + diag).min(255);
+                    let b = (base_b + ((tx * 9) >> 8) as u32 + diag).min(255);
                     unsafe {
                         *self.frosted.ptr.add(row_off + x as usize) = (r << 16) | (g << 8) | b;
                     }
                 }
             }
-            // Understated executive ambient highlights (neutral, crisp, boardroom aesthetic)
-            Self::paint_radial_orb(&mut self.frosted, (fw * 80) / 100, (fh * 20) / 100, (fw * 42) / 100, pal.accent, 22);
-            Self::paint_radial_orb(&mut self.frosted, (fw * 22) / 100, (fh * 78) / 100, (fw * 40) / 100, 0x374151, 26);
+            Self::paint_radial_orb(&mut self.frosted, (fw * 82) / 100, (fh * 18) / 100, (fw * 42) / 100, pal.accent, 18);
+            Self::paint_radial_orb(&mut self.frosted, (fw * 20) / 100, (fh * 80) / 100, (fw * 40) / 100, 0x334155, 22);
         }
 
         // Fast bilinear upscale from 1/4-scale `frosted` -> full-resolution `wallpaper`

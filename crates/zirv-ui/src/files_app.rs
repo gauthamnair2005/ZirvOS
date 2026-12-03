@@ -679,19 +679,20 @@ impl FilesApp {
         }
 
         // Status line
+        let ok_col = if pal.is_light { 0x047857 } else { 0x34D399 };
         comp.draw_ui_clipped(
             right_x + 12,
             y + h - 60,
             right_x + right_w - 10,
             self.status_str(),
-            0x34D399,
+            ok_col,
         );
 
         // Action Buttons
         let btn_y = y + h - 38;
         let bw = ((right_w - 36) / 4).max(60);
         let actions = ["+ Save v+", "New File", "Snapshot", "Sync"];
-        let colors = [0x10B981, pal.accent, 0x8B5CF6, 0xF59E0B];
+        let colors = [0x047857, pal.accent, 0x0F766E, 0xB45309];
         for i in 0..4 {
             let bx = right_x + 10 + (i as i32) * (bw + 6);
             let hov = hovered_btn == Some(10 + i);
@@ -719,7 +720,8 @@ impl FilesApp {
             let lw = font_ui_15().measure_str(btns[i]);
             comp.draw_ui(bx + (116 - lw) / 2, y + 6, btns[i], pal.text_primary);
         }
-        comp.draw_ui_clipped(x + 382, y + 6, x + w - 4, self.status_str(), 0x34D399);
+        let ok_col = if pal.is_light { 0x047857 } else { 0x34D399 };
+        comp.draw_ui_clipped(x + 382, y + 6, x + w - 4, self.status_str(), ok_col);
 
         let sy = y + 38;
         let sh = (h - 38).max(120);
@@ -800,13 +802,14 @@ impl FilesApp {
         hovered_btn: Option<usize>,
     ) {
         let pal = comp.palette();
-        comp.draw_glass_button(x, y, 146, 30, pal.btn_base, 0x10B981, false, hovered_btn == Some(30));
+        let ok_col = if pal.is_light { 0x047857 } else { 0x34D399 };
+        comp.draw_glass_button(x, y, 146, 30, pal.btn_base, 0x047857, false, hovered_btn == Some(30));
         comp.draw_ui(x + 24, y + 7, "Scrub & Heal", pal.text_primary);
 
-        comp.draw_glass_button(x + 154, y, 152, 30, pal.btn_base, 0xF43F5E, false, hovered_btn == Some(31));
+        comp.draw_glass_button(x + 154, y, 152, 30, pal.btn_base, 0xB91C1C, false, hovered_btn == Some(31));
         comp.draw_ui(x + 172, y + 7, "Simulate Bit-Rot", pal.text_primary);
 
-        comp.draw_ui_clipped(x + 318, y + 7, x + w - 4, self.status_str(), 0x34D399);
+        comp.draw_ui_clipped(x + 318, y + 7, x + w - 4, self.status_str(), ok_col);
 
         // Policy Toggle Row
         let py = y + 38;
@@ -826,7 +829,7 @@ impl FilesApp {
         for i in 0..3 {
             let active = self.info.redundancy == red_vals[i];
             let bx = x + 394 + (i as i32) * 86;
-            comp.draw_glass_button(bx, py, 80, 26, pal.btn_base, 0x8B5CF6, active, hovered_btn == Some(45 + i));
+            comp.draw_glass_button(bx, py, 80, 26, pal.btn_base, 0x0F766E, active, hovered_btn == Some(45 + i));
             let lw = font_ui_15().measure_str(red_labels[i]);
             comp.draw_ui(bx + (80 - lw) / 2, py + 5, red_labels[i], if active { 0xFFFFFF } else { pal.text_primary });
         }

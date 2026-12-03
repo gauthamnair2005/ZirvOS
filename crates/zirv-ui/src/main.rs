@@ -734,14 +734,14 @@ static mut TELEMETRY: CachedTelemetry = CachedTelemetry {
 /// Ordered desktop shortcuts & executive Start menu catalog:
 /// `(window_idx, icon, label, subtitle, category [0=Work, 1=System, 2=Media], accent)`.
 const DESKTOP_APPS: [(usize, IconId, &str, &str, u8, u32); NUM_APPS] = [
-    (4, IconId::Notes, "Notes", "Documents & memos", 0, 0xC28446),
-    (2, IconId::Storage, "Files", "Object store browser", 0, 0x6E7BF2),
-    (5, IconId::Calculator, "Calculator", "Finance & math", 0, 0x3B71CA),
-    (6, IconId::Clock, "Clock", "World time & timer", 0, 0x2D8A9E),
-    (1, IconId::SysMon, "Task Manager", "Processes & metrics", 1, 0x2E8B6E),
-    (3, IconId::Display, "Settings", "Theme, display & sound", 1, 0x3B71CA),
-    (0, IconId::Terminal, "Terminal", "ZirvShell command line", 1, 0x8B95A5),
-    (7, IconId::Games, "Games", "Interactive 3D suite", 2, 0x7C6CE0),
+    (4, IconId::Notes, "Notes", "Documents & memos", 0, 0xB45309),
+    (2, IconId::Storage, "Files", "ZirvFS explorer & VCS", 0, 0x1D4ED8),
+    (5, IconId::Calculator, "Calculator", "Finance & math", 0, 0x0F766E),
+    (6, IconId::Clock, "Clock", "World time & timer", 0, 0x334155),
+    (1, IconId::SysMon, "Task Manager", "Processes & metrics", 1, 0x047857),
+    (3, IconId::Display, "Settings", "Theme, display & sound", 1, 0x1D4ED8),
+    (0, IconId::Terminal, "Terminal", "ZirvShell command line", 1, 0x334155),
+    (7, IconId::Games, "Games", "Interactive 3D suite", 2, 0x475569),
 ];
 
 /// Short taskbar label per `window_idx` (shown dynamically when open or user-pinned).
@@ -903,9 +903,10 @@ fn draw_desktop_icon(
         comp.stroke_rect_alpha(ix, iy, ICON_W, ICON_H, if lifted { pal.accent } else { pal.divider }, 190);
     }
     let badge_bg = if pal.is_light { 0xFFFFFF } else { 0x1A2130 };
+    let icon_col = if pal.is_light { col } else { zirv_flux::blend_rgb_fast(col, 0xE2E8F0, 100) };
     comp.fill_rounded_rect(ix + 25, iy + 8, 44, 42, badge_bg, if hovered || lifted { 235 } else { 195 });
-    comp.stroke_rect_alpha(ix + 25, iy + 8, 44, 42, if hovered || lifted { col } else { pal.divider }, 165);
-    comp.draw_icon_28(icon, ix + 33, iy + 15, col);
+    comp.stroke_rect_alpha(ix + 25, iy + 8, 44, 42, if hovered || lifted { icon_col } else { pal.divider }, 165);
+    comp.draw_icon_28(icon, ix + 33, iy + 15, icon_col);
     let lw = font_ui_15().measure_str(label);
     let tx = ix + (ICON_W - lw) / 2;
     if !pal.is_light {
@@ -950,7 +951,7 @@ impl Desktop {
                     h: term_h,
                     open: false,
                     minimized: false,
-                    accent: 0x8B95A5,
+                    accent: 0x334155,
                 },
                 Window {
                     kind: AppKind::Activity,
@@ -962,7 +963,7 @@ impl Desktop {
                     h: tm_h,
                     open: false,
                     minimized: false,
-                    accent: 0x2E8B6E,
+                    accent: 0x047857,
                 },
                 Window {
                     kind: AppKind::Files,
@@ -974,7 +975,7 @@ impl Desktop {
                     h: 460,
                     open: false,
                     minimized: false,
-                    accent: 0x6E7BF2,
+                    accent: 0x1D4ED8,
                 },
                 Window {
                     kind: AppKind::Settings,
@@ -986,7 +987,7 @@ impl Desktop {
                     h: set_h,
                     open: false,
                     minimized: false,
-                    accent: 0x3B71CA,
+                    accent: 0x1D4ED8,
                 },
                 Window {
                     kind: AppKind::Notes,
@@ -998,7 +999,7 @@ impl Desktop {
                     h: 396,
                     open: false,
                     minimized: false,
-                    accent: 0xC28446,
+                    accent: 0xB45309,
                 },
                 Window {
                     kind: AppKind::Calculator,
@@ -1010,7 +1011,7 @@ impl Desktop {
                     h: 444,
                     open: false,
                     minimized: false,
-                    accent: 0x3B71CA,
+                    accent: 0x0F766E,
                 },
                 Window {
                     kind: AppKind::Clock,
@@ -1022,7 +1023,7 @@ impl Desktop {
                     h: 356,
                     open: false,
                     minimized: false,
-                    accent: 0x2D8A9E,
+                    accent: 0x334155,
                 },
                 Window {
                     kind: AppKind::Games,
@@ -1034,7 +1035,7 @@ impl Desktop {
                     h: games_h,
                     open: false,
                     minimized: false,
-                    accent: 0x7C6CE0,
+                    accent: 0x475569,
                 },
             ],
             z_order: [0, 1, 2, 4, 5, 6, 3, 7],
@@ -1043,7 +1044,7 @@ impl Desktop {
             taskbar_order,
             focused: 7,
             settings_tab: SettingsTab::Personalize,
-            theme_mode: ThemeMode::Dark,
+            theme_mode: ThemeMode::Light,
             accent_idx: 0,
             start_open: false,
             start_cat: 0,
@@ -1487,7 +1488,7 @@ impl Desktop {
             if !in_row {
                 return HoverTarget::None;
             }
-            if px >= 12 && px < 110 {
+            if px >= 12 && px < 114 {
                 return HoverTarget::TaskbarStart;
             }
             let (_, n) = self.taskbar_items(sw);
@@ -2803,9 +2804,9 @@ impl Desktop {
         comp.fill_rounded_rect(sm.x0 - 4, sm.y0 + 4, sm.width() + 8, sm.height() + 8, 0x000000, if pal.is_light { 34 } else { 78 });
         comp.draw_glass_panel(sm.x0, sm.y0, sm.width(), sm.height(), pal.menu_tint, if pal.is_light { 228 } else { 206 }, true, pal.divider);
 
-        // Header
-        comp.draw_icon_18(IconId::Launcher, sm.x0 + 18, sm.y0 + 16, pal.accent);
-        comp.draw_ui(sm.x0 + 44, sm.y0 + 16, "ZirvOS", pal.text_primary);
+        // Header (Revamped ZirvOS Architectural Monogram)
+        comp.draw_zirvos_mark(sm.x0 + 16, sm.y0 + 13, 22, pal.accent, false);
+        comp.draw_ui(sm.x0 + 46, sm.y0 + 16, "ZirvOS", pal.text_primary);
         let open_n = self.windows.iter().filter(|w| w.open).count();
         let mut hb = [0u8; 32];
         let mut hw = BufWriter::new(&mut hb);
@@ -2853,9 +2854,10 @@ impl Desktop {
                 comp.stroke_rect_alpha(lx, ry, lw, START_ROW_H - 4, pal.btn_border, 150);
             }
             let ibg = if pal.is_light { 0xFFFFFF } else { 0x1E2534 };
+            let icol = if pal.is_light { col } else { zirv_flux::blend_rgb_fast(col, 0xE2E8F0, 100) };
             comp.fill_rounded_rect(lx + 8, ry + 5, 30, 30, ibg, 230);
             comp.stroke_rect_alpha(lx + 8, ry + 5, 30, 30, pal.divider, 140);
-            comp.draw_icon_18(icon, lx + 14, ry + 11, col);
+            comp.draw_icon_18(icon, lx + 14, ry + 11, icol);
             comp.draw_ui(lx + 50, ry + 3, label, pal.text_primary);
             comp.draw_ui_clipped(lx + 50, ry + 21, lx + lw - 84, sub, pal.text_muted);
             if self.windows[w_idx].open {
@@ -2934,13 +2936,13 @@ impl Desktop {
         let pal = comp.palette();
         comp.draw_glass_taskbar(tb_y, TASKBAR_H);
 
-        // Start button
+        // Start button (Revamped ZirvOS Architectural Monogram)
         let start_hover = self.hover == HoverTarget::TaskbarStart;
         if self.start_open || start_hover {
-            comp.draw_glass_button(12, tb_y + 8, 98, 34, pal.btn_base, pal.accent, self.start_open, start_hover);
+            comp.draw_glass_button(12, tb_y + 8, 102, 34, pal.btn_base, pal.accent, self.start_open, start_hover);
         }
-        comp.draw_icon_18(IconId::Launcher, 20, tb_y + 16, if self.start_open { 0xFFFFFF } else { pal.accent });
-        comp.draw_ui(44, tb_y + 16, "ZirvOS", if self.start_open { 0xFFFFFF } else { pal.text_primary });
+        comp.draw_zirvos_mark(19, tb_y + 15, 20, pal.accent, self.start_open);
+        comp.draw_ui(46, tb_y + 16, "ZirvOS", if self.start_open { 0xFFFFFF } else { pal.text_primary });
 
         // Open / pinned app tabs (drag to reorder)
         let (vis, n) = self.taskbar_items(sw);
@@ -3250,14 +3252,14 @@ fn render_settings_display(
         let rx = x + (i as i32) * 92;
         let ry = y + 282;
         let active = g.brightness_pct as u32 == pct;
-        comp.draw_glass_button(rx, ry, 84, 28, pal.btn_base, 0x10B981, active, hover == HoverTarget::DisplayBright(i));
+        comp.draw_glass_button(rx, ry, 84, 28, pal.btn_base, 0x047857, active, hover == HoverTarget::DisplayBright(i));
         let mut bw = BufWriter::new(&mut buf);
         let _ = write!(bw, "{}%", pct);
         comp.draw_ui(rx + 24, ry + 5, core::str::from_utf8(bw.as_bytes()).unwrap_or(""), if active { 0xFFFFFF } else { pal.text_primary });
     }
 
     let vs_on = g.vsync_enabled != 0;
-    comp.draw_glass_button(x, y + 328, 210, 32, pal.btn_base, 0x10B981, vs_on, hover == HoverTarget::DisplayVsync);
+    comp.draw_glass_button(x, y + 328, 210, 32, pal.btn_base, 0x047857, vs_on, hover == HoverTarget::DisplayVsync);
     comp.draw_ui(
         x + 28,
         y + 335,
@@ -3324,7 +3326,7 @@ fn render_settings_devices(comp: &mut FluxCompositor, tel: &CachedTelemetry, x: 
     comp.draw_ui(x, y + 4, "Connected Devices & Drives", pal.text_primary);
 
     comp.draw_glass_card(x, y + 32, w, 134, pal.card_bg, pal.card_border);
-    comp.draw_ui(x + 14, y + 42, "Drives & Storage", 0xF59E0B);
+    comp.draw_ui(x + 14, y + 42, "Drives & Storage", if pal.is_light { 0xB45309 } else { 0xD97706 });
     let mut cy = y + 66;
     for i in 0..tel.disk_count.min(4) {
         let d = &tel.disks[i];
@@ -3342,7 +3344,7 @@ fn render_settings_devices(comp: &mut FluxCompositor, tel: &CachedTelemetry, x: 
 
     comp.draw_glass_card(x, y + 180, w, 218, pal.card_bg, pal.card_border);
     comp.draw_ui(x + 14, y + 190, "Input & System Components", pal.accent);
-    comp.draw_ui(x + 14, y + 216, "Mouse & Keyboard  -  Ready", 0x10B981);
+    comp.draw_ui(x + 14, y + 216, "Mouse & Keyboard  -  Ready", if pal.is_light { 0x047857 } else { 0x34D399 });
     let mut cy = y + 240;
     for i in 0..tel.device_count.min(6) {
         let d = &tel.devices[i];
@@ -3361,35 +3363,38 @@ fn render_settings_about(comp: &mut FluxCompositor, tel: &CachedTelemetry, x: i3
     let connected = tel.net.present != 0 && tel.net.link_up != 0 && tel.net.ip != [0; 4];
 
     comp.draw_ui(x, y + 4, "About This Computer", pal.text_primary);
-    comp.draw_glass_card(x, y + 34, w, 250, pal.card_bg, pal.accent);
-    comp.draw_ui(x + 18, y + 48, "ZirvOS Desktop", pal.accent);
+    comp.draw_glass_card(x, y + 34, w, 286, pal.card_bg, pal.card_border);
+    comp.draw_zirvos_mark(x + 18, y + 48, 44, pal.accent, false);
+    comp.draw_ui(x + 74, y + 52, "ZirvOS Workstation", pal.text_primary);
+    comp.draw_ui_clipped(x + 74, y + 72, x + w - 14, "Pure-Rust Capability Operating System", pal.text_muted);
+    comp.fill_rect_alpha(x + 18, y + 104, w - 36, 1, pal.divider, 180);
 
     let mut row = |ry: i32, label: &str, val: &str| {
         comp.draw_ui(x + 18, ry, label, pal.text_muted);
         comp.draw_ui_clipped(x + 168, ry, x + w - 14, val, pal.text_primary);
     };
 
-    row(y + 82, "Edition:", "ZirvOS 0.3");
+    row(y + 118, "Edition:", "ZirvOS 0.4 (ZirvFS + ZirvNet)");
 
     let mut b1 = [0u8; 48];
     let mut w1 = BufWriter::new(&mut b1);
     let _ = write!(w1, "{} cores active", tel.sys.cpus_online);
-    row(y + 110, "Processor:", core::str::from_utf8(w1.as_bytes()).unwrap_or("-"));
+    row(y + 146, "Processor:", core::str::from_utf8(w1.as_bytes()).unwrap_or("-"));
 
     let mut b2 = [0u8; 48];
     let mut w2 = BufWriter::new(&mut b2);
     let _ = write!(w2, "{}.{} GB", total_gb_t / 10, total_gb_t % 10);
-    row(y + 138, "Memory:", core::str::from_utf8(w2.as_bytes()).unwrap_or("-"));
+    row(y + 174, "Memory:", core::str::from_utf8(w2.as_bytes()).unwrap_or("-"));
 
     let mut b3 = [0u8; 48];
     let mut w3 = BufWriter::new(&mut b3);
     let _ = write!(w3, "{} x {} ({} Hz)", tel.gpu.width, tel.gpu.height, tel.gpu.refresh_hz);
-    row(y + 166, "Display:", core::str::from_utf8(w3.as_bytes()).unwrap_or("-"));
+    row(y + 202, "Display:", core::str::from_utf8(w3.as_bytes()).unwrap_or("-"));
 
     let mut b4 = [0u8; 48];
     let mut w4 = BufWriter::new(&mut b4);
     let _ = write!(w4, "{} drive(s) connected", tel.sys.disk_count);
-    row(y + 194, "Storage:", core::str::from_utf8(w4.as_bytes()).unwrap_or("-"));
+    row(y + 230, "Storage:", core::str::from_utf8(w4.as_bytes()).unwrap_or("-"));
 
     let mut b5 = [0u8; 48];
     let mut w5 = BufWriter::new(&mut b5);
@@ -3402,7 +3407,7 @@ fn render_settings_about(comp: &mut FluxCompositor, tel: &CachedTelemetry, x: i3
     } else {
         let _ = write!(w5, "Not Connected");
     }
-    row(y + 222, "Network:", core::str::from_utf8(w5.as_bytes()).unwrap_or("-"));
+    row(y + 258, "Network:", core::str::from_utf8(w5.as_bytes()).unwrap_or("-"));
 
     let _ = write!(BufWriter::new(&mut buf), "");
 }
@@ -3420,8 +3425,8 @@ fn render_terminal(
     h: i32,
     focused: bool,
 ) {
-    comp.fill_rect_alpha(x, y, w, h, 0x060A13, if comp.is_transparent() { 235 } else { 255 });
-    comp.stroke_rect_alpha(x, y, w, h, 0x334155, 175);
+    comp.fill_rect_alpha(x, y, w, h, 0x0F172A, if comp.is_transparent() { 244 } else { 255 });
+    comp.stroke_rect_alpha(x, y, w, h, 0x334155, 190);
 
     let mono = font_mono_14();
     let char_w = mono.advance(b'M').max(7);
@@ -3436,7 +3441,7 @@ fn render_terminal(
         let len = term.lens[i].min(max_cols);
         if let Ok(s) = core::str::from_utf8(&term.lines[i][..len]) {
             let col = if s.starts_with("zirv>") {
-                0x38BDF8
+                0x60A5FA
             } else if s.starts_with('[') || s.contains("Reply #") {
                 0x34D399
             } else {
@@ -3453,11 +3458,11 @@ fn render_terminal(
     let _ = write!(pw, "zirv> {}", typed);
     let ps = core::str::from_utf8(pw.as_bytes()).unwrap_or("zirv> ");
     let show = if ps.len() > max_cols { &ps[ps.len() - max_cols..] } else { ps };
-    comp.draw_mono(x + 10, cy, x + w - 8, show, 0x7DD3FC);
+    comp.draw_mono(x + 10, cy, x + w - 8, show, 0x93C5FD);
     if focused {
         let cursor_x = x + 10 + (show.len() as i32) * char_w;
         if cursor_x + char_w < x + w {
-            comp.fill_rect(cursor_x, cy + 2, 2, line_h - 4, 0x38BDF8);
+            comp.fill_rect(cursor_x, cy + 2, 2, line_h - 4, 0x60A5FA);
         }
     }
 }
@@ -3468,7 +3473,7 @@ fn run_welcome_splash(comp: &mut FluxCompositor) {
             0..=6 => (86 + (step as u32) * 2, "Preparing your desktop..."),
             _ => (100, "Welcome"),
         };
-        comp.render_loading_screen(step, pct, "ZirvOS", status, "", 0x3B71CA, step == 0);
+        comp.render_loading_screen(step, pct, "ZirvOS", status, "", 0x1D4ED8, step == 0);
         sys::thread_sleep(55_000_000);
     }
 }

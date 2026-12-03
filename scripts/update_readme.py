@@ -330,92 +330,87 @@ def render_telemetry_svg(manifest: dict[str, Any], metrics: dict[str, Any]) -> s
     return f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 215" width="100%" role="img" aria-label="ZirvOS Live Build Telemetry">
   <defs>
     <linearGradient id="tBg" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#080d18"/>
-      <stop offset="100%" stop-color="#111827"/>
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#F8FAFC"/>
     </linearGradient>
     <linearGradient id="pulseLine" x1="0%" y1="0%" x2="100%" y2="0%">
-      <stop offset="0%" stop-color="#38bdf8"/>
-      <stop offset="50%" stop-color="#818cf8"/>
-      <stop offset="100%" stop-color="#34d399"/>
+      <stop offset="0%" stop-color="#0F294A"/>
+      <stop offset="55%" stop-color="#1D4ED8"/>
+      <stop offset="100%" stop-color="#3B82F6"/>
     </linearGradient>
     <clipPath id="barClip">
-      <rect x="40" y="136" width="1040" height="16" rx="8"/>
+      <rect x="40" y="136" width="1040" height="14" rx="7"/>
     </clipPath>
   </defs>
   <style>
-    .lbl {{ font-family: "JetBrains Mono", ui-monospace, Consolas, monospace; font-size: 11px; font-weight: 700; letter-spacing: 1.4px; fill: #94a3b8; }}
-    .val {{ font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; font-size: 26px; font-weight: 800; fill: #f8fafc; }}
-    .sub {{ font-family: "JetBrains Mono", ui-monospace, Consolas, monospace; font-size: 11.5px; fill: #cbd5e1; }}
-    .leg {{ font-family: "JetBrains Mono", ui-monospace, Consolas, monospace; font-size: 11.5px; fill: #cbd5e1; }}
-    .live-dot {{ animation: livePulse 2s ease-in-out infinite; }}
-    .bar-glow {{ animation: barBreath 4s ease-in-out infinite; }}
+    .lbl {{ font-family: "JetBrains Mono", ui-monospace, Consolas, monospace; font-size: 10.5px; font-weight: 700; letter-spacing: 1.2px; fill: #64748B; }}
+    .val {{ font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; font-size: 25px; font-weight: 800; fill: #0F172A; }}
+    .sub {{ font-family: "JetBrains Mono", ui-monospace, Consolas, monospace; font-size: 11px; fill: #64748B; }}
+    .leg {{ font-family: "JetBrains Mono", ui-monospace, Consolas, monospace; font-size: 11px; fill: #334155; font-weight: 600; }}
+    .live-dot {{ animation: livePulse 2.4s ease-in-out infinite; }}
     @keyframes livePulse {{
       0%, 100% {{ opacity: 1; }}
-      50% {{ opacity: 0.3; }}
-    }}
-    @keyframes barBreath {{
-      0%, 100% {{ opacity: 0.92; }}
-      50% {{ opacity: 1; }}
+      50% {{ opacity: 0.4; }}
     }}
   </style>
 
-  <rect x="2" y="2" width="1116" height="211" rx="16" fill="url(#tBg)" stroke="#334155" stroke-width="1.5"/>
-  <rect x="2" y="2" width="1116" height="3" rx="2" fill="url(#pulseLine)"/>
+  <rect x="2" y="2" width="1116" height="211" rx="14" fill="url(#tBg)" stroke="#CBD5E1" stroke-width="1.5"/>
+  <rect x="2" y="2" width="1116" height="4" rx="2" fill="url(#pulseLine)"/>
 
   <!-- Header row -->
-  <circle class="live-dot" cx="46" cy="28" r="4.5" fill="#34d399"/>
-  <text x="60" y="32" class="lbl">AUTOMATED BUILD TELEMETRY  //  SYNCED {html.escape(built_date)} UTC</text>
+  <circle class="live-dot" cx="46" cy="28" r="4" fill="#047857"/>
+  <text x="58" y="32" class="lbl">AUTOMATED BUILD TELEMETRY  ·  SYNCED {html.escape(built_date)} UTC</text>
 
-  <!-- 4 Metric Cards -->
+  <!-- 4 Executive Metric Cards -->
   <g transform="translate(40, 48)">
-    <rect width="246" height="68" rx="10" fill="#0f172a" stroke="#1e293b"/>
+    <rect width="246" height="68" rx="9" fill="#F8FAFC" stroke="#E2E8F0"/>
     <text x="16" y="22" class="lbl">LATEST RELEASE</text>
-    <text x="16" y="52" class="val" fill="#38bdf8">{version}</text>
+    <text x="16" y="52" class="val" fill="#1D4ED8">{version}</text>
   </g>
   <g transform="translate(304, 48)">
-    <rect width="246" height="68" rx="10" fill="#0f172a" stroke="#1e293b"/>
+    <rect width="246" height="68" rx="9" fill="#F8FAFC" stroke="#E2E8F0"/>
     <text x="16" y="22" class="lbl">COMPLETE OS FOOTPRINT</text>
     <text x="16" y="52" class="val">{fmt_mib(total)}</text>
   </g>
   <g transform="translate(568, 48)">
-    <rect width="246" height="68" rx="10" fill="#0f172a" stroke="#1e293b"/>
+    <rect width="246" height="68" rx="9" fill="#F8FAFC" stroke="#E2E8F0"/>
     <text x="16" y="22" class="lbl">PURE RUST CODEBASE</text>
-    <text x="16" y="52" class="val">{metrics['loc']:,} <tspan font-size="14" fill="#94a3b8">LOC</tspan></text>
+    <text x="16" y="52" class="val">{metrics['loc']:,} <tspan font-size="13" fill="#64748B">LOC</tspan></text>
   </g>
   <g transform="translate(832, 48)">
-    <rect width="248" height="68" rx="10" fill="#0f172a" stroke="#1e293b"/>
+    <rect width="248" height="68" rx="9" fill="#F8FAFC" stroke="#E2E8F0"/>
     <text x="16" y="22" class="lbl">SUPPLY CHAIN</text>
-    <text x="16" y="52" class="val" fill="#34d399">{metrics['external_crates']} <tspan font-size="14" fill="#94a3b8">ext crates · {metrics['crate_count']} ws</tspan></text>
+    <text x="16" y="52" class="val" fill="#047857">{metrics['external_crates']} <tspan font-size="13" fill="#64748B">ext crates · {metrics['crate_count']} ws</tspan></text>
   </g>
 
-  <!-- Animated Proportional Binary Footprint Bar -->
-  <g clip-path="url(#barClip)" class="bar-glow">
-    <rect x="{x_ui:.1f}" y="136" width="{w_ui:.1f}" height="16" fill="#6366f1"/>
-    <rect x="{x_kern:.1f}" y="136" width="{w_kern:.1f}" height="16" fill="#38bdf8"/>
-    <rect x="{x_shell:.1f}" y="136" width="{w_shell:.1f}" height="16" fill="#34d399"/>
-    <rect x="{x_init:.1f}" y="136" width="{w_init:.1f}" height="16" fill="#fbbf24"/>
-    <rect x="{x_boot:.1f}" y="136" width="{w_boot:.1f}" height="16" fill="#f472b6"/>
+  <!-- Proportional Binary Footprint Bar -->
+  <g clip-path="url(#barClip)">
+    <rect x="{x_ui:.1f}" y="136" width="{w_ui:.1f}" height="14" fill="#1D4ED8"/>
+    <rect x="{x_kern:.1f}" y="136" width="{w_kern:.1f}" height="14" fill="#334155"/>
+    <rect x="{x_shell:.1f}" y="136" width="{w_shell:.1f}" height="14" fill="#047857"/>
+    <rect x="{x_init:.1f}" y="136" width="{w_init:.1f}" height="14" fill="#0F766E"/>
+    <rect x="{x_boot:.1f}" y="136" width="{w_boot:.1f}" height="14" fill="#B45309"/>
   </g>
 
   <!-- Legend -->
   <g transform="translate(40, 174)">
-    <rect x="0" y="-9" width="10" height="10" rx="2" fill="#6366f1"/>
+    <rect x="0" y="-9" width="10" height="10" rx="2" fill="#1D4ED8"/>
     <text x="16" y="0" class="leg">ZIRVUI.ELF {fmt_kib(b_ui)}</text>
 
-    <rect x="216" y="-9" width="10" height="10" rx="2" fill="#38bdf8"/>
+    <rect x="216" y="-9" width="10" height="10" rx="2" fill="#334155"/>
     <text x="232" y="0" class="leg">ZIRVIUM.ELF {fmt_kib(b_kern)}</text>
 
-    <rect x="444" y="-9" width="10" height="10" rx="2" fill="#34d399"/>
+    <rect x="444" y="-9" width="10" height="10" rx="2" fill="#047857"/>
     <text x="460" y="0" class="leg">ZIRVSHELL.ELF {fmt_kib(b_shell)}</text>
 
-    <rect x="688" y="-9" width="10" height="10" rx="2" fill="#fbbf24"/>
+    <rect x="688" y="-9" width="10" height="10" rx="2" fill="#0F766E"/>
     <text x="704" y="0" class="leg">INIT.ELF {fmt_kib(b_init)}</text>
 
-    <rect x="866" y="-9" width="10" height="10" rx="2" fill="#f472b6"/>
+    <rect x="866" y="-9" width="10" height="10" rx="2" fill="#B45309"/>
     <text x="882" y="0" class="leg">BOOTX64.EFI {fmt_kib(b_boot)}</text>
   </g>
 
-  <text x="40" y="198" class="sub" fill="#64748b">Auto-updated on every code push and release build via GitHub Actions · {metrics['rs_files']} Rust files · {metrics['icon_count']} vector icons</text>
+  <text x="40" y="198" class="sub">Auto-updated on every code push and release build via GitHub Actions · {metrics['rs_files']} Rust files · {metrics['icon_count']} vector icons</text>
 </svg>
 """
 

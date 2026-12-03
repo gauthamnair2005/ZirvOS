@@ -1,74 +1,70 @@
 <!DOCTYPE html>
-<html lang="en" data-theme="dark" data-accent="cyan">
+<html lang="en" data-theme="light">
 <head>
   <meta charset="UTF-8"/>
   <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
-  <title>Documentation — ZirvOS User, Developer &amp; Security Manuals</title>
-  <meta name="description" content="Ultra-extensive searchable User Guide, Developer &amp; Kernel Engineering Manual, and Security Architecture for ZirvOS."/>
+  <title>Documentation — ZirvOS</title>
+  <meta name="description" content="Searchable User Guide, Developer &amp; Kernel Manual, and Security Documentation for ZirvOS."/>
+  <link rel="icon" type="image/png" href="favicon.png"/>
   <link rel="stylesheet" href="styles.css"/>
 </head>
 <body data-page="docs">
-  <header class="navbar">
-    <div class="container nav-inner">
+  <header class="topbar">
+    <div class="wrap topbar-inner">
       <a href="index.html" class="brand">
-        <span class="brand-mark">Z</span>
+        <span class="z-mark" aria-hidden="true">
+          <span class="z-top"></span><span class="z-diag"></span><span class="z-bot"></span><span class="z-dot"></span>
+        </span>
         <span>ZirvOS</span>
       </a>
-      <nav class="nav-links" aria-label="Primary">
+      <nav class="nav" aria-label="Primary">
         <a href="index.html">Overview</a>
-        <a href="docs.html" class="active">Documentation</a>
+        <a href="docs.html" class="active">Docs</a>
         <a href="security.html">Security</a>
         <a href="https://github.com/gauthamnair2005/ZirvOS/releases">Releases</a>
       </nav>
-      <div class="nav-controls">
-        <div class="accent-picker" title="ZirvUI Accent Color">
-          <button class="accent-dot active" data-accent-pick="cyan" style="background:#38bdf8" aria-label="Cyan accent"></button>
-          <button class="accent-dot" data-accent-pick="indigo" style="background:#6366f1" aria-label="Indigo accent"></button>
-          <button class="accent-dot" data-accent-pick="emerald" style="background:#10b981" aria-label="Emerald accent"></button>
-          <button class="accent-dot" data-accent-pick="violet" style="background:#a855f7" aria-label="Violet accent"></button>
-          <button class="accent-dot" data-accent-pick="amber" style="background:#f59e0b" aria-label="Amber accent"></button>
-          <button class="accent-dot" data-accent-pick="rose" style="background:#f43f5e" aria-label="Rose accent"></button>
-        </div>
-        <button class="icon-btn" id="theme-toggle" type="button">☀ Light</button>
-        <a class="icon-btn" href="https://github.com/gauthamnair2005/ZirvOS" target="_blank" rel="noopener">GitHub ↗</a>
+      <div class="actions">
+        <button class="btn-ghost" id="theme-toggle" type="button">Dark</button>
+        <a class="btn-ghost" href="https://github.com/gauthamnair2005/ZirvOS" target="_blank" rel="noopener">GitHub</a>
       </div>
     </div>
   </header>
 
-  <main class="container">
-    <div class="docs-layout">
-      <aside class="docs-sidebar" aria-label="Documentation Navigation">
-        <input class="doc-search-box" id="doc-search" type="search" placeholder="Search all docs... (Ctrl+K)" aria-label="Search documentation"/>
-        <div id="doc-search-results" class="search-results" hidden></div>
+  <main class="wrap">
+    <div class="docs-grid">
+      <aside class="docs-nav" aria-label="Documentation navigation">
+        <input class="search-input" id="doc-search" type="search" placeholder="Search docs... (Ctrl+K)" aria-label="Search documentation"/>
+        <div id="doc-search-results" class="search-hits" hidden></div>
 
-        <div class="doc-nav-group">
-          <div class="layer-title">Manuals</div>
-          <button class="doc-nav-btn active" data-doc-id="user-guide">📘 User Guide</button>
-          <button class="doc-nav-btn" data-doc-id="developer-guide">⚙️ Developer &amp; Kernel Manual</button>
-          <button class="doc-nav-btn" data-doc-id="security-architecture">🛡️ Security Architecture</button>
-          <button class="doc-nav-btn" data-doc-id="security-policy">🔒 Security Policy (SECURITY.md)</button>
-        </div>
+        <div class="nav-label">Manuals</div>
+        <button class="doc-btn active" data-doc-id="user-guide" type="button">User Guide</button>
+        <button class="doc-btn" data-doc-id="developer-guide" type="button">Developer Manual</button>
+        <button class="doc-btn" data-doc-id="security-architecture" type="button">Security Architecture</button>
+        <button class="doc-btn" data-doc-id="security-policy" type="button">Security Policy</button>
 
-        <div class="doc-nav-group">
-          <div class="layer-title">On This Page</div>
-          <ul class="toc-list" id="doc-toc"></ul>
-        </div>
+        <div class="nav-label">On This Page</div>
+        <ul class="toc" id="doc-toc"></ul>
       </aside>
 
-      <article class="docs-article" id="doc-content">
-        <h1>Loading ZirvOS Documentation...</h1>
-        <p style="color:var(--text-muted)">Fetching compiled documentation bundle (`data/docs.json`). If viewing directly from local disk without running `scripts/build_site.py`, browse the Markdown manuals in <code>docs/</code>.</p>
+      <article class="prose" id="doc-content">
+        <h1>ZirvOS Documentation</h1>
+        <p>Loading compiled documentation bundle (<code>data/docs.json</code>). If opening directly from disk without running <code>scripts/build_site.py</code>, browse the canonical Markdown manuals in <code>docs/</code>.</p>
       </article>
     </div>
   </main>
 
-  <footer class="footer">
-    <div class="container footer-inner">
-      <div><strong>ZirvOS Docs</strong> — Auto-compiled from canonical Markdown sources in <code>docs/</code> &amp; <code>SECURITY.md</code></div>
+  <footer class="footer" style="border-top:1px solid var(--line);">
+    <div class="wrap footer-inner">
+      <div class="footer-id">
+        <span class="z-mark z-sm" aria-hidden="true">
+          <span class="z-top"></span><span class="z-diag"></span><span class="z-bot"></span><span class="z-dot"></span>
+        </span>
+        <span><strong>ZirvOS Docs</strong> · Compiled from <code>docs/</code> &amp; <code>SECURITY.md</code></span>
+      </div>
       <div class="footer-links">
-        <a href="index.html">Home</a>
-        <a href="security.html">Security Center</a>
-        <a href="https://github.com/gauthamnair2005/ZirvOS/tree/main/docs">Edit on GitHub ↗</a>
+        <a href="index.html">Overview</a>
+        <a href="security.html">Security</a>
+        <a href="https://github.com/gauthamnair2005/ZirvOS/tree/main/docs">Edit on GitHub</a>
       </div>
     </div>
   </footer>

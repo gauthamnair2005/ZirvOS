@@ -203,6 +203,7 @@ impl<'a> Canvas<'a> {
     }
 
     /// Draw a smooth anti-aliased ring centered at `(cx, cy)` with inner/outer radii.
+    #[allow(dead_code)]
     fn draw_ring_aa(&mut self, cx: i32, cy: i32, r_in: i32, r_out: i32, rgb: u32, alpha: u32) {
         let x0 = (cx - r_out - 2).max(0);
         let y0 = (cy - r_out - 2).max(0);
@@ -261,7 +262,7 @@ impl<'a> Canvas<'a> {
         }
     }
 
-    /// Paint deep obsidian-midnight vertical gradient backdrop + subtle center aurora glow.
+    /// Paint a calm, executive alabaster-platinum architectural vertical gradient backdrop.
     fn draw_backdrop_region(&mut self, rx0: i32, ry0: i32, rx1: i32, ry1: i32) {
         let x0 = rx0.max(0);
         let y0 = ry0.max(0);
@@ -270,9 +271,10 @@ impl<'a> Canvas<'a> {
         let h = self.h.max(1);
         for py in y0..y1 {
             let t = (py * 255) / h;
-            let r = 5 + ((t * 7) >> 8) as u32;
-            let g = 10 + ((t * 16) >> 8) as u32;
-            let b = 22 + ((t * 32) >> 8) as u32;
+            // Refined Executive Light canvas: #F8FAFC top -> #E9EEF5 bottom
+            let r = 248u32.saturating_sub(((t * 15) >> 8) as u32);
+            let g = 250u32.saturating_sub(((t * 12) >> 8) as u32);
+            let b = 252u32.saturating_sub(((t * 7) >> 8) as u32);
             let enc = encode((r << 16) | (g << 8) | b, self.swap_rb);
             let start = (py * self.stride + x0) as usize;
             let end = (py * self.stride + x1) as usize;
@@ -282,69 +284,117 @@ impl<'a> Canvas<'a> {
         }
     }
 
-    /// Render the original geometric **ZirvOS** crystalline emblem (glowing outer orbit ring +
-    /// sleek precision geometric 'Z' prism).
-    fn draw_emblem(&mut self, cx: i32, cy: i32, accent: u32) {
-        // Soft ambient outer bloom
-        self.fill_circle_aa(cx, cy, 78, accent, 18);
-        self.fill_circle_aa(cx, cy, 56, accent, 28);
-        // Translucent dark crystal inner medallion
-        self.fill_circle_aa(cx, cy, 46, 0x0B1528, 225);
-        // Crisp luminous outer ring + specular inner rim
-        self.draw_ring_aa(cx, cy, 43, 47, accent, 235);
-        self.draw_ring_aa(cx, cy, 41, 43, 0xE0F2FE, 120);
-
-        // Precision geometric 'Z' core bars
-        self.fill_rounded_rect(cx - 20, cy - 18, 40, 7, 0xF8FAFC, 255);
-        self.fill_rounded_rect(cx - 20, cy + 11, 40, 7, accent, 255);
-        // Smooth diagonal prism connecting top-right to bottom-left
-        for step in 0..24 {
-            let py = cy - 12 + step;
-            let px = cx + 11 - (step * 30) / 24;
-            self.fill_rect_alpha(px, py, 9, 2, 0xBAE6FD, 245);
+    /// Draw a clean rounded square with subtle radius for the ZirvOS Architectural Monogram.
+    fn fill_squircle(&mut self, x: i32, y: i32, s: i32, r: i32, rgb: u32, alpha: u32) {
+        let rad = r.clamp(0, s / 2);
+        let r2 = (rad as i64) * (rad as i64);
+        let x0 = x.max(0);
+        let y0 = y.max(0);
+        let x1 = (x + s).min(self.w);
+        let y1 = (y + s).min(self.h);
+        for py in y0..y1 {
+            let ly = py - y;
+            let dy = if ly < rad {
+                rad - ly
+            } else if ly >= s - rad {
+                ly - (s - 1 - rad)
+            } else {
+                0
+            };
+            let dy2 = (dy as i64) * (dy as i64);
+            for px in x0..x1 {
+                let lx = px - x;
+                let dx = if lx < rad {
+                    rad - lx
+                } else if lx >= s - rad {
+                    lx - (s - 1 - rad)
+                } else {
+                    0
+                };
+                if dx == 0 && dy == 0 {
+                    self.blend_px(px, py, rgb, alpha);
+                } else {
+                    let d2 = (dx as i64) * (dx as i64) + dy2;
+                    if d2 <= r2 {
+                        self.blend_px(px, py, rgb, alpha);
+                    } else if d2 <= r2 + (rad as i64) * 2 {
+                        let span = ((rad as i64) * 2).max(1);
+                        let cov = (((r2 + span - d2) * 255) / span) as u32;
+                        self.blend_px(px, py, rgb, (cov * alpha) >> 8);
+                    }
+                }
+            }
         }
-        // Subtle top glass reflection across upper hemisphere of emblem
-        self.fill_circle_aa(cx, cy - 16, 26, 0xFFFFFF, 18);
     }
 
-    /// Draw a smooth 12-dot orbital loading spinner centered at `(cx, cy)`.
+    /// Render the revamped **ZirvOS Architectural Monogram** (Executive Navy squircle with
+    /// Swiss-precision layered 'Z' ribbon and atomic capability keystone).
+    fn draw_emblem(&mut self, cx: i32, cy: i32, accent: u32) {
+        let size = 84;
+        let x = cx - size / 2;
+        let y = cy - size / 2;
+        let rad = 18;
+
+        // Subtle crisp architectural drop shadow (no neon bloom)
+        self.fill_squircle(x, y + 4, size, rad, 0x0F172A, 22);
+        self.fill_squircle(x, y + 2, size, rad, 0x0F172A, 18);
+
+        // Executive Deep Navy architectural container (#0F294A)
+        self.fill_squircle(x, y, size, rad, 0x0F294A, 255);
+        // Subtle refined upper directional lighting band
+        self.fill_rect_alpha(x + rad, y + 1, size - rad * 2, 1, 0x3B6EA8, 120);
+        // Subtle bottom inner trim
+        self.fill_rect_alpha(x + rad, y + size - 2, size - rad * 2, 1, 0x08172B, 140);
+
+        // 1. Upper horizontal precision bar (crisp white — Userspace clarity)
+        self.fill_rounded_rect(cx - 22, cy - 22, 44, 8, 0xFFFFFF, 255);
+
+        // 2. Clean parallel diagonal structural beam (top-right -> bottom-left)
+        let steps = 28i32;
+        for step in 0..steps {
+            let py = cy - 15 + step;
+            let px = cx + 11 - (step * 33) / steps;
+            self.fill_rect_alpha(px, py, 10, 2, 0xE2E8F0, 250);
+        }
+
+        // 3. Lower foundation bar (Executive Cobalt — Zirvium Kernel & ZirvFS)
+        let base_col = if accent == 0xB45309 { 0xF59E0B } else { 0x3B82F6 };
+        self.fill_rounded_rect(cx - 22, cy + 14, 44, 8, base_col, 255);
+
+        // 4. Precision atomic capability keystone dot (middle-right negative space)
+        self.fill_rounded_rect(cx + 15, cy + 2, 7, 7, 0x60A5FA, 255);
+    }
+
+    /// Draw a calm 12-dot orbital loading indicator centered at `(cx, cy)`.
     fn draw_loading_spinner(&mut self, cx: i32, cy: i32, phase: usize, accent: u32) {
-        let orbit_r = 22i32;
+        let orbit_r = 20i32;
         for i in 0..12usize {
             let (ox, oy) = ORBIT_12[i];
             let dx = cx + (ox * orbit_r) / 1000;
             let dy = cy + (oy * orbit_r) / 1000;
             let dist = (phase + 12 - i) % 12;
             let (dot_r, col, alpha) = match dist {
-                0 => (4, 0xFFFFFF, 255),
-                1 => (4, 0xBAE6FD, 230),
-                2 => (3, accent, 200),
-                3 => (3, accent, 155),
-                4 => (3, accent, 115),
-                5 => (2, accent, 82),
-                _ => (2, 0x334155, 55),
+                0 => (3, 0x0F294A, 255),
+                1 => (3, accent, 230),
+                2 => (3, accent, 185),
+                3 => (2, accent, 145),
+                4 => (2, 0x64748B, 110),
+                5 => (2, 0x94A3B8, 85),
+                _ => (2, 0xCBD5E1, 130),
             };
-            if dist <= 1 {
-                self.fill_circle_aa(dx, dy, dot_r + 3, accent, 65);
-            }
             self.fill_circle_aa(dx, dy, dot_r, col, alpha);
         }
     }
 
-    /// Draw a glossy progress bar with specular top sheen.
+    /// Draw a crisp executive progress bar.
     fn draw_progress(&mut self, cx: i32, y: i32, bar_w: i32, pct: u32, accent: u32) {
         let x = cx - bar_w / 2;
-        let h = 8;
-        self.fill_rounded_rect(x, y, bar_w, h, 0x162238, 255);
+        let h = 6;
+        self.fill_rounded_rect(x, y, bar_w, h, 0xDCE3EE, 255);
         let fill_w = ((bar_w as u64) * (pct.min(100) as u64) / 100) as i32;
         if fill_w > 0 {
             self.fill_rounded_rect(x, y, fill_w, h, accent, 255);
-            if fill_w > 6 {
-                self.fill_rect_alpha(x + 2, y + 1, fill_w - 4, 3, 0xFFFFFF, 95);
-            }
         }
-        self.fill_rect_alpha(x, y, bar_w, 1, 0x475569, 150);
-        self.fill_rect_alpha(x, y + h - 1, bar_w, 1, 0x334155, 150);
     }
 }
 
@@ -361,24 +411,24 @@ pub fn init(status: &str) {
             swap_rb,
         };
         let cx = cv.w / 2;
-        let cy = cv.h / 2 - 48;
+        let cy = cv.h / 2 - 44;
 
         cv.draw_backdrop_region(0, 0, cv.w, cv.h);
-        cv.draw_emblem(cx, cy - 58, 0x38BDF8);
+        cv.draw_emblem(cx, cy - 58, 0x1D4ED8);
 
         let f28 = SplashFont::parse(FONT_UI_28);
         let f15 = SplashFont::parse(FONT_UI_15);
-        cv.draw_text_centered(&f28, cx, cy + 12, "ZirvOS", 0xF8FAFC);
-        cv.draw_loading_spinner(cx, cy + 92, 0, 0x38BDF8);
-        cv.draw_progress(cx, cy + 140, 300, 14, 0x38BDF8);
-        cv.draw_text_centered(&f15, cx, cy + 164, status, 0xCBD5E1);
+        cv.draw_text_centered(&f28, cx, cy + 8, "ZirvOS", 0x0F172A);
+        cv.draw_loading_spinner(cx, cy + 88, 0, 0x1D4ED8);
+        cv.draw_progress(cx, cy + 132, 280, 14, 0x1D4ED8);
+        cv.draw_text_centered(&f15, cx, cy + 154, status, 0x475569);
     });
     if rendered {
         console::flush_full();
     }
 }
 
-/// Advance the bootsplash loading spinner, glossy progress bar, and status line with a
+/// Advance the bootsplash loading spinner, progress bar, and status line with a
 /// fast partial VRAM blit (no full-screen redraw!).
 pub fn update(pct: u32, phase: usize, status: &str, _footer: Option<&str>) {
     let mut dirty = (0u32, 0u32, 0u32, 0u32);
@@ -392,18 +442,18 @@ pub fn update(pct: u32, phase: usize, status: &str, _footer: Option<&str>) {
             swap_rb,
         };
         let cx = cv.w / 2;
-        let cy = cv.h / 2 - 48;
+        let cy = cv.h / 2 - 44;
         let f15 = SplashFont::parse(FONT_UI_15);
 
         let rx0 = (cx - 240).max(0);
-        let ry0 = (cy + 60).max(0);
+        let ry0 = (cy + 58).max(0);
         let rx1 = (cx + 240).min(cv.w);
-        let ry1 = (cy + 196).min(cv.h);
+        let ry1 = (cy + 190).min(cv.h);
 
         cv.draw_backdrop_region(rx0, ry0, rx1, ry1);
-        cv.draw_loading_spinner(cx, cy + 92, phase, 0x38BDF8);
-        cv.draw_progress(cx, cy + 140, 300, pct, 0x38BDF8);
-        cv.draw_text_centered(&f15, cx, cy + 164, status, 0xCBD5E1);
+        cv.draw_loading_spinner(cx, cy + 88, phase, 0x1D4ED8);
+        cv.draw_progress(cx, cy + 132, 280, pct, 0x1D4ED8);
+        cv.draw_text_centered(&f15, cx, cy + 154, status, 0x475569);
         dirty = (
             rx0 as u32,
             ry0 as u32,
@@ -420,7 +470,7 @@ pub fn update(pct: u32, phase: usize, status: &str, _footer: Option<&str>) {
 /// Render a clean full-screen shutdown / reboot splash screen right before ACPI poweroff or reset.
 pub fn show_power_screen(is_reboot: bool) {
     console::set_splash_mode(true);
-    let accent = if is_reboot { 0xF59E0B } else { 0x38BDF8 };
+    let accent = if is_reboot { 0xB45309 } else { 0x1D4ED8 };
     let msg = if is_reboot {
         "Restarting..."
     } else {
@@ -441,9 +491,9 @@ pub fn show_power_screen(is_reboot: bool) {
 
         cv.draw_backdrop_region(0, 0, cv.w, cv.h);
         cv.draw_emblem(cx, cy - 58, accent);
-        cv.draw_text_centered(&f28, cx, cy + 10, "ZirvOS", 0xF8FAFC);
+        cv.draw_text_centered(&f28, cx, cy + 8, "ZirvOS", 0x0F172A);
         cv.draw_loading_spinner(cx, cy + 76, 3, accent);
-        cv.draw_text_centered(&f15, cx, cy + 122, msg, 0xE2E8F0);
+        cv.draw_text_centered(&f15, cx, cy + 118, msg, 0x475569);
     });
     if rendered {
         console::flush_full();

@@ -1,6 +1,6 @@
 <div align="center">
 
-<a href="#-live-visual-tour">
+<a href="https://gauthamnair2005.github.io/ZirvOS/">
   <img src="docs/assets/hero-banner.svg" alt="ZirvOS — Pure-Rust Non-POSIX Capability Operating System" width="100%"/>
 </a>
 
@@ -8,57 +8,29 @@
 
 [![Build & Auto-Release](https://github.com/gauthamnair2005/ZirvOS/actions/workflows/ci-release.yml/badge.svg)](https://github.com/gauthamnair2005/ZirvOS/actions/workflows/ci-release.yml)
 [![Security & CodeQL](https://github.com/gauthamnair2005/ZirvOS/actions/workflows/security.yml/badge.svg)](https://github.com/gauthamnair2005/ZirvOS/security)
-[![Website & Docs](https://img.shields.io/badge/Website-GitHub%20Pages-0ea5e9?style=flat-square&logo=githubpages&logoColor=white)](https://gauthamnair2005.github.io/ZirvOS/)
-[![Latest Release](https://img.shields.io/github/v/release/gauthamnair2005/ZirvOS?style=flat-square&logo=github&color=0ea5e9)](https://github.com/gauthamnair2005/ZirvOS/releases/latest)
-[![Pure Rust](https://img.shields.io/badge/Rust-100%25%20Pure%20%7C%200%20Ext%20Crates-f97316?style=flat-square&logo=rust&logoColor=white)](#-live-build-telemetry)
-[![Target](https://img.shields.io/badge/Arch-x86__64%20UEFI-6366f1?style=flat-square&logo=intel&logoColor=white)](#%EF%B8%8F-architecture--data-flow)
-[![Downloads](https://img.shields.io/github/downloads/gauthamnair2005/ZirvOS/total?style=flat-square&color=10b981)](https://github.com/gauthamnair2005/ZirvOS/releases)
+[![Website & Docs](https://img.shields.io/badge/Website-GitHub%20Pages-1e3a8a?style=flat-square&logo=githubpages&logoColor=white)](https://gauthamnair2005.github.io/ZirvOS/)
+[![Latest Release](https://img.shields.io/github/v/release/gauthamnair2005/ZirvOS?style=flat-square&logo=github&color=1d4ed8)](https://github.com/gauthamnair2005/ZirvOS/releases/latest)
+[![Pure Rust](https://img.shields.io/badge/Rust-100%25%20Pure%20%7C%200%20Ext%20Crates-334155?style=flat-square&logo=rust&logoColor=white)](#live-build-telemetry)
+[![Target](https://img.shields.io/badge/Arch-x86__64%20UEFI-0f294a?style=flat-square&logo=intel&logoColor=white)](#architecture--data-flow)
+[![Downloads](https://img.shields.io/github/downloads/gauthamnair2005/ZirvOS/total?style=flat-square&color=047857)](https://github.com/gauthamnair2005/ZirvOS/releases)
 
 **A modern, non-POSIX, capability-based hybrid x86_64 operating system written from scratch in 100% pure Rust**  
-*Zero external crates · Zero C code · Real TCP/IP Internet · SSE2 PBR 3D Engine · Frosted-Glass Ring-3 Desktop*
+*Zero external crates · Zero C code · ZirvFS v1.0 CoW/VCS · Real TCP/IP Networking · Executive Ring-3 Workstation*
 
-[🌐 Official Website](https://gauthamnair2005.github.io/ZirvOS/) · [📘 User Guide](docs/user-guide.md) · [⚙️ Developer Manual](docs/developer-guide.md) · [🛡️ Security Policy](SECURITY.md) · [🎬 Visual Tour](#-live-visual-tour) · [📊 Telemetry](#-live-build-telemetry) · [⚡ Quick Start](#-quick-start) · [📦 Releases](#-automated-releases--changelog)
+[Official Website](https://gauthamnair2005.github.io/ZirvOS/) · [User Guide](docs/user-guide.md) · [Developer Manual](docs/developer-guide.md) · [Security Policy](SECURITY.md) · [Architecture](#architecture--data-flow) · [Telemetry](#live-build-telemetry) · [Quick Start](#quick-start) · [Releases](#automated-releases--changelog)
 
 </div>
 
 ---
 
-## 🎬 Live Visual Tour
-
-> Booted live in QEMU (`1920×1080`) running **Zirvium Kernel**, **ZirvFlux Compositor**, **Zirv3D v2.0**, **ZirvNet v1.0**, and **ZirvUI**.
+## Architecture & Data Flow
 
 <p align="center">
-  <img src="docs/screenshots/zirvos-tour.gif" alt="ZirvOS Live Booted Desktop & 3D Tour" width="94%"/>
+  <img src="docs/assets/architecture-flow.svg" alt="ZirvOS Architecture and Data Flow" width="100%"/>
 </p>
 
 <details>
-<summary>🖼️ <b>Open Interactive High-Resolution Screenshot Gallery (6 Views · Dark &amp; Light Mode)</b></summary>
-<br/>
-
-| Zirv3D v2.0 — Neon Velocity 3D (Ultra PBR + Bloom) | ZirvNet v1.0 — Live HTTP 200 OK, DNS &amp; TCP :80 |
-| :---: | :---: |
-| <img src="docs/screenshots/desktop-zirv3d-velocity.png" alt="Neon Velocity 3D Ultra PBR" width="100%"/> | <img src="docs/screenshots/desktop-zirvnet-live.png" alt="ZirvNet Live Networking" width="100%"/> |
-
-| Zirv3D v2.0 — Theft Run 3D Open-City Chase | Task Manager Live Graphs &amp; Intel HDA Audio |
-| :---: | :---: |
-| <img src="docs/screenshots/desktop-zirv3d-theft.png" alt="Theft Run 3D" width="100%"/> | <img src="docs/screenshots/desktop-taskmgr-audio.png" alt="Task Manager and Audio" width="100%"/> |
-
-| ZirvFlux — Frosted-Glass Start Menu | ZirvUI — Crisp Light Mode, Driver Inspector &amp; Audio Flyout |
-| :---: | :---: |
-| <img src="docs/screenshots/desktop-start-menu.png" alt="Start Menu" width="100%"/> | <img src="docs/screenshots/desktop-light-mode.png" alt="Light Mode" width="100%"/> |
-
-</details>
-
----
-
-## 🏗️ Architecture & Data Flow
-
-<p align="center">
-  <img src="docs/assets/architecture-flow.svg" alt="ZirvOS Animated Architecture and Data Flow" width="100%"/>
-</p>
-
-<details>
-<summary>🧭 <b>Inspect Boot Sequence &amp; Workspace Crate Map (Interactive Mermaid Graph)</b></summary>
+<summary><b>Inspect Boot Sequence &amp; Workspace Crate Map (Mermaid Graph)</b></summary>
 
 ```mermaid
 flowchart LR
@@ -88,7 +60,7 @@ flowchart LR
 
 ---
 
-## 📊 Live Build Telemetry
+## Live Build Telemetry
 
 > Automatically synchronized with every release build &amp; code push via GitHub Actions.
 
@@ -100,21 +72,21 @@ flowchart LR
 | `BOOTX64.EFI` | `x86_64-unknown-uefi` | Pure-Rust UEFI Bootloader (64 TiB 1G/2M Paging) | **10.5 KiB** |
 | `ZIRVIUM.ELF` | `x86_64-unknown-none` | Zirvium Hybrid Kernel · ZirvNet v1.0 · Drivers | **655.0 KiB** |
 | `INIT.ELF` | `x86_64-unknown-none` | Ring-3 Capability & IPC Bootstrap Verifier | **29.4 KiB** |
-| `ZIRVSHELL.ELF` | `x86_64-unknown-none` | Standalone Non-POSIX Structured Pipe Shell | **228.3 KiB** |
-| `ZIRVUI.ELF` | `x86_64-unknown-none` | ZirvUI Desktop · ZirvFlux · Zirv3D v2.0 · Games | **941.4 KiB** |
-| **Total OS** | **5 Binaries (`v0.4.0`)** | **`98` `.rs` files · `42,409` LOC · `0` external crates** | **1.82 MiB** |
+| `ZIRVSHELL.ELF` | `x86_64-unknown-none` | Standalone Non-POSIX Structured Pipe Shell | **228.4 KiB** |
+| `ZIRVUI.ELF` | `x86_64-unknown-none` | ZirvUI Desktop · ZirvFlux · Zirv3D v2.0 · Games | **941.6 KiB** |
+| **Total OS** | **5 Binaries (`v0.3.0`)** | **`98` `.rs` files · `42,569` LOC · `0` external crates** | **1.82 MiB** |
 
-> ⚡ **Latest Automated Build:** [`v0.4.0`](https://github.com/gauthamnair2005/ZirvOS/releases/tag/v0.4.0) · Commit `f3ff27f` · Synced `2026-12-03` · [Download UEFI Disk Image & ESP Zip](https://github.com/gauthamnair2005/ZirvOS/releases/latest)
+> ⚡ **Latest Automated Build:** [`v0.3.0`](https://github.com/gauthamnair2005/ZirvOS/releases/tag/v0.3.0) · Commit `f3ff27f` · Synced `2026-12-03` · [Download UEFI Disk Image & ESP Zip](https://github.com/gauthamnair2005/ZirvOS/releases/latest)
 <!-- ZIRVOS:LIVE_TELEMETRY_END -->
 
 ---
 
-## 🧩 Explore Subsystems
+## Explore Subsystems
 
-Click any subsystem below to inspect its technical specifications.
+Select any subsystem below to inspect its technical specifications.
 
 <details open>
-<summary>🧠 <b>Zirvium Kernel v0.3</b> — 64 TiB Memory, SMP, Capabilities &amp; Hybrid Drivers</summary>
+<summary><b>Zirvium Kernel v0.4</b> — 64 TiB Memory, SMP, Capabilities &amp; Hybrid Drivers</summary>
 
 - **Uncapped 64 TiB Memory Architecture:** 4-level x86_64 Higher-Half Direct Map (`HHDM_BASE = 0xFFFF_8000_0000_0000`) with `1 GiB` (`PDPE1GB`) / `2 MiB` huge pages, CPUID `MAXPHYADDR` probing, and an on-demand dynamically growing kernel heap across a `63 TiB` virtual arena (`0xFFFF_C000_0000_0000`).
 - **Multi-Core SMP &amp; 250 Hz Preemptive Scheduler:** ACPI MADT discovery + pure-Rust `16→32→64-bit` `INIT-SIPI-SIPI` Application Processor bring-up with `4 ms` LAPIC tick resolution.
@@ -124,16 +96,18 @@ Click any subsystem below to inspect its technical specifications.
 </details>
 
 <details>
-<summary>🎮 <b>Zirv3D v2.0 Graphics Stack</b> — SSE2 PBR, VirtIO-GPU, Hi-Z &amp; HDR Bloom</summary>
+<summary><b>ZirvFS v1.0 Filesystem</b> — CoW, Built-in Version Control, Self-Healing Redundancy, SSD Wear Leveling &amp; HDD C-LOOK I/O</summary>
 
-- **Hardware Acceleration &amp; Low-Resource iGPU Tuning:** Inline-ASM **SSE2** span rasterizer &amp; vector math, **PAT-WC** burst VRAM blits, **VirtIO-GPU 1.0 PCI** driver (`-Gpu virtio` / `virtio-gl`), and automatic **iGPU UMA** detection.
-- **AAA Rendering Pipeline (`#![no_std]`):** Cook-Torrance **PBR** lighting with up to **8 dynamic point lights**, L2-resident mipmapped procedural texture atlas, pure-integer perspective-correct textured rasterizer, and **16×16 Hierarchical Z (Hi-Z)** early occlusion culling.
-- **Post-Processing &amp; Adaptive Performance:** Compact in-place **HDR Bloom**, **ACES filmic tone mapping**, **ZirvUpscale** reconstruction, and **Auto-DRS** dynamic resolution scaling with live FPS/triangle telemetry.
+- **Copy-on-Write (CoW) &amp; Atomic 4-Way Uberblock Ring (`crates/zirvos-kernel/src/zirvfs/`):** 4 KiB block storage with 4 redundant outer+inner Uberblock slots committed atomically per `txg`, Castagnoli **CRC32C** block verification, and pure-Rust **FIPS 180-4 SHA-256** Merkle digests.
+- **Built-in Native Version Control:** Every write creates an immutable version (`v1, v2, ...`); supports O(1) refcounted whole-FS `commit`, `branch`, `checkout`, and non-destructive `rollback` via ZirvShell (`fs ...`) or the **Files - ZirvFS** desktop app.
+- **Self-Healing Redundancy:** Selectable **`Mirror2`** (2× cross-zone ditto blocks), **`Parity`** (3+1 XOR stripe reconstruction), or `Single`; detects silent bit-rot on every read/scrub and heals transparently via CoW (`fs corrupt` + `fs scrub`).
+- **SSD/Flash Wear Leveling &amp; HDD-Optimized I/O:** Dynamic `min_wear` allocation + Static cold-data migration + batched **TRIM/Discard** + Write Amplification telemetry; **HDD C-LOOK circular elevator** seek sorting, sequential extent coalescing, 3-zone platter placement (Outer Hot / Mid Replica / Inner Parity), and 64-slot block cache + adaptive read-ahead; hardware ATA IDENTIFY Word 217/169 RPM &amp; TRIM detection.
+- **Volume &amp; Disk Administration:** Full ZirvShell disk toolkit (`mkfs.zirvfs`, `mkfs.fat32`, `format`, `part init|list|add` UEFI GPT, `lsblk`, `blkid`, `df`, `mount`/`umount`, `fsck`, `wipefs`, `disk probe|bench`) with automatic Boot-ESP protection.
 
 </details>
 
 <details>
-<summary>🌐 <b>ZirvNet v1.0 Network Stack</b> — Real Internet TCP/IP, DHCPv4, DNS, ICMP &amp; HTTP</summary>
+<summary><b>ZirvNet v1.0 Network Stack</b> — Real Internet TCP/IP, DHCPv4, DNS, ICMP &amp; HTTP</summary>
 
 - **Unified `NetDriver` Abstraction:** Plug-and-play kernel NIC support across **Intel E1000 / E1000e**, **VirtIO-Net**, and **Realtek RTL8139**.
 - **Full Modular Protocol Stack (`crates/zirvos-kernel/src/zirvnet/`):**
@@ -145,34 +119,33 @@ Click any subsystem below to inspect its technical specifications.
 </details>
 
 <details>
-<summary>💾 <b>ZirvFS v1.0 Filesystem</b> — CoW, Built-in Version Control, Self-Healing Redundancy, SSD Wear Leveling &amp; HDD C-LOOK I/O</summary>
+<summary><b>ZirvFlux Compositor &amp; ZirvUI Workstation</b> — Executive Light &amp; Dark Modes, Apps &amp; Telemetry</summary>
 
-- **Copy-on-Write (CoW) &amp; Atomic 4-Way Uberblock Ring (`crates/zirvos-kernel/src/zirvfs/`):** 4 KiB block storage with 4 redundant outer+inner Uberblock slots committed atomically per `txg`, Castagnoli **CRC32C** block verification, and pure-Rust **FIPS 180-4 SHA-256** Merkle digests.
-- **Built-in Native Version Control:** Every write creates an immutable version (`v1, v2, ...`); supports O(1) refcounted whole-FS `commit`, `branch`, `checkout`, and non-destructive `rollback` via ZirvShell (`fs ...`) or the **Files - ZirvFS** desktop app.
-- **Self-Healing Redundancy:** Selectable **`Mirror2`** (2× cross-zone ditto blocks), **`Parity`** (3+1 XOR stripe reconstruction), or `Single`; detects silent bit-rot on every read/scrub and heals transparently via CoW (`fs corrupt` + `fs scrub`).
-- **SSD/Flash Wear Leveling &amp; HDD-Optimized I/O:** Dynamic `min_wear` allocation + Static cold-data migration + batched **TRIM/Discard** + Write Amplification telemetry; **HDD C-LOOK circular elevator** seek sorting, sequential extent coalescing, 3-zone platter placement (Outer Hot / Mid Replica / Inner Parity), and 64-slot block cache + adaptive read-ahead; hardware ATA IDENTIFY Word 217/169 RPM &amp; TRIM detection.
+- **ZirvFlux Engine:** Pre-blurred `1/4`-resolution subtle translucency (`O(1)` sampling), 64-bit paired-pixel span blits, clipped dirty-rectangle compositing, direct game viewport fast path, and automatic hardware capability gating (`GpuInfo.transparency_supported`).
+- **ZirvUI Experience:** Anti-aliased **Inter** &amp; **JetBrains Mono** fonts, **Executive Light Mode (default) &amp; Dark Mode**, **6 Corporate Accent Colors**, revamped **ZirvOS Architectural Monogram**, draggable desktop icon grid, pinnable/reorderable taskbar, right-click context menus, Start menu, and Intel HDA audio flyout.
+- **Built-in Apps &amp; Utilities:** **Files (ZirvFS Explorer)**, **Task Manager** (*Processes*, *Performance Graphs*, *Hardware Devices*), **Settings** (*Personalize*, *Display*, *Sound*, *Network*, *Devices*, *About*), **Terminal (ZirvShell)**, **Notes** (ZirvFS versioned), **Calculator**, **Clock &amp; Stopwatch**, and **Games Suite**.
 
 </details>
 
 <details>
-<summary>💎 <b>ZirvFlux Compositor &amp; ZirvUI Desktop</b> — Frosted Glass, Apps &amp; 3D Games</summary>
+<summary><b>Zirv3D v2.0 Graphics Stack</b> — SSE2 PBR, VirtIO-GPU, Hi-Z &amp; HDR Bloom</summary>
 
-- **ZirvFlux Engine:** Pre-blurred `1/4`-resolution frosted glass (`O(1)` sampling), 64-bit paired-pixel span blits, clipped dirty-rectangle compositing, direct game viewport fast path, and automatic hardware capability gating (`GpuInfo.transparency_supported`).
-- **ZirvUI Experience:** Anti-aliased **Inter** &amp; **JetBrains Mono** fonts, **Dark &amp; Light Mode**, **6 Accent Colors**, draggable desktop icon grid, pinnable/reorderable taskbar, right-click context menus, Start menu, and interactive Intel HDA audio flyout.
-- **Built-in Apps &amp; Games:** **Games Suite** (*Neon Velocity 3D*, *Theft Run 3D*, *Neon Snake*, *Brick Breaker*), **Task Manager** (*Processes*, *Performance Graphs*, *Hardware Devices*), **Settings** (*Personalize*, *Display*, *Sound*, *Network*, *Devices*, *About*), **Terminal (ZirvShell)**, **Files**, **Notes**, **Calculator**, and **Clock &amp; Stopwatch**.
+- **Hardware Acceleration &amp; Low-Resource iGPU Tuning:** Inline-ASM **SSE2** span rasterizer &amp; vector math, **PAT-WC** burst VRAM blits, **VirtIO-GPU 1.0 PCI** driver (`-Gpu virtio` / `virtio-gl`), and automatic **iGPU UMA** detection.
+- **AAA Rendering Pipeline (`#![no_std]`):** Cook-Torrance **PBR** lighting with up to **8 dynamic point lights**, L2-resident mipmapped procedural texture atlas, pure-integer perspective-correct textured rasterizer, and **16×16 Hierarchical Z (Hi-Z)** early occlusion culling.
+- **Post-Processing &amp; Adaptive Performance:** Compact in-place **HDR Bloom**, **ACES filmic tone mapping**, **ZirvUpscale** reconstruction, and **Auto-DRS** dynamic resolution scaling with live FPS/triangle telemetry.
 
 </details>
 
 ---
 
-## 💻 ZirvShell Live Preview
+## ZirvShell Live Preview
 
 <p align="center">
   <img src="docs/assets/zirvshell-demo.svg" alt="Animated ZirvShell Live Session" width="94%"/>
 </p>
 
 <details>
-<summary>⌨️ <b>View ZirvShell Command Reference</b></summary>
+<summary><b>View ZirvShell Command Reference</b></summary>
 
 | Category | Commands |
 | :--- | :--- |
@@ -185,10 +158,10 @@ Click any subsystem below to inspect its technical specifications.
 
 ---
 
-## ⚡ Quick Start
+## Quick Start
 
 <details open>
-<summary>🪟 <b>Windows (PowerShell + QEMU)</b></summary>
+<summary><b>Windows (PowerShell + QEMU)</b></summary>
 
 ```powershell
 # 1. Build all 5 release targets (Bootloader, Zirvium, Init, ZirvShell, ZirvUI)
@@ -207,7 +180,7 @@ Click any subsystem below to inspect its technical specifications.
 </details>
 
 <details>
-<summary>🐧 <b>Linux / macOS (Bash + QEMU)</b></summary>
+<summary><b>Linux / macOS (Bash + QEMU)</b></summary>
 
 ```bash
 # Install Rust targets (stable toolchain, zero external crates)
@@ -229,7 +202,7 @@ qemu-system-x86_64 -machine q35 -cpu qemu64,+smep,+pdpe1gb -smp 4 -m 4G \
 </details>
 
 <details>
-<summary>📦 <b>Boot Prebuilt Release (No Rust Toolchain Needed)</b></summary>
+<summary><b>Boot Prebuilt Release (No Rust Toolchain Needed)</b></summary>
 
 1. Download `zirvos-<version>-uefi.img.gz` (or `zirvos-<version>-esp.zip`) from the [**Latest GitHub Release**](https://github.com/gauthamnair2005/ZirvOS/releases/latest).
 2. Verify integrity against `SHA256SUMS.txt`.
@@ -239,7 +212,7 @@ qemu-system-x86_64 -machine q35 -cpu qemu64,+smep,+pdpe1gb -smp 4 -m 4G \
 
 ---
 
-## 📚 Documentation, Website & Security
+## Documentation, Website & Security
 
 | Resource | Web Portal | Markdown Source |
 | :--- | :--- | :--- |
@@ -252,7 +225,7 @@ qemu-system-x86_64 -machine q35 -cpu qemu64,+smep,+pdpe1gb -smp 4 -m 4G \
 
 ---
 
-## 🤖 Automated Releases & Changelog
+## Automated Releases & Changelog
 
 Every code push to `main` automatically runs [`.github/workflows/ci-release.yml`](.github/workflows/ci-release.yml):
 1. **Cross-compiles** all 5 UEFI/ELF targets cleanly on `ubuntu-latest` (`--release`).
@@ -268,7 +241,7 @@ Every code push to `main` automatically runs [`.github/workflows/ci-release.yml`
 <!-- ZIRVOS:RECENT_RELEASES_END -->
 
 <details>
-<summary>🛠️ <b>Manual / Local Release Controls</b></summary>
+<summary><b>Manual / Local Release Controls</b></summary>
 
 - **GitHub UI:** Go to **Actions → ZirvOS Build, Release &amp; README Sync → Run workflow** to trigger a manual `patch` / `minor` / `major` or prerelease build.
 - **Local Windows helper:** Run `.\scripts\release.ps1 -Push -Bump minor -Message "feat: ..."` to verify locally, refresh README telemetry, commit, and push to trigger an automated release.

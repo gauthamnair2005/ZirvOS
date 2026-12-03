@@ -238,11 +238,10 @@ def build_site() -> None:
         else:
             shutil.copy2(item, dst)
 
-    # Copy visual assets & screenshots
-    for sub in ("screenshots", "assets"):
-        src_dir = REPO_ROOT / "docs" / sub
-        if src_dir.exists():
-            shutil.copytree(src_dir, OUT_DIR / sub, dirs_exist_ok=True)
+    # Copy visual assets (no screenshots)
+    assets_dir = REPO_ROOT / "docs" / "assets"
+    if assets_dir.exists():
+        shutil.copytree(assets_dir, OUT_DIR / "assets", dirs_exist_ok=True)
 
     # Compile docs bundle + search index
     data_dir = OUT_DIR / "data"

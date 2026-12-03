@@ -1,132 +1,136 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 430" width="100%" role="img" aria-label="ZirvOS Layered Architecture and Data Flow">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 440" width="100%" role="img" aria-label="ZirvOS Layered Architecture and Data Flow">
   <defs>
     <linearGradient id="archBg" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#090e1a"/>
-      <stop offset="100%" stop-color="#0f172a"/>
-    </linearGradient>
-    <linearGradient id="ring3Grad" x1="0%" y1="0%" x2="100%" y2="0%">
-      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.16"/>
-      <stop offset="100%" stop-color="#818cf8" stop-opacity="0.16"/>
-    </linearGradient>
-    <linearGradient id="ring0Grad" x1="0%" y1="0%" x2="100%" y2="0%">
-      <stop offset="0%" stop-color="#34d399" stop-opacity="0.14"/>
-      <stop offset="100%" stop-color="#0ea5e9" stop-opacity="0.14"/>
-    </linearGradient>
-    <linearGradient id="hwGrad" x1="0%" y1="0%" x2="100%" y2="0%">
-      <stop offset="0%" stop-color="#f59e0b" stop-opacity="0.14"/>
-      <stop offset="100%" stop-color="#ec4899" stop-opacity="0.14"/>
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#F8FAFC"/>
     </linearGradient>
   </defs>
 
   <style>
-    .hdr { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; font-size: 13px; font-weight: 700; letter-spacing: 1.5px; }
-    .box-title { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; font-size: 14px; font-weight: 700; fill: #f8fafc; }
-    .box-sub { font-family: "JetBrains Mono", ui-monospace, Consolas, monospace; font-size: 11px; fill: #94a3b8; }
-    .bus-label { font-family: "JetBrains Mono", ui-monospace, Consolas, monospace; font-size: 11px; font-weight: 700; fill: #7dd3fc; }
+    .hdr { font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; font-size: 12px; font-weight: 700; letter-spacing: 1.2px; }
+    .box-title { font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; font-size: 13.5px; font-weight: 700; fill: #0F172A; }
+    .box-sub { font-family: "JetBrains Mono", ui-monospace, Consolas, monospace; font-size: 10.5px; fill: #475569; }
+    .bus-label { font-family: "JetBrains Mono", ui-monospace, Consolas, monospace; font-size: 10.5px; font-weight: 700; fill: #1E3A8A; }
     .pulse-bus {
-      stroke-dasharray: 10 14;
-      animation: flowRight 1.8s linear infinite;
+      stroke-dasharray: 8 12;
+      animation: flowRight 2.4s linear infinite;
     }
     .pulse-vert {
-      stroke-dasharray: 8 10;
-      animation: flowDown 1.6s linear infinite;
+      stroke-dasharray: 6 9;
+      animation: flowDown 2.2s linear infinite;
     }
     .pulse-up {
-      stroke-dasharray: 8 10;
-      animation: flowUp 1.6s linear infinite;
+      stroke-dasharray: 6 9;
+      animation: flowUp 2.2s linear infinite;
     }
     @keyframes flowRight {
-      from { stroke-dashoffset: 48; }
+      from { stroke-dashoffset: 40; }
       to { stroke-dashoffset: 0; }
     }
     @keyframes flowDown {
-      from { stroke-dashoffset: 36; }
+      from { stroke-dashoffset: 30; }
       to { stroke-dashoffset: 0; }
     }
     @keyframes flowUp {
       from { stroke-dashoffset: 0; }
-      to { stroke-dashoffset: 36; }
+      to { stroke-dashoffset: 30; }
     }
   </style>
 
-  <rect x="2" y="2" width="1116" height="426" rx="18" fill="url(#archBg)" stroke="#334155" stroke-width="1.5"/>
+  <rect x="2" y="2" width="1116" height="436" rx="16" fill="url(#archBg)" stroke="#CBD5E1" stroke-width="1.5"/>
 
   <!-- LAYER 1: RING-3 USERSPACE -->
-  <rect x="24" y="22" width="1072" height="122" rx="12" fill="url(#ring3Grad)" stroke="#38bdf8" stroke-opacity="0.4"/>
-  <text x="42" y="45" class="hdr" fill="#38bdf8">RING-3 USERSPACE  //  CAPABILITY-ISOLATED APPLICATIONS &amp; GRAPHICS STACK</text>
+  <rect x="24" y="22" width="1072" height="124" rx="12" fill="#EFF6FF" stroke="#BFDBFE"/>
+  <text x="42" y="45" class="hdr" fill="#1D4ED8">RING-3 USERSPACE  ·  CAPABILITY-ISOLATED WORKSTATION &amp; GRAPHICS STACK</text>
 
   <g transform="translate(42, 58)">
-    <rect width="242" height="72" rx="10" fill="#0b1220" stroke="#38bdf8" stroke-opacity="0.65"/>
-    <text x="14" y="26" class="box-title">ZirvUI Desktop</text>
-    <text x="14" y="44" class="box-sub">WM · Start · Taskbar · 8 Apps</text>
-    <text x="14" y="60" class="box-sub">ZIRVUI.ELF (Dark &amp; Light)</text>
+    <rect width="244" height="72" rx="9" fill="#FFFFFF" stroke="#CBD5E1"/>
+    <rect width="4" height="72" rx="2" fill="#1D4ED8"/>
+    <text x="16" y="26" class="box-title">ZirvUI Workstation</text>
+    <text x="16" y="44" class="box-sub">WM · Start · Files · 8 Apps</text>
+    <text x="16" y="60" class="box-sub">ZIRVUI.ELF (Light &amp; Dark)</text>
   </g>
   <g transform="translate(304, 58)">
-    <rect width="242" height="72" rx="10" fill="#0b1220" stroke="#a78bfa" stroke-opacity="0.65"/>
-    <text x="14" y="26" class="box-title">Zirv3D v2.0 Engine</text>
-    <text x="14" y="44" class="box-sub">SSE2 · PBR · 16x16 Hi-Z · HDR</text>
-    <text x="14" y="60" class="box-sub">ZirvUpscale + Auto-DRS</text>
+    <rect width="244" height="72" rx="9" fill="#FFFFFF" stroke="#CBD5E1"/>
+    <rect width="4" height="72" rx="2" fill="#334155"/>
+    <text x="16" y="26" class="box-title">Zirv3D v2.0 Engine</text>
+    <text x="16" y="44" class="box-sub">SSE2 · PBR · 16x16 Hi-Z · HDR</text>
+    <text x="16" y="60" class="box-sub">ZirvUpscale + Auto-DRS</text>
   </g>
   <g transform="translate(566, 58)">
-    <rect width="242" height="72" rx="10" fill="#0b1220" stroke="#818cf8" stroke-opacity="0.65"/>
-    <text x="14" y="26" class="box-title">ZirvFlux Compositor</text>
-    <text x="14" y="44" class="box-sub">Frosted Glass · Dirty-Rects</text>
-    <text x="14" y="60" class="box-sub">Zero-Copy VMO Surfaces</text>
+    <rect width="244" height="72" rx="9" fill="#FFFFFF" stroke="#CBD5E1"/>
+    <rect width="4" height="72" rx="2" fill="#0F766E"/>
+    <text x="16" y="26" class="box-title">ZirvFlux Compositor</text>
+    <text x="16" y="44" class="box-sub">Dirty-Rects · Subtle Blur</text>
+    <text x="16" y="60" class="box-sub">Zero-Copy VMO Surfaces</text>
   </g>
   <g transform="translate(828, 58)">
-    <rect width="250" height="72" rx="10" fill="#0b1220" stroke="#38bdf8" stroke-opacity="0.55"/>
-    <text x="14" y="26" class="box-title">ZirvShell &amp; Init</text>
-    <text x="14" y="44" class="box-sub">Structured Pipes · Net CLI</text>
-    <text x="14" y="60" class="box-sub">ZIRVSHELL.ELF · INIT.ELF</text>
+    <rect width="250" height="72" rx="9" fill="#FFFFFF" stroke="#CBD5E1"/>
+    <rect width="4" height="72" rx="2" fill="#047857"/>
+    <text x="16" y="26" class="box-title">ZirvShell &amp; Init</text>
+    <text x="16" y="44" class="box-sub">Pipes · mkfs/part/fsck · Net</text>
+    <text x="16" y="60" class="box-sub">ZIRVSHELL.ELF · INIT.ELF</text>
   </g>
 
-  <!-- ANIMATED SYSCALL / VMO ZERO-COPY BUS -->
-  <line x1="162" y1="144" x2="162" y2="178" stroke="#38bdf8" stroke-width="2.5" class="pulse-vert"/>
-  <line x1="425" y1="144" x2="425" y2="178" stroke="#a78bfa" stroke-width="2.5" class="pulse-up"/>
-  <line x1="687" y1="144" x2="687" y2="178" stroke="#818cf8" stroke-width="2.5" class="pulse-vert"/>
-  <line x1="953" y1="144" x2="953" y2="178" stroke="#34d399" stroke-width="2.5" class="pulse-up"/>
-  <rect x="330" y="150" width="460" height="22" rx="11" fill="#070d19" stroke="#38bdf8" stroke-opacity="0.5"/>
-  <text x="560" y="165" text-anchor="middle" class="bus-label">SYSCALL / SYSRET ABI  &lt;── ZERO-COPY VMO &amp; IPC CHANNELS ──&gt;</text>
+  <!-- SYSCALL / VMO ZERO-COPY BUS -->
+  <line x1="164" y1="146" x2="164" y2="182" stroke="#1D4ED8" stroke-width="2" class="pulse-vert"/>
+  <line x1="426" y1="146" x2="426" y2="182" stroke="#334155" stroke-width="2" class="pulse-up"/>
+  <line x1="688" y1="146" x2="688" y2="182" stroke="#0F766E" stroke-width="2" class="pulse-vert"/>
+  <line x1="953" y1="146" x2="953" y2="182" stroke="#047857" stroke-width="2" class="pulse-up"/>
+  <rect x="310" y="153" width="500" height="22" rx="11" fill="#FFFFFF" stroke="#BFDBFE"/>
+  <text x="560" y="168" text-anchor="middle" class="bus-label">SYSCALL / SYSRET ABI (42 OPS)  &lt;── ZERO-COPY VMO &amp; IPC CHANNELS ──&gt;</text>
 
   <!-- LAYER 2: RING-0 ZIRVIUM KERNEL -->
-  <rect x="24" y="178" width="1072" height="122" rx="12" fill="url(#ring0Grad)" stroke="#34d399" stroke-opacity="0.4"/>
-  <text x="42" y="201" class="hdr" fill="#34d399">RING-0 ZIRVIUM HYBRID KERNEL (ZIRVIUM.ELF)  //  HIGHER-HALF 0xFFFF_8000_0000_0000</text>
+  <rect x="24" y="182" width="1072" height="124" rx="12" fill="#F1F5F9" stroke="#CBD5E1"/>
+  <text x="42" y="205" class="hdr" fill="#0F294A">RING-0 ZIRVIUM HYBRID KERNEL (ZIRVIUM.ELF)  ·  HIGHER-HALF 0xFFFF_8000_0000_0000</text>
 
-  <g transform="translate(42, 214)">
-    <rect width="242" height="72" rx="10" fill="#0b1220" stroke="#34d399" stroke-opacity="0.6"/>
-    <text x="14" y="26" class="box-title">Memory &amp; SMP Core</text>
-    <text x="14" y="44" class="box-sub">64 TiB HHDM · 1G/2M Pages</text>
-    <text x="14" y="60" class="box-sub">INIT-SIPI SMP · 250 Hz LAPIC</text>
+  <g transform="translate(42, 218)">
+    <rect width="198" height="72" rx="9" fill="#FFFFFF" stroke="#CBD5E1"/>
+    <rect width="4" height="72" rx="2" fill="#0F294A"/>
+    <text x="14" y="26" class="box-title">Memory &amp; SMP</text>
+    <text x="14" y="44" class="box-sub">64 TiB HHDM · 1G/2M</text>
+    <text x="14" y="60" class="box-sub">INIT-SIPI · 250 Hz</text>
   </g>
-  <g transform="translate(304, 214)">
-    <rect width="242" height="72" rx="10" fill="#0b1220" stroke="#2dd4bf" stroke-opacity="0.6"/>
-    <text x="14" y="26" class="box-title">Capability &amp; Objects</text>
-    <text x="14" y="44" class="box-sub">CSpace · Channel · Pipe · VMO</text>
-    <text x="14" y="60" class="box-sub">store:// Non-POSIX Store</text>
+  <g transform="translate(254, 218)">
+    <rect width="198" height="72" rx="9" fill="#FFFFFF" stroke="#CBD5E1"/>
+    <rect width="4" height="72" rx="2" fill="#1D4ED8"/>
+    <text x="14" y="26" class="box-title">Capabilities</text>
+    <text x="14" y="44" class="box-sub">CSpace · 11 Rights</text>
+    <text x="14" y="60" class="box-sub">Channel · Pipe · VMO</text>
   </g>
-  <g transform="translate(566, 214)">
-    <rect width="242" height="72" rx="10" fill="#0b1220" stroke="#38bdf8" stroke-opacity="0.6"/>
-    <text x="14" y="26" class="box-title">ZirvNet v1.0 Stack</text>
-    <text x="14" y="44" class="box-sub">Eth · ARP · IPv4 · CIDR · ICMP</text>
-    <text x="14" y="60" class="box-sub">DHCPv4 · DNS Cache · TCP/HTTP</text>
+  <g transform="translate(466, 218)">
+    <rect width="198" height="72" rx="9" fill="#FFFFFF" stroke="#CBD5E1"/>
+    <rect width="4" height="72" rx="2" fill="#047857"/>
+    <text x="14" y="26" class="box-title">ZirvFS v1.0</text>
+    <text x="14" y="44" class="box-sub">CoW · VCS · Mirror/XOR</text>
+    <text x="14" y="60" class="box-sub">SSD Wear · HDD C-LOOK</text>
   </g>
-  <g transform="translate(828, 214)">
-    <rect width="250" height="72" rx="10" fill="#0b1220" stroke="#60a5fa" stroke-opacity="0.6"/>
-    <text x="14" y="26" class="box-title">Hybrid Driver Layer</text>
-    <text x="14" y="44" class="box-sub">VirtIO-GPU · VBE · PAT-WC</text>
-    <text x="14" y="60" class="box-sub">E1000e · VirtIO-Net · HDA · AHCI</text>
+  <g transform="translate(678, 218)">
+    <rect width="198" height="72" rx="9" fill="#FFFFFF" stroke="#CBD5E1"/>
+    <rect width="4" height="72" rx="2" fill="#0F766E"/>
+    <text x="14" y="26" class="box-title">ZirvNet v1.0</text>
+    <text x="14" y="44" class="box-sub">ARP · IPv4 · CIDR · ICMP</text>
+    <text x="14" y="60" class="box-sub">DHCPv4 · DNS · TCP/HTTP</text>
+  </g>
+  <g transform="translate(890, 218)">
+    <rect width="188" height="72" rx="9" fill="#FFFFFF" stroke="#CBD5E1"/>
+    <rect width="4" height="72" rx="2" fill="#B45309"/>
+    <text x="14" y="26" class="box-title">Hybrid Drivers</text>
+    <text x="14" y="44" class="box-sub">VirtIO-GPU · PAT-WC</text>
+    <text x="14" y="60" class="box-sub">E1000e · HDA · AHCI</text>
   </g>
 
-  <!-- ANIMATED PCIe / MMIO / DMA BUS -->
-  <line x1="162" y1="300" x2="162" y2="332" stroke="#f59e0b" stroke-width="2.5" class="pulse-vert"/>
-  <line x1="425" y1="300" x2="425" y2="332" stroke="#fbbf24" stroke-width="2.5" class="pulse-up"/>
-  <line x1="687" y1="300" x2="687" y2="332" stroke="#f472b6" stroke-width="2.5" class="pulse-vert"/>
-  <line x1="953" y1="300" x2="953" y2="332" stroke="#fb7185" stroke-width="2.5" class="pulse-up"/>
-  <line x1="42" y1="316" x2="1078" y2="316" stroke="#f59e0b" stroke-opacity="0.55" stroke-width="1.5" class="pulse-bus"/>
+  <!-- PCIe / MMIO / DMA BUS -->
+  <line x1="141" y1="306" x2="141" y2="338" stroke="#64748B" stroke-width="2" class="pulse-vert"/>
+  <line x1="353" y1="306" x2="353" y2="338" stroke="#1D4ED8" stroke-width="2" class="pulse-up"/>
+  <line x1="565" y1="306" x2="565" y2="338" stroke="#047857" stroke-width="2" class="pulse-vert"/>
+  <line x1="777" y1="306" x2="777" y2="338" stroke="#0F766E" stroke-width="2" class="pulse-up"/>
+  <line x1="984" y1="306" x2="984" y2="338" stroke="#B45309" stroke-width="2" class="pulse-vert"/>
+  <line x1="42" y1="322" x2="1078" y2="322" stroke="#94A3B8" stroke-width="1.5" class="pulse-bus"/>
 
   <!-- LAYER 3: UEFI BOOT & HARDWARE -->
-  <rect x="24" y="332" width="1072" height="76" rx="12" fill="url(#hwGrad)" stroke="#f59e0b" stroke-opacity="0.45"/>
-  <text x="42" y="355" class="hdr" fill="#fbbf24">UEFI FIRMWARE (BOOTX64.EFI) &amp; X86_64 HARDWARE FABRIC</text>
-  <text x="42" y="382" class="box-sub">UEFI GOP + ACPI MADT/FADT  ·  PCIe MMIO/DMA  ·  Intel E1000e / VirtIO-Net / RTL8139  ·  VirtIO-GPU / Bochs VBE  ·  Intel HDA  ·  AHCI SATA</text>
-  <text x="42" y="398" class="box-sub">Zero C code  ·  Zero external Rust crates  ·  Boots on QEMU (WHPX / KVM / TCG) &amp; UEFI x86_64 bare-metal targets</text>
+  <rect x="24" y="338" width="1072" height="78" rx="12" fill="#F8FAFC" stroke="#CBD5E1"/>
+  <text x="42" y="361" class="hdr" fill="#334155">UEFI FIRMWARE (BOOTX64.EFI) &amp; X86_64 HARDWARE FABRIC</text>
+  <text x="42" y="387" class="box-sub">UEFI GOP + ACPI MADT/FADT  ·  PCIe MMIO/DMA  ·  Intel E1000e / VirtIO-Net / RTL8139  ·  VirtIO-GPU / Bochs VBE  ·  Intel HDA  ·  AHCI SATA</text>
+  <text x="42" y="403" class="box-sub">Zero C code  ·  Zero external Rust crates  ·  Boots on QEMU (WHPX / KVM / TCG) &amp; UEFI x86_64 bare-metal targets</text>
 </svg>

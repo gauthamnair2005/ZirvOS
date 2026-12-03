@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="ZirvOS Architectural Monogram">
+  <defs>
+    <linearGradient id="zNavy" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0F294A"/>
+      <stop offset="100%" stop-color="#1A3F6E"/>
+    </linearGradient>
+    <linearGradient id="zCobalt" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#2563EB"/>
+      <stop offset="100%" stop-color="#3B82F6"/>
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="60" height="60" rx="14" fill="url(#zNavy)"/>
+  <rect x="2.75" y="2.75" width="58.5" height="58.5" rx="13.25" fill="none" stroke="#3B6EA8" stroke-opacity="0.38" stroke-width="1.5"/>
+  <rect x="16" y="16" width="32" height="6.5" rx="2" fill="#FFFFFF"/>
+  <polygon points="40.5,21.5 48,21.5 23.5,42.5 16,42.5" fill="#E2E8F0"/>
+  <rect x="16" y="41.5" width="32" height="6.5" rx="2" fill="url(#zCobalt)"/>
+  <rect x="42.5" y="31.5" width="5.5" height="5.5" rx="1.4" fill="#60A5FA"/>
+</svg>

@@ -1,26 +1,25 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 390" width="100%" role="img" aria-label="Animated ZirvShell Terminal Preview">
   <defs>
     <linearGradient id="termBg" x1="0%" y1="0%" x2="0%" y2="100%">
-      <stop offset="0%" stop-color="#0b1120"/>
-      <stop offset="100%" stop-color="#070b14"/>
+      <stop offset="0%" stop-color="#0F172A"/>
+      <stop offset="100%" stop-color="#0B1220"/>
     </linearGradient>
     <linearGradient id="barBg" x1="0%" y1="0%" x2="100%" y2="0%">
-      <stop offset="0%" stop-color="#111a2e"/>
-      <stop offset="100%" stop-color="#16213a"/>
+      <stop offset="0%" stop-color="#F8FAFC"/>
+      <stop offset="100%" stop-color="#F1F5F9"/>
     </linearGradient>
   </defs>
 
   <style>
-    .win-title { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; font-size: 13px; font-weight: 600; fill: #cbd5e1; }
-    .mono { font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13.5px; }
-    .prompt { fill: #38bdf8; font-weight: 700; }
-    .cmd { fill: #f8fafc; font-weight: 600; }
-    .out { fill: #94a3b8; }
-    .ok { fill: #34d399; font-weight: 600; }
-    .hi { fill: #c4b5fd; }
-    .warn { fill: #fbbf24; }
+    .win-title { font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; font-size: 12.5px; font-weight: 600; fill: #334155; }
+    .mono { font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13px; }
+    .prompt { fill: #60A5FA; font-weight: 700; }
+    .cmd { fill: #F8FAFC; font-weight: 600; }
+    .out { fill: #CBD5E1; }
+    .ok { fill: #34D399; font-weight: 600; }
+    .hi { fill: #93C5FD; font-weight: 600; }
+    .warn { fill: #FBBF24; }
 
-    /* Smooth looping line reveals — frame 0 keeps lines 1-4 visible for crisp static preview */
     .g2 { animation: show2 12s infinite; }
     .g3 { animation: show3 12s infinite; }
     .g4 { animation: show4 12s infinite; }
@@ -28,17 +27,17 @@
 
     @keyframes show2 {
       0%, 10% { opacity: 1; }
-      14%, 18% { opacity: 0.25; }
+      14%, 18% { opacity: 0.3; }
       24%, 100% { opacity: 1; }
     }
     @keyframes show3 {
-      0%, 34% { opacity: 0.92; }
-      38%, 42% { opacity: 0.2; }
+      0%, 34% { opacity: 0.94; }
+      38%, 42% { opacity: 0.25; }
       48%, 100% { opacity: 1; }
     }
     @keyframes show4 {
-      0%, 60% { opacity: 0.85; }
-      64%, 68% { opacity: 0.2; }
+      0%, 60% { opacity: 0.88; }
+      64%, 68% { opacity: 0.25; }
       74%, 100% { opacity: 1; }
     }
     @keyframes cursorBlink {
@@ -47,35 +46,35 @@
     }
   </style>
 
-  <!-- Outer Window Frame -->
-  <rect x="2" y="2" width="976" height="386" rx="14" fill="url(#termBg)" stroke="#334155" stroke-width="1.5"/>
-  <!-- Titlebar -->
+  <!-- Outer Executive Window Frame -->
+  <rect x="2" y="2" width="976" height="386" rx="14" fill="url(#termBg)" stroke="#CBD5E1" stroke-width="1.5"/>
+  <!-- Crisp Light Titlebar -->
   <path d="M 16 2 H 964 A 14 14 0 0 1 978 16 V 40 H 2 V 16 A 14 14 0 0 1 16 2 Z" fill="url(#barBg)"/>
-  <line x1="2" y1="40" x2="978" y2="40" stroke="#1e293b" stroke-width="1"/>
-  <circle cx="24" cy="21" r="5.5" fill="#f43f5e"/>
-  <circle cx="44" cy="21" r="5.5" fill="#fbbf24"/>
-  <circle cx="64" cy="21" r="5.5" fill="#10b981"/>
-  <text x="490" y="25" text-anchor="middle" class="win-title">ZirvShell  —  Zirvium Ring-3 Terminal (ZirvNet v1.0 + Zirv3D v2.0)</text>
+  <line x1="2" y1="40" x2="978" y2="40" stroke="#CBD5E1" stroke-width="1"/>
+  <circle cx="24" cy="21" r="5" fill="#DC2626" fill-opacity="0.78"/>
+  <circle cx="42" cy="21" r="5" fill="#D97706" fill-opacity="0.78"/>
+  <circle cx="60" cy="21" r="5" fill="#059669" fill-opacity="0.78"/>
+  <text x="490" y="25" text-anchor="middle" class="win-title">ZirvShell  —  Zirvium Ring-3 Terminal (ZirvFS v1.0 + ZirvNet v1.0)</text>
 
   <!-- Command Block 1 -->
   <g transform="translate(24, 70)">
-    <text x="0" y="0" class="mono"><tspan class="prompt">zirv&gt; </tspan><tspan class="cmd">sys</tspan></text>
-    <text x="0" y="22" class="mono out">Kernel : <tspan class="ok">Zirvium v0.3.0</tspan> (64 TiB HHDM · SMP 4 CPUs · 250 Hz LAPIC)</text>
-    <text x="0" y="42" class="mono out">GFX/3D : <tspan class="hi">Zirv3D v2.0</tspan> [SSE2 + PAT-WC + PBR + 16x16 Hi-Z + VirtIO-GPU]</text>
+    <text x="0" y="0" class="mono"><tspan class="prompt">zirv&gt; </tspan><tspan class="cmd">lsblk</tspan></text>
+    <text x="0" y="22" class="mono out">0  ramblk0   16MiB  RAM-Disk     rw  <tspan class="hi">ZirvFS v1.0</tspan>  zirvfs://   ZirvFS-Root</text>
+    <text x="0" y="42" class="mono out">1  sata0    504MiB  HDD-7200rpm  ro  UEFI-ESP     [BOOT-ESP]  ZIRVOS-BOOT</text>
   </g>
 
   <!-- Command Block 2 -->
   <g class="g2" transform="translate(24, 146)">
-    <text x="0" y="0" class="mono"><tspan class="prompt">zirv&gt; </tspan><tspan class="cmd">net info</tspan></text>
-    <text x="0" y="22" class="mono out">Stack  : <tspan class="ok">ZirvNet 1.0</tspan> | Intel 82574L Gigabit Ethernet (e1000-net · UP 1000 Mbps)</text>
-    <text x="0" y="42" class="mono out">IPv4   : 10.0.2.15 / 255.255.255.0 [DHCP]  GW 10.0.2.2  DNS 10.0.2.3 / 1.1.1.1</text>
+    <text x="0" y="0" class="mono"><tspan class="prompt">zirv&gt; </tspan><tspan class="cmd">mkfs.zirvfs sata1 satavault parity hdd</tspan></text>
+    <text x="0" y="22" class="mono ok">[mkfs.zirvfs] Formatted sata1 (32MiB) · 4/4 Uberblocks · 3+1 XOR · HDD C-LOOK</text>
+    <text x="0" y="42" class="mono out">[mount] Mounted sata1 ('satavault') live at zirvfs://  (TXG=1 · Health=100%)</text>
   </g>
 
   <!-- Command Block 3 -->
   <g class="g3" transform="translate(24, 222)">
-    <text x="0" y="0" class="mono"><tspan class="prompt">zirv&gt; </tspan><tspan class="cmd">ping 1.1.1.1</tspan></text>
-    <text x="0" y="22" class="mono out">PING 1.1.1.1 (1.1.1.1): 56 data bytes via eth0</text>
-    <text x="0" y="42" class="mono ok">64 bytes from 1.1.1.1: icmp_seq=1 ttl=64 time=1.42 ms  (0% packet loss)</text>
+    <text x="0" y="0" class="mono"><tspan class="prompt">zirv&gt; </tspan><tspan class="cmd">fsck</tspan></text>
+    <text x="0" y="22" class="mono out">[fsck.zirvfs] Checking sata1 ('satavault') · Uberblock ring: 4/4 valid</text>
+    <text x="0" y="42" class="mono ok">[fsck.zirvfs] Result: CLEAN  |  Corruptions=1  |  Self-Healed=1  |  Unrecoverable=0</text>
   </g>
 
   <!-- Command Block 4 -->
@@ -88,6 +87,6 @@
   <!-- Active Prompt + Blinking Cursor -->
   <g transform="translate(24, 366)">
     <text x="0" y="0" class="mono"><tspan class="prompt">zirv&gt; </tspan></text>
-    <rect class="cursor" x="56" y="-13" width="9" height="17" rx="1.5" fill="#38bdf8"/>
+    <rect class="cursor" x="56" y="-13" width="8" height="16" rx="1.5" fill="#60A5FA"/>
   </g>
 </svg>
