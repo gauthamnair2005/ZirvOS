@@ -128,6 +128,11 @@
         title: "ZirvOS Live Booted Tour (6 Views · QEMU 1920×1080)",
         desc: "<strong>Automated Visual Tour:</strong> Cycling across Zirv3D v2.0 PBR games, ZirvNet live HTTP 200 OK, Task Manager + Intel HDA audio, Start Menu, and Light Mode.",
       },
+      zirvfs: {
+        img: "screenshots/desktop-zirvfs-health.png",
+        title: "ZirvFS v1.0 — CoW, Version Control, Self-Healing Scrub, Wear Leveling & HDD C-LOOK",
+        desc: "<strong>Next-Gen Pure-Rust Filesystem:</strong> Live 4 KiB CoW storage with Mirror2 / 3+1 XOR Parity self-healing, built-in commits/branches/rollbacks, SSD wear-leveling chart, and HDD C-LOOK elevator telemetry.",
+      },
       velocity: {
         img: "screenshots/desktop-zirv3d-velocity.png",
         title: "Zirv3D v2.0 — Neon Velocity 3D (Ultra Native 100% + PBR)",
@@ -230,6 +235,12 @@
         body: "Unforgeable 32-bit generational Handle capabilities (generation:u16 | index:u16) across Task, Thread, Channel, Vmo, Port, Timer, Pipe, Irq, and Mmio objects. Enforces strict rights attenuation, validate_user_range() pointer checks, and non-POSIX store:// storage.",
         link: "docs.html?doc=developer-guide#5-non-posix-capability-model--syscall-abi-reference",
       },
+      zirvfs: {
+        title: "ZirvFS v1.0 — CoW, VCS, Redundancy, Wear & HDD I/O",
+        badges: ["zirvos-kernel/src/zirvfs", "CRC32C + SHA-256", "Mirror2 / 3+1 XOR"],
+        body: "Pure-Rust Copy-on-Write filesystem with 4-way mirrored atomic Uberblocks, built-in version control (per-file immutable versions, O(1) CoW commit/branch/checkout/rollback), self-healing Mirror2 & 3+1 XOR parity stripes, SSD dynamic+static wear leveling & TRIM, and HDD C-LOOK elevator seek sorting + read-ahead.",
+        link: "docs.html?doc=developer-guide#8-zirvfs-v10-kernel-filesystem-internals",
+      },
       zirvnet: {
         title: "ZirvNet v1.0 Modular TCP/IP Stack",
         badges: ["zirvos-kernel/src/zirvnet", "RFC 791/792/793/826/1035/2131"],
@@ -281,6 +292,49 @@
         "          tcpping <host> [port] | http <host> [path] | gpu info | dev list",
         "          audio | store list | cap demo | clear",
         "Pipes:    <cmd> | filter <pat> | reject <pat> | count | head [n] | upper | lower",
+      ].join("\n"),
+      "fs info": [
+        "Volume     : ZirvFS-Root on ramblk0 (16384 KiB, 4096x4096B CoW blocks)",
+        "Capacity   : 104 KiB used (26 blk) | 4070 blk free | 12 CoW shared",
+        "Policy     : Redundancy=Mirror2 (2x Ditto) | Optimizer=Hybrid-Auto | TRIM=ON",
+        "VCS State  : Branch 'main' | Commit #2 (3 commits, 2 branches) | TXG 24",
+        "Integrity  : Root Merkle b81b721bc8f02aa2 | Corruptions=4 | Self-Healed=4",
+      ].join("\n"),
+      "fs scrub": [
+        "[zirvfs] Scrub complete in 1 us: checked 10 blocks (10 replicas/parity)",
+        "         Corruptions=1 | Self-Healed=1 | Unrecoverable=0",
+      ].join("\n"),
+      "fs wear": [
+        "Wear Leveling : Health=100% | Blocks=4096 (256 x 64KiB erase groups)",
+        "Erase Cycles  : min=0 | max=1 | avg=0.00 | spread=1",
+        "Write Amp     : logical=10 blk | physical=24 blk | WAF=2.40x",
+        "SSD Hygiene   : Static Migrations=0 | TRIM Reclaimed=3 | Pending TRIM=0",
+      ].join("\n"),
+      "fs io": [
+        "I/O Scheduler : Profile=HDD-Optimized | Head LBA=120 | Reads=37 | Writes=24",
+        "HDD C-LOOK    : Raw Seek=642800 sec -> Optimized=588384 sec (8% seek reduction)",
+        "Cache & RA    : Hits=620 / Misses=19 (94% hit) | Read-Ahead=adaptive",
+        "Platter Zones : Outer(Hot)=14 | Mid(Mirror)=7 | Inner(Parity/Cold)=3",
+      ].join("\n"),
+      lsblk: [
+        "IDX NAME         SIZE MEDIA       RO  FSTYPE         MOUNTPOINT   LABEL",
+        "0   ramblk0     16MiB RAM-Disk    rw  ZirvFS v1.0    -            ZirvFS-Root",
+        "1   sata0      504MiB HDD-7200rpm ro  UEFI-ESP       [BOOT-ESP]   ZIRVOS-BOOT",
+        "2   sata1       32MiB HDD-7200rpm rw  ZirvFS v1.0    zirvfs://    satavault",
+      ].join("\n"),
+      blkid: [
+        "/dev/ramblk0 (idx=0): TYPE=\"ZirvFS v1.0\" PT=\"ZFS-UB\" LABEL=\"ZirvFS-Root\" UBERBLOCKS=4/4 TXG=7",
+        "/dev/sata0 (idx=1): TYPE=\"UEFI-ESP\" PT=\"MBR\" LABEL=\"ZIRVOS-BOOT\" [PROTECTED-BOOT-ESP]",
+        "/dev/sata1 (idx=2): TYPE=\"ZirvFS v1.0\" PT=\"ZFS-UB\" LABEL=\"satavault\" UBERBLOCKS=4/4 TXG=18",
+      ].join("\n"),
+      df: [
+        "FILESYSTEM       TYPE              SIZE      USED     AVAIL  USE% MOUNTED ON",
+        "sata1            zirvfs         32768Ki      48Ki   32720Ki    0% zirvfs:// (CoW shared=8 blk)",
+      ].join("\n"),
+      fsck: [
+        "[fsck.zirvfs] Checking sata1 ('satavault') | Uberblock ring: 4/4 valid | TXG 9",
+        "[fsck.zirvfs] Verified 5 data blocks + 5 replica/parity blocks in 1 us",
+        "[fsck.zirvfs] Result: CLEAN | Corruptions=1 | Self-Healed=1 | Unrecoverable=0",
       ].join("\n"),
       "sys info": [
         "OS / Kernel : ZirvOS  |  Zirvium v0.3.0 (Non-POSIX Capability Hybrid x86_64)",

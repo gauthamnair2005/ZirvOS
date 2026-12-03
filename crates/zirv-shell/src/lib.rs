@@ -326,8 +326,21 @@ fn execute_stage(
             let _ = writeln!(out, "  http <host> [path]       Real HTTP/1.1 GET over ZirvNet TCP socket");
             let _ = writeln!(out, "  audio [vol|mute|test]    Audio hardware status, volume, mute & test chime");
             let _ = writeln!(out, "  mouse info               Pointer driver status (VirtIO-Tablet / PS/2)");
-            let _ = writeln!(out, "  disk list                List AHCI SATA / Live-Media RAM volumes");
-            let _ = writeln!(out, "  disk read <idx> <lba>    Hex/ASCII dump of a 512B disk sector");
+            let _ = writeln!(out, "  disk list|read|probe|bench  Block devices, hex dump, FS probe & IOPS bench");
+            let _ = writeln!(out, "Disk Format, Partition & Volume Admin Tools:");
+            let _ = writeln!(out, "  mkfs.zirvfs <disk> [lbl] [mirror2|parity|single] [hdd|ssd|hybrid] [--nomount]");
+            let _ = writeln!(out, "  mkfs.fat32 <disk> [label]   Format drive as spec-compliant FAT32");
+            let _ = writeln!(out, "  format <disk> <zirvfs|fat32|wipe> [opts]   Unified drive formatter");
+            let _ = writeln!(out, "  part init|list|add <disk>   UEFI GPT partition table manager (alias: fdisk)");
+            let _ = writeln!(out, "  lsblk | blkid | df | fsck   Block tree, FS UUID/probe, capacity & self-heal");
+            let _ = writeln!(out, "  mount <disk> | umount | wipefs <disk>      Mount/unmount & header wipe");
+            let _ = writeln!(out, "ZirvFS v1.0 (CoW, Version Control, Redundancy, Wear & HDD I/O):");
+            let _ = writeln!(out, "  fs info|ls|cat|write|rm|mkdir   Browse & CoW-write files");
+            let _ = writeln!(out, "  fs commit|log|branch|checkout   Snapshots, branches & time-travel");
+            let _ = writeln!(out, "  fs versions|rollback <f> [v]    Per-file immutable version history");
+            let _ = writeln!(out, "  fs scrub|corrupt <f>|wear|io    Self-healing scrub, SSD wear & HDD C-LOOK");
+            let _ = writeln!(out, "  fs mode hdd|ssd|hybrid          Switch HDD / SSD media optimizer live");
+            let _ = writeln!(out, "  fs redundancy mirror2|parity|single  Switch redundancy policy live");
             let _ = writeln!(out, "Non-POSIX Object Store (store://):");
             let _ = writeln!(out, "  store list | read <k> | write <k> <v> | delete <k>");
             let _ = writeln!(out, "Capabilities, Pipes & Utilities:");
@@ -349,6 +362,18 @@ fn execute_stage(
         "audio" => cmd_audio(&args[1..argc], out),
         "mouse" => cmd_mouse(out),
         "disk" => cmd_disk(&args[1..argc], out),
+        "mkfs.zirvfs" => cmd_mkfs_zirvfs(&args[1..argc], out),
+        "mkfs.fat32" | "mkfs.vfat" => cmd_mkfs_fat32(&args[1..argc], out),
+        "format" | "mkfs" => cmd_format(&args[1..argc], out),
+        "lsblk" => cmd_lsblk(out),
+        "blkid" => cmd_blkid(&args[1..argc], out),
+        "df" => cmd_df(out),
+        "mount" => cmd_mount(&args[1..argc], out),
+        "umount" | "unmount" => cmd_umount(out),
+        "fsck" | "fsck.zirvfs" => cmd_fsck(out),
+        "part" | "fdisk" | "gdisk" => cmd_part(&args[1..argc], out),
+        "wipefs" => cmd_wipefs(&args[1..argc], out),
+        "fs" | "zirvfs" => cmd_fs(&args[1..argc], stage, out),
         "store" => cmd_store(&args[1..argc], stage, out),
         "cap" => cmd_cap(&args[1..argc], out),
         "pipe" => cmd_pipe(&args[1..argc], out),
@@ -1435,7 +1460,45 @@ fn cmd_disk(args: &[&str], out: &mut BufWriter<'_>) {
         }
         return;
     }
-    let _ = writeln!(out, "usage: disk <list | read <idx> <lba>>");
+    if args[0] == "probe" {
+        if args.len() < 2 {
+            cmd_blkid(&[], out);
+        } else {
+            cmd_blkid(&args[1..], out);
+        }
+        return;
+    }
+    if args[0] == "bench" {
+        let Some(idx) = args.get(1).and_then(|s| resolve_disk_idx(s)) else {
+            let _ = writeln!(out, "usage: disk bench <disk_idx|name>");
+            return;
+        };
+        match sys::fs_disk_bench(idx) {
+            Ok(b) => {
+                let mib_s_x10 = (b.kib_per_sec * 10) / 1024;
+                let _ = writeln!(
+                    out,
+                    "[bench] Disk {} read {} x 4KiB blocks ({} KiB) in {} us -> {}.{} MiB/s ({} IOPS)",
+                    b.disk_index,
+                    b.blocks_read,
+                    b.bytes_read / 1024,
+                    b.elapsed_us,
+                    mib_s_x10 / 10,
+                    mib_s_x10 % 10,
+                    b.iops
+                );
+            }
+            Err(e) => {
+                let _ = writeln!(out, "disk bench failed: {:?}", e);
+            }
+        }
+        return;
+    }
+    if args[0] == "wipe" {
+        cmd_wipefs(&args[1..], out);
+        return;
+    }
+    let _ = writeln!(out, "usage: disk <list | read <idx> <lba> | probe [idx] | bench <idx> | wipe <idx>>");
 }
 
 fn cmd_store(args: &[&str], raw_stage: &str, out: &mut BufWriter<'_>) {
@@ -1636,5 +1699,1002 @@ fn cmd_pipe(args: &[&str], out: &mut BufWriter<'_>) {
             core::str::from_utf8(&buf[..r]).unwrap_or("?"),
             eof
         );
+    }
+}
+
+fn fmt_hex8(bytes: &[u8; 8], out: &mut BufWriter<'_>) {
+    for &b in bytes {
+        let _ = write!(out, "{:02x}", b);
+    }
+}
+
+fn cmd_fs(args: &[&str], raw_stage: &str, out: &mut BufWriter<'_>) {
+    let sub = if args.is_empty() { "info" } else { args[0] };
+    match sub {
+        "info" | "status" => match sys::fs_info() {
+            Ok(info) if info.mounted != 0 => {
+                let red = zirvos_abi::FsRedundancy::from_u64(info.redundancy as u64)
+                    .map(|r| r.as_str())
+                    .unwrap_or("Unknown");
+                let prof = zirvos_abi::FsMediaProfile::from_u64(info.media_profile as u64)
+                    .map(|p| p.as_str())
+                    .unwrap_or("Unknown");
+                let total_kib = (info.total_blocks * (info.block_size as u64)) / 1024;
+                let used_kib = (info.used_blocks * (info.block_size as u64)) / 1024;
+                let _ = writeln!(
+                    out,
+                    "Volume     : {} on {} ({} KiB, {}x{}B CoW blocks)",
+                    cstr_trim(&info.volume_label),
+                    cstr_trim(&info.backing_disk),
+                    total_kib,
+                    info.total_blocks,
+                    info.block_size
+                );
+                let _ = writeln!(
+                    out,
+                    "Capacity   : {} KiB used ({} blk) | {} blk free | {} CoW shared",
+                    used_kib, info.used_blocks, info.free_blocks, info.cow_shared_blocks
+                );
+                let _ = writeln!(
+                    out,
+                    "Policy     : Redundancy={} | Optimizer={} | TRIM={}",
+                    red,
+                    prof,
+                    if info.trim_supported != 0 { "ON" } else { "OFF" }
+                );
+                let _ = writeln!(
+                    out,
+                    "VCS State  : Branch '{}' | Commit #{} ({} commits, {} branches) | TXG {} (UB slot {})",
+                    cstr_trim(&info.active_branch),
+                    info.active_commit_id,
+                    info.commit_count,
+                    info.branch_count,
+                    info.txg,
+                    info.uberblock_slot
+                );
+                let _ = write!(out, "Integrity  : Root Merkle ");
+                fmt_hex8(&info.root_hash_prefix, out);
+                let _ = writeln!(
+                    out,
+                    " | Corruptions={} | Self-Healed={}",
+                    info.corruptions_detected, info.blocks_healed
+                );
+                let _ = writeln!(
+                    out,
+                    "Objects    : {} files, {} directories",
+                    info.file_count, info.dir_count
+                );
+            }
+            _ => {
+                let _ = writeln!(out, "[zirvfs] No mounted ZirvFS volume");
+            }
+        },
+        "ls" | "list" => {
+            let prefix = if args.len() > 1 { args[1] } else { "" };
+            let mut entries = [zirvos_abi::FsEntryRecord::default(); 32];
+            match sys::fs_list(prefix, &mut entries) {
+                Ok(n) => {
+                    let _ = writeln!(
+                        out,
+                        "{:<26} {:<5} {:>6} {:>7} {:<8} {:<16}",
+                        "PATH", "KIND", "VER", "SIZE", "REDUND", "SHA256"
+                    );
+                    for e in entries.iter().take(n) {
+                        let name = cstr_trim(&e.name);
+                        if e.is_dir != 0 {
+                            let _ = writeln!(out, "{:<26} {:<5} {:>6} {:>7}", name, "dir", "-", "-");
+                        } else {
+                            let rtag = match e.redundancy {
+                                1 => "Mirror2",
+                                2 => "Parity",
+                                _ => "Single",
+                            };
+                            let _ = write!(
+                                out,
+                                "{:<26} {:<5} v{:<2}({:>1}) {:>6}B {:<8} ",
+                                name, "file", e.latest_ver, e.version_count, e.size_bytes, rtag
+                            );
+                            fmt_hex8(&e.sha256_prefix, out);
+                            let _ = writeln!(out);
+                        }
+                    }
+                }
+                Err(e) => {
+                    let _ = writeln!(out, "[zirvfs] list failed: {:?}", e);
+                }
+            }
+        }
+        "cat" | "read" => {
+            if args.len() < 2 {
+                let _ = writeln!(out, "usage: fs cat <path>");
+                return;
+            }
+            let buf = unsafe { &mut *core::ptr::addr_of_mut!(STORE_TMP_BUF) };
+            match sys::fs_read(args[1], buf) {
+                Ok(n) => {
+                    let txt = core::str::from_utf8(&buf[..n]).unwrap_or("<binary>");
+                    let _ = writeln!(out, "{}", txt);
+                }
+                Err(e) => {
+                    let _ = writeln!(out, "[zirvfs] read '{}' failed: {:?}", args[1], e);
+                }
+            }
+        }
+        "write" => {
+            if args.len() < 3 {
+                let _ = writeln!(out, "usage: fs write <path> <text>");
+                return;
+            }
+            let path = args[1];
+            // Extract everything after path in raw_stage so multi-word text works naturally
+            let payload = if let Some(pos) = raw_stage.find(path) {
+                raw_stage[pos + path.len()..].trim().trim_matches('"')
+            } else {
+                args[2]
+            };
+            match sys::fs_write(path, payload.as_bytes()) {
+                Ok(ver) => {
+                    let _ = writeln!(
+                        out,
+                        "[zirvfs] CoW wrote {} bytes to '{}' -> immutable v{}",
+                        payload.len(),
+                        path,
+                        ver
+                    );
+                }
+                Err(e) => {
+                    let _ = writeln!(out, "[zirvfs] write failed: {:?}", e);
+                }
+            }
+        }
+        "rm" | "del" | "delete" => {
+            if args.len() < 2 {
+                let _ = writeln!(out, "usage: fs rm <path>");
+                return;
+            }
+            match sys::fs_delete(args[1]) {
+                Ok(()) => {
+                    let _ = writeln!(
+                        out,
+                        "[zirvfs] Removed '{}' from working tree (snapshot history preserved)",
+                        args[1]
+                    );
+                }
+                Err(e) => {
+                    let _ = writeln!(out, "[zirvfs] rm failed: {:?}", e);
+                }
+            }
+        }
+        "mkdir" => {
+            if args.len() < 2 {
+                let _ = writeln!(out, "usage: fs mkdir <path>");
+                return;
+            }
+            match sys::fs_mkdir(args[1]) {
+                Ok(()) => {
+                    let _ = writeln!(out, "[zirvfs] Created directory '{}'", args[1]);
+                }
+                Err(e) => {
+                    let _ = writeln!(out, "[zirvfs] mkdir failed: {:?}", e);
+                }
+            }
+        }
+        "commit" | "snap" | "snapshot" => {
+            let msg = if let Some(pos) = raw_stage.find(sub) {
+                raw_stage[pos + sub.len()..].trim().trim_matches('"')
+            } else {
+                "CoW snapshot"
+            };
+            match sys::fs_commit(msg) {
+                Ok(cid) => {
+                    let _ = writeln!(out, "[zirvfs] Committed atomic CoW snapshot #{} ('{}')", cid, msg);
+                }
+                Err(e) => {
+                    let _ = writeln!(out, "[zirvfs] commit failed: {:?}", e);
+                }
+            }
+        }
+        "log" | "commits" => {
+            let mut commits = [zirvos_abi::FsCommitRecord::default(); 16];
+            match sys::fs_log(&mut commits) {
+                Ok(n) => {
+                    let _ = writeln!(out, "{:<5} {:<8} {:<10} {:<16} {}", "ID", "TXG", "BRANCH", "MERKLE", "MESSAGE");
+                    for c in commits.iter().take(n) {
+                        let _ = write!(
+                            out,
+                            "#{:<4} {:<8} {:<10} ",
+                            c.commit_id,
+                            c.txg,
+                            cstr_trim(&c.branch)
+                        );
+                        fmt_hex8(&c.tree_hash_prefix, out);
+                        let _ = writeln!(out, " {}", cstr_trim(&c.message));
+                    }
+                }
+                Err(e) => {
+                    let _ = writeln!(out, "[zirvfs] log failed: {:?}", e);
+                }
+            }
+        }
+        "branch" => {
+            if args.len() >= 2 {
+                match sys::fs_branch_create(args[1]) {
+                    Ok(()) => {
+                        let _ = writeln!(
+                            out,
+                            "[zirvfs] Created & switched to O(1) CoW branch '{}'",
+                            args[1]
+                        );
+                    }
+                    Err(e) => {
+                        let _ = writeln!(out, "[zirvfs] branch failed: {:?}", e);
+                    }
+                }
+            } else {
+                let mut branches = [zirvos_abi::FsBranchRecord::default(); 16];
+                if let Ok(n) = sys::fs_branch_list(&mut branches) {
+                    for b in branches.iter().take(n) {
+                        let mark = if b.is_active != 0 { "*" } else { " " };
+                        let _ = writeln!(
+                            out,
+                            "{} {:<18} -> commit #{}",
+                            mark,
+                            cstr_trim(&b.name),
+                            b.head_commit_id
+                        );
+                    }
+                }
+            }
+        }
+        "checkout" => {
+            if args.len() < 2 {
+                let _ = writeln!(out, "usage: fs checkout <branch|commit_id>");
+                return;
+            }
+            match sys::fs_checkout(args[1]) {
+                Ok(()) => {
+                    let _ = writeln!(out, "[zirvfs] Checked out '{}' (CoW working tree restored)", args[1]);
+                }
+                Err(e) => {
+                    let _ = writeln!(out, "[zirvfs] checkout '{}' failed: {:?}", args[1], e);
+                }
+            }
+        }
+        "versions" | "history" => {
+            if args.len() < 2 {
+                let _ = writeln!(out, "usage: fs versions <path>");
+                return;
+            }
+            let mut vers = [zirvos_abi::FsVersionRecord::default(); 16];
+            match sys::fs_file_versions(args[1], &mut vers) {
+                Ok(n) => {
+                    let _ = writeln!(out, "Version history for '{}':", args[1]);
+                    let _ = writeln!(out, "{:<6} {:<8} {:>8} {:>6} {:<16}", "VER", "TXG", "SIZE", "BLKS", "SHA256");
+                    for v in vers.iter().take(n) {
+                        let _ = write!(
+                            out,
+                            "v{:<5} {:<8} {:>7}B {:>6} ",
+                            v.version, v.txg, v.size_bytes, v.block_count
+                        );
+                        fmt_hex8(&v.sha256_prefix, out);
+                        let _ = writeln!(out);
+                    }
+                }
+                Err(e) => {
+                    let _ = writeln!(out, "[zirvfs] versions failed: {:?}", e);
+                }
+            }
+        }
+        "rollback" => {
+            if args.len() < 3 {
+                let _ = writeln!(out, "usage: fs rollback <path> <ver_num>");
+                return;
+            }
+            let ver = parse_usize(args[2].trim_start_matches('v'), 0) as u32;
+            if ver == 0 {
+                let _ = writeln!(out, "invalid version number");
+                return;
+            }
+            match sys::fs_rollback_file(args[1], ver) {
+                Ok(new_v) => {
+                    let _ = writeln!(
+                        out,
+                        "[zirvfs] O(1) CoW rolled back '{}' to v{} -> created v{}",
+                        args[1], ver, new_v
+                    );
+                }
+                Err(e) => {
+                    let _ = writeln!(out, "[zirvfs] rollback failed: {:?}", e);
+                }
+            }
+        }
+        "scrub" => match sys::fs_scrub() {
+            Ok(r) => {
+                let _ = writeln!(
+                    out,
+                    "[zirvfs] Scrub complete in {} us: checked {} blocks ({} replicas/parity)",
+                    r.elapsed_us, r.blocks_checked, r.replicas_checked
+                );
+                let _ = writeln!(
+                    out,
+                    "         Corruptions={} | Self-Healed={} | Unrecoverable={}",
+                    r.corruptions_found, r.blocks_healed, r.unrecoverable
+                );
+            }
+            Err(e) => {
+                let _ = writeln!(out, "[zirvfs] scrub failed: {:?}", e);
+            }
+        },
+        "corrupt" => {
+            if args.len() < 2 {
+                let _ = writeln!(out, "usage: fs corrupt <path>  (fault-injection self-healing test)");
+                return;
+            }
+            match sys::fs_inject_corrupt(args[1]) {
+                Ok(lba) => {
+                    let _ = writeln!(
+                        out,
+                        "[zirvfs] Injected raw bit-rot on primary LBA {} for '{}'. Run 'fs cat {}' or 'fs scrub' to watch live self-healing!",
+                        lba, args[1], args[1]
+                    );
+                }
+                Err(e) => {
+                    let _ = writeln!(out, "[zirvfs] fault injection failed: {:?}", e);
+                }
+            }
+        }
+        "wear" => match sys::fs_wear_stats() {
+            Ok(w) => {
+                let _ = writeln!(
+                    out,
+                    "Wear Leveling : Health={}% | Blocks={} ({} x 64KiB erase groups)",
+                    w.health_pct, w.total_blocks, w.erase_groups
+                );
+                let _ = writeln!(
+                    out,
+                    "Erase Cycles  : min={} | max={} | avg={}.{:02} | spread={}",
+                    w.min_wear,
+                    w.max_wear,
+                    w.avg_wear_x100 / 100,
+                    w.avg_wear_x100 % 100,
+                    w.wear_delta
+                );
+                let _ = writeln!(
+                    out,
+                    "Write Amp     : logical={} blk | physical={} blk | WAF={}.{:02}x",
+                    w.logical_writes,
+                    w.physical_writes,
+                    w.waf_x100 / 100,
+                    w.waf_x100 % 100
+                );
+                let _ = writeln!(
+                    out,
+                    "SSD Hygiene   : Static Migrations={} | TRIM Reclaimed={} | Pending TRIM={}",
+                    w.static_migrations, w.trim_reclaimed, w.pending_trim
+                );
+            }
+            Err(e) => {
+                let _ = writeln!(out, "[zirvfs] wear stats failed: {:?}", e);
+            }
+        },
+        "io" => match sys::fs_io_stats() {
+            Ok(io) => {
+                let prof = zirvos_abi::FsMediaProfile::from_u64(io.media_profile as u64)
+                    .map(|p| p.as_str())
+                    .unwrap_or("Unknown");
+                let total_c = io.cache_hits + io.cache_misses;
+                let hit_pct = if total_c > 0 { (io.cache_hits * 100) / total_c } else { 0 };
+                let _ = writeln!(
+                    out,
+                    "I/O Scheduler : Profile={} | Head LBA={} | Reads={} | Writes={}",
+                    prof, io.head_lba, io.dispatched_reads, io.dispatched_writes
+                );
+                let _ = writeln!(
+                    out,
+                    "HDD C-LOOK    : Raw Seek={} sec -> Optimized={} sec ({}% seek reduction)",
+                    io.raw_seek_sectors, io.opt_seek_sectors, io.seek_reduction_pct
+                );
+                let _ = writeln!(
+                    out,
+                    "Extent Pack   : Coalesced Runs={} | Sequential={} | Random={}",
+                    io.coalesced_extents, io.sequential_writes, io.random_writes
+                );
+                let _ = writeln!(
+                    out,
+                    "Cache & RA    : Hits={} / Misses={} ({}% hit) | Read-Ahead={} ({} hits)",
+                    io.cache_hits, io.cache_misses, hit_pct, io.readahead_prefetches, io.readahead_hits
+                );
+                let _ = writeln!(
+                    out,
+                    "Platter Zones : Outer(Hot)={} | Mid(Mirror)={} | Inner(Parity/Cold)={}",
+                    io.outer_zone_allocs, io.mid_zone_allocs, io.inner_zone_allocs
+                );
+            }
+            Err(e) => {
+                let _ = writeln!(out, "[zirvfs] io stats failed: {:?}", e);
+            }
+        },
+        "mode" | "profile" => {
+            let p = match args.get(1).copied().unwrap_or("") {
+                "hdd" => Some(zirvos_abi::FsMediaProfile::HddRotational),
+                "ssd" => Some(zirvos_abi::FsMediaProfile::SsdFlash),
+                "hybrid" => Some(zirvos_abi::FsMediaProfile::Hybrid),
+                _ => None,
+            };
+            if let Some(prof) = p {
+                match sys::fs_set_profile(prof) {
+                    Ok(()) => {
+                        let _ = writeln!(out, "[zirvfs] Switched media optimizer to {}", prof.as_str());
+                    }
+                    Err(e) => {
+                        let _ = writeln!(out, "[zirvfs] set profile failed: {:?}", e);
+                    }
+                }
+            } else {
+                let _ = writeln!(out, "usage: fs mode <hdd|ssd|hybrid>");
+            }
+        }
+        "redundancy" => {
+            let r = match args.get(1).copied().unwrap_or("") {
+                "single" => Some(zirvos_abi::FsRedundancy::Single),
+                "mirror2" | "mirror" => Some(zirvos_abi::FsRedundancy::Mirror2),
+                "parity" | "raidz" => Some(zirvos_abi::FsRedundancy::ParityRaidZ),
+                _ => None,
+            };
+            if let Some(red) = r {
+                match sys::fs_set_redundancy(red) {
+                    Ok(()) => {
+                        let _ = writeln!(out, "[zirvfs] Switched redundancy policy to {}", red.as_str());
+                    }
+                    Err(e) => {
+                        let _ = writeln!(out, "[zirvfs] set redundancy failed: {:?}", e);
+                    }
+                }
+            } else {
+                let _ = writeln!(out, "usage: fs redundancy <mirror2|parity|single>");
+            }
+        }
+        "sync" => match sys::fs_sync() {
+            Ok(txg) => {
+                let _ = writeln!(out, "[zirvfs] Flushed TXG {} & Uberblock ring cleanly", txg);
+            }
+            Err(e) => {
+                let _ = writeln!(out, "[zirvfs] sync failed: {:?}", e);
+            }
+        },
+        _ => {
+            let _ = writeln!(
+                out,
+                "usage: fs <info|ls|cat|write|rm|mkdir|commit|log|branch|checkout|versions|rollback|scrub|corrupt|wear|io|mode|redundancy|sync>"
+            );
+        }
+    }
+}
+
+// =============================================================================
+// General Drive Format, Partitioning (UEFI GPT/MBR), Mount & FS Admin Tools
+// =============================================================================
+
+fn copy_fixed_shell<const N: usize>(s: &str) -> [u8; N] {
+    let mut out = [0u8; N];
+    let b = s.as_bytes();
+    let n = b.len().min(N);
+    out[..n].copy_from_slice(&b[..n]);
+    out
+}
+
+/// Resolve either a numeric disk index (`0`, `1`, `2`) or a device name (`ramblk0`, `sata0`, `sata1`).
+fn resolve_disk_idx(spec: &str) -> Option<usize> {
+    let clean = spec.trim().trim_start_matches("/dev/");
+    if !clean.is_empty() && clean.bytes().all(|b| b.is_ascii_digit()) {
+        return Some(parse_usize(clean, usize::MAX));
+    }
+    let mut disks = [DiskRecord::default(); 16];
+    let n = sys::list_disks(&mut disks).ok()?;
+    for d in &disks[..n] {
+        if cstr_trim(&d.name).eq_ignore_ascii_case(clean) {
+            return Some(d.index as usize);
+        }
+    }
+    None
+}
+
+fn cmd_mkfs_zirvfs(args: &[&str], out: &mut BufWriter<'_>) {
+    if args.is_empty() {
+        let _ = writeln!(
+            out,
+            "usage: mkfs.zirvfs <disk_idx|name> [label] [mirror2|parity|single] [hdd|ssd|hybrid] [--nomount] [--force]"
+        );
+        return;
+    }
+    let Some(disk_idx) = resolve_disk_idx(args[0]) else {
+        let _ = writeln!(out, "[mkfs.zirvfs] Unknown disk '{}'. Run 'lsblk' to list drives.", args[0]);
+        return;
+    };
+
+    let mut req = zirvos_abi::FormatRequest::default();
+    req.disk_index = disk_idx as u32;
+    req.flags = 0x02; // Mount immediately by default
+    let mut label_set = false;
+
+    for &tok in &args[1..] {
+        match tok {
+            "--force" | "-f" => req.flags |= 0x01,
+            "--nomount" | "-n" => req.flags &= !0x02,
+            "mirror2" | "mirror" => req.redundancy = zirvos_abi::FsRedundancy::Mirror2 as u8,
+            "parity" | "raidz" => req.redundancy = zirvos_abi::FsRedundancy::ParityRaidZ as u8,
+            "single" => req.redundancy = zirvos_abi::FsRedundancy::Single as u8,
+            "hdd" => req.media_profile = zirvos_abi::FsMediaProfile::HddRotational as u8,
+            "ssd" => req.media_profile = zirvos_abi::FsMediaProfile::SsdFlash as u8,
+            "hybrid" => req.media_profile = zirvos_abi::FsMediaProfile::Hybrid as u8,
+            "auto" => req.media_profile = 255,
+            other => {
+                if !label_set && !other.starts_with('-') {
+                    req.label = copy_fixed_shell::<24>(other);
+                    label_set = true;
+                }
+            }
+        }
+    }
+
+    match sys::fs_format_zirvfs(&req) {
+        Ok(txg) => {
+            let red = zirvos_abi::FsRedundancy::from_u64(req.redundancy as u64)
+                .map(|r| r.as_str())
+                .unwrap_or("Mirror2");
+            let mnt = if (req.flags & 0x02) != 0 { "mounted live at zirvfs://" } else { "unmounted (run 'mount')" };
+            let lbl = if label_set { cstr_trim(&req.label) } else { "ZirvFS-Vol" };
+            let _ = writeln!(
+                out,
+                "[mkfs.zirvfs] Formatted disk {} ('{}') as ZirvFS v1.0 [4-way Uberblock, {}, TXG {}] -> {}",
+                disk_idx, lbl, red, txg, mnt
+            );
+        }
+        Err(Status::AccessDenied) => {
+            let _ = writeln!(
+                out,
+                "[mkfs.zirvfs] REFUSED: Disk {} appears to be the active UEFI Boot ESP! Pass --force only if you truly intend to overwrite it.",
+                disk_idx
+            );
+        }
+        Err(e) => {
+            let _ = writeln!(out, "[mkfs.zirvfs] Format failed on disk {}: {:?}", disk_idx, e);
+        }
+    }
+}
+
+fn cmd_mkfs_fat32(args: &[&str], out: &mut BufWriter<'_>) {
+    if args.is_empty() {
+        let _ = writeln!(out, "usage: mkfs.fat32 <disk_idx|name> [label] [--force]");
+        return;
+    }
+    let Some(disk_idx) = resolve_disk_idx(args[0]) else {
+        let _ = writeln!(out, "[mkfs.fat32] Unknown disk '{}'. Run 'lsblk' to list drives.", args[0]);
+        return;
+    };
+    let mut req = zirvos_abi::FormatRequest::default();
+    req.disk_index = disk_idx as u32;
+    req.flags = 0;
+    let mut label_set = false;
+    for &tok in &args[1..] {
+        if tok == "--force" || tok == "-f" {
+            req.flags |= 0x01;
+        } else if !label_set && !tok.starts_with('-') {
+            req.label = copy_fixed_shell::<24>(tok);
+            label_set = true;
+        }
+    }
+    match sys::fs_format_fat32(&req) {
+        Ok(clusters) => {
+            let lbl = if label_set { cstr_trim(&req.label) } else { "ZIRVOSFAT32" };
+            let _ = writeln!(
+                out,
+                "[mkfs.fat32] Formatted disk {} as FAT32 (label '{}', {} clusters, VBR+FSInfo+Backup+FAT1/2)",
+                disk_idx, lbl, clusters
+            );
+        }
+        Err(Status::AccessDenied) => {
+            let _ = writeln!(
+                out,
+                "[mkfs.fat32] REFUSED: Disk {} appears to be the active UEFI Boot ESP! Pass --force to override.",
+                disk_idx
+            );
+        }
+        Err(e) => {
+            let _ = writeln!(out, "[mkfs.fat32] Format failed on disk {}: {:?}", disk_idx, e);
+        }
+    }
+}
+
+fn cmd_format(args: &[&str], out: &mut BufWriter<'_>) {
+    if args.len() < 2 {
+        let _ = writeln!(
+            out,
+            "usage: format <disk_idx|name> <zirvfs|fat32|wipe> [label] [mirror2|parity|single] [hdd|ssd|hybrid] [--nomount] [--force]"
+        );
+        return;
+    }
+    let disk_arg = args[0];
+    let fs_type = args[1];
+    let mut fwd = [""; MAX_ARGS];
+    fwd[0] = disk_arg;
+    let mut n = 1usize;
+    for &a in &args[2..] {
+        if n < MAX_ARGS {
+            fwd[n] = a;
+            n += 1;
+        }
+    }
+    match fs_type {
+        "zirvfs" | "zfs" => cmd_mkfs_zirvfs(&fwd[..n], out),
+        "fat32" | "vfat" | "fat" => cmd_mkfs_fat32(&fwd[..n], out),
+        "wipe" | "raw" | "zero" => cmd_wipefs(&fwd[..n], out),
+        _ => {
+            let _ = writeln!(out, "[format] Unsupported filesystem '{}'. Use: zirvfs, fat32, or wipe.", fs_type);
+        }
+    }
+}
+
+fn cmd_wipefs(args: &[&str], out: &mut BufWriter<'_>) {
+    if args.is_empty() {
+        let _ = writeln!(out, "usage: wipefs <disk_idx|name> [--force]");
+        return;
+    }
+    let Some(disk_idx) = resolve_disk_idx(args[0]) else {
+        let _ = writeln!(out, "[wipefs] Unknown disk '{}'", args[0]);
+        return;
+    };
+    let force = args[1..].iter().any(|&a| a == "--force" || a == "-f");
+    match sys::fs_wipe_disk(disk_idx, force) {
+        Ok(()) => {
+            let _ = writeln!(out, "[wipefs] Wiped MBR, GPT & ZirvFS superblock headers on disk {}", disk_idx);
+        }
+        Err(Status::AccessDenied) => {
+            let _ = writeln!(
+                out,
+                "[wipefs] REFUSED: Disk {} appears to be the active UEFI Boot ESP! Pass --force to override.",
+                disk_idx
+            );
+        }
+        Err(e) => {
+            let _ = writeln!(out, "[wipefs] Failed on disk {}: {:?}", disk_idx, e);
+        }
+    }
+}
+
+fn cmd_lsblk(out: &mut BufWriter<'_>) {
+    let mut disks = [DiskRecord::default(); 16];
+    let Ok(n) = sys::list_disks(&mut disks) else {
+        let _ = writeln!(out, "[lsblk] Failed to query block devices");
+        return;
+    };
+    let _ = writeln!(
+        out,
+        "{:<3} {:<8} {:>8} {:<11} {:<3} {:<14} {:<12} {}",
+        "IDX", "NAME", "SIZE", "MEDIA", "RO", "FSTYPE", "MOUNTPOINT", "LABEL"
+    );
+    let mut parts = [zirvos_abi::PartitionRecord::default(); 16];
+    for d in &disks[..n] {
+        let idx = d.index as usize;
+        if let Ok(p) = sys::fs_probe_disk(idx) {
+            let mib = p.capacity_bytes / (1024 * 1024);
+            let mut mbuf = [0u8; 16];
+            let media_str = match p.media_kind {
+                0 => "RAM-Disk",
+                1 => if p.trim_supported != 0 { "SSD+TRIM" } else { "SSD" },
+                _ => {
+                    let mlen = {
+                        let mut mw = BufWriter::new(&mut mbuf);
+                        let _ = write!(mw, "HDD-{}rpm", p.disk_rpm);
+                        mw.as_bytes().len()
+                    };
+                    core::str::from_utf8(&mbuf[..mlen]).unwrap_or("HDD")
+                }
+            };
+            let mnt = if p.is_mounted_zirvfs != 0 {
+                "zirvfs://"
+            } else if p.is_boot_esp != 0 {
+                "[BOOT-ESP]"
+            } else {
+                "-"
+            };
+            let _ = writeln!(
+                out,
+                "{:<3} {:<8} {:>5}MiB {:<11} {:<3} {:<14} {:<12} {}",
+                idx,
+                cstr_trim(&p.disk_name),
+                mib,
+                media_str,
+                if p.read_only != 0 { "ro" } else { "rw" },
+                cstr_trim(&p.fs_kind),
+                mnt,
+                cstr_trim(&p.label)
+            );
+            if let Ok(pc) = sys::fs_part_list(idx, &mut parts) {
+                for pt in &parts[..pc] {
+                    let pmib = (pt.sectors * 512) / (1024 * 1024);
+                    let _ = writeln!(
+                        out,
+                        "    |- p{:<4} {:>5}MiB {:<11}     {:<14} LBA {}-{} ({})",
+                        pt.index,
+                        pmib,
+                        if pt.is_gpt != 0 { "GPT" } else { "MBR" },
+                        cstr_trim(&pt.type_name),
+                        pt.start_lba,
+                        pt.end_lba,
+                        cstr_trim(&pt.name)
+                    );
+                }
+            }
+        }
+    }
+}
+
+fn cmd_blkid(args: &[&str], out: &mut BufWriter<'_>) {
+    let mut disks = [DiskRecord::default(); 16];
+    let Ok(n) = sys::list_disks(&mut disks) else {
+        return;
+    };
+    let filter_idx = args.first().and_then(|s| resolve_disk_idx(s));
+    for d in &disks[..n] {
+        let idx = d.index as usize;
+        if let Some(f) = filter_idx {
+            if f != idx {
+                continue;
+            }
+        }
+        if let Ok(p) = sys::fs_probe_disk(idx) {
+            let _ = write!(
+                out,
+                "/dev/{} (idx={}): TYPE=\"{}\" PT=\"{}\" LABEL=\"{}\" UUID=",
+                cstr_trim(&p.disk_name),
+                idx,
+                cstr_trim(&p.fs_kind),
+                cstr_trim(&p.part_table),
+                cstr_trim(&p.label)
+            );
+            fmt_hex8(&p.uuid_prefix, out);
+            if p.uberblocks_valid > 0 {
+                let _ = write!(out, " UBERBLOCKS={}/4 TXG={}", p.uberblocks_valid, p.txg);
+            }
+            if p.is_boot_esp != 0 {
+                let _ = write!(out, " [PROTECTED-BOOT-ESP]");
+            }
+            let _ = writeln!(out);
+        }
+    }
+}
+
+fn cmd_df(out: &mut BufWriter<'_>) {
+    let _ = writeln!(
+        out,
+        "{:<16} {:<12} {:>9} {:>9} {:>9} {:>5} {}",
+        "FILESYSTEM", "TYPE", "SIZE", "USED", "AVAIL", "USE%", "MOUNTED ON"
+    );
+    if let Ok(info) = sys::fs_info() {
+        if info.mounted != 0 {
+            let bs = info.block_size as u64;
+            let tot_kib = (info.total_blocks * bs) / 1024;
+            let used_kib = (info.used_blocks * bs) / 1024;
+            let free_kib = (info.free_blocks * bs) / 1024;
+            let pct = if info.total_blocks > 0 {
+                (info.used_blocks * 100) / info.total_blocks
+            } else {
+                0
+            };
+            let _ = writeln!(
+                out,
+                "{:<16} {:<12} {:>7}Ki {:>7}Ki {:>7}Ki {:>4}% zirvfs:// (CoW shared={} blk)",
+                cstr_trim(&info.backing_disk),
+                "zirvfs",
+                tot_kib,
+                used_kib,
+                free_kib,
+                pct,
+                info.cow_shared_blocks
+            );
+        } else {
+            let _ = writeln!(out, "(no ZirvFS volume mounted — run 'mount <disk>' or 'mkfs.zirvfs <disk>')");
+        }
+    }
+}
+
+fn cmd_mount(args: &[&str], out: &mut BufWriter<'_>) {
+    if args.is_empty() {
+        cmd_df(out);
+        return;
+    }
+    let Some(idx) = resolve_disk_idx(args[0]) else {
+        let _ = writeln!(out, "[mount] Unknown disk '{}'", args[0]);
+        return;
+    };
+    match sys::fs_mount_disk(idx) {
+        Ok(txg) => {
+            let _ = writeln!(out, "[mount] Mounted ZirvFS v1.0 volume from disk {} at zirvfs:// (TXG {})", idx, txg);
+        }
+        Err(Status::NotFound) => {
+            let _ = writeln!(
+                out,
+                "[mount] No valid ZirvFS superblock on disk {}. Format it first with 'mkfs.zirvfs {}'.",
+                idx, idx
+            );
+        }
+        Err(e) => {
+            let _ = writeln!(out, "[mount] Failed on disk {}: {:?}", idx, e);
+        }
+    }
+}
+
+fn cmd_umount(out: &mut BufWriter<'_>) {
+    match sys::fs_unmount() {
+        Ok(()) => {
+            let _ = writeln!(out, "[umount] Flushed TXG/Uberblock ring and safely unmounted zirvfs://");
+        }
+        Err(e) => {
+            let _ = writeln!(out, "[umount] No active ZirvFS mount ({:?})", e);
+        }
+    }
+}
+
+fn cmd_fsck(out: &mut BufWriter<'_>) {
+    let Ok(info) = sys::fs_info() else {
+        let _ = writeln!(out, "[fsck] Failed to query ZirvFS");
+        return;
+    };
+    if info.mounted == 0 {
+        let _ = writeln!(out, "[fsck] No mounted ZirvFS volume to check");
+        return;
+    }
+    let ub_valid = sys::fs_probe_disk(info.disk_index as usize)
+        .map(|p| p.uberblocks_valid)
+        .unwrap_or(0);
+    let _ = writeln!(
+        out,
+        "[fsck.zirvfs] Checking {} ('{}') | Uberblock ring: {}/4 valid | TXG {}",
+        cstr_trim(&info.backing_disk),
+        cstr_trim(&info.volume_label),
+        ub_valid,
+        info.txg
+    );
+    match sys::fs_scrub() {
+        Ok(r) => {
+            let _ = writeln!(
+                out,
+                "[fsck.zirvfs] Verified {} data blocks + {} replica/parity blocks in {} us",
+                r.blocks_checked, r.replicas_checked, r.elapsed_us
+            );
+            let _ = writeln!(
+                out,
+                "[fsck.zirvfs] Result: {} | Corruptions={} | Self-Healed={} | Unrecoverable={}",
+                if r.unrecoverable == 0 { "CLEAN" } else { "ERRORS" },
+                r.corruptions_found,
+                r.blocks_healed,
+                r.unrecoverable
+            );
+        }
+        Err(e) => {
+            let _ = writeln!(out, "[fsck.zirvfs] Scrub failed: {:?}", e);
+        }
+    }
+}
+
+fn cmd_part(args: &[&str], out: &mut BufWriter<'_>) {
+    if args.len() < 2 {
+        let _ = writeln!(out, "usage:");
+        let _ = writeln!(out, "  part list <disk>");
+        let _ = writeln!(out, "  part init <disk> [--force]              Initialize UEFI GPT table");
+        let _ = writeln!(out, "  part add <disk> <zirvfs|esp|fat32|linux> <size_mib|all> [name]");
+        return;
+    }
+    let sub = args[0];
+    let Some(disk_idx) = resolve_disk_idx(args[1]) else {
+        let _ = writeln!(out, "[part] Unknown disk '{}'", args[1]);
+        return;
+    };
+    match sub {
+        "list" | "ls" | "print" => {
+            let mut parts = [zirvos_abi::PartitionRecord::default(); 32];
+            match sys::fs_part_list(disk_idx, &mut parts) {
+                Ok(0) => {
+                    let _ = writeln!(out, "[part] Disk {} has no partitions (run 'part init {}' for GPT)", disk_idx, disk_idx);
+                }
+                Ok(n) => {
+                    let tbl = if parts[0].is_gpt != 0 { "GPT" } else { "MBR" };
+                    let _ = writeln!(out, "Disk {} Partition Table ({}):", disk_idx, tbl);
+                    let _ = writeln!(out, "{:<4} {:>10} {:>10} {:>8} {:<18} {}", "#", "START_LBA", "END_LBA", "SIZE", "TYPE", "NAME");
+                    for p in &parts[..n] {
+                        let mib = (p.sectors * 512) / (1024 * 1024);
+                        let _ = writeln!(
+                            out,
+                            "p{:<3} {:>10} {:>10} {:>5}MiB {:<18} {}",
+                            p.index,
+                            p.start_lba,
+                            p.end_lba,
+                            mib,
+                            cstr_trim(&p.type_name),
+                            cstr_trim(&p.name)
+                        );
+                    }
+                }
+                Err(e) => {
+                    let _ = writeln!(out, "[part] Failed to read partitions on disk {}: {:?}", disk_idx, e);
+                }
+            }
+        }
+        "init" | "mklabel" => {
+            let force = args[2..].iter().any(|&a| a == "--force" || a == "-f");
+            match sys::fs_part_init_gpt(disk_idx, force) {
+                Ok(()) => {
+                    let _ = writeln!(
+                        out,
+                        "[part] Initialized UEFI Protective MBR + Primary & Backup GPT (IEEE CRC32) on disk {}",
+                        disk_idx
+                    );
+                }
+                Err(Status::AccessDenied) => {
+                    let _ = writeln!(
+                        out,
+                        "[part] REFUSED: Disk {} appears to be the active UEFI Boot ESP! Pass --force to override.",
+                        disk_idx
+                    );
+                }
+                Err(e) => {
+                    let _ = writeln!(out, "[part] GPT init failed on disk {}: {:?}", disk_idx, e);
+                }
+            }
+        }
+        "add" | "new" => {
+            if args.len() < 4 {
+                let _ = writeln!(out, "usage: part add <disk> <zirvfs|esp|fat32|linux> <size_mib|all> [name]");
+                return;
+            }
+            let kind = match args[2] {
+                "zirvfs" | "zfs" => 1u8,
+                "esp" | "efi" => 2u8,
+                "fat32" | "fat" | "data" => 3u8,
+                "linux" => 4u8,
+                _ => {
+                    let _ = writeln!(out, "[part] Unknown type '{}'. Use: zirvfs, esp, fat32, or linux.", args[2]);
+                    return;
+                }
+            };
+            let size_mib = if args[3] == "all" || args[3] == "max" || args[3] == "0" {
+                0u32
+            } else {
+                parse_usize(args[3], 0) as u32
+            };
+            let mut req = zirvos_abi::PartAddRequest {
+                disk_index: disk_idx as u32,
+                kind,
+                _pad: [0; 3],
+                size_mib,
+                name: [0; 32],
+            };
+            if let Some(&nm) = args.get(4) {
+                req.name = copy_fixed_shell::<32>(nm);
+            }
+            match sys::fs_part_add(&req) {
+                Ok(pidx) => {
+                    let _ = writeln!(
+                        out,
+                        "[part] Added GPT partition p{} ({}) on disk {} (Primary & Backup GPT CRCs updated)",
+                        pidx, args[2], disk_idx
+                    );
+                }
+                Err(Status::BadState) => {
+                    let _ = writeln!(
+                        out,
+                        "[part] Disk {} does not have a GPT table yet. Run 'part init {}' first.",
+                        disk_idx, disk_idx
+                    );
+                }
+                Err(e) => {
+                    let _ = writeln!(out, "[part] Failed to add partition on disk {}: {:?}", disk_idx, e);
+                }
+            }
+        }
+        _ => {
+            let _ = writeln!(out, "usage: part <list|init|add> <disk> ...");
+        }
     }
 }

@@ -840,3 +840,409 @@ pub fn gpu_blit_2d(x: u32, y: u32, w: u32, h: u32) -> KResult<()> {
     ))?;
     Ok(())
 }
+
+// =============================================================================
+// ZirvFS v1.0 Ring-3 Syscall Wrappers
+// =============================================================================
+
+pub fn fs_info() -> KResult<zirvos_abi::FsInfo> {
+    let mut info = zirvos_abi::FsInfo::default();
+    to_result(raw_syscall6(
+        Syscall::FsOp,
+        zirvos_abi::FsOp::Info as u64,
+        &mut info as *mut zirvos_abi::FsInfo as u64,
+        0,
+        0,
+        0,
+        0,
+    ))?;
+    Ok(info)
+}
+
+pub fn fs_list(prefix: &str, out: &mut [zirvos_abi::FsEntryRecord]) -> KResult<usize> {
+    let pb = prefix.as_bytes();
+    let n = to_result(raw_syscall6(
+        Syscall::FsOp,
+        zirvos_abi::FsOp::List as u64,
+        if pb.is_empty() { 0 } else { pb.as_ptr() as u64 },
+        pb.len() as u64,
+        out.as_mut_ptr() as u64,
+        out.len() as u64,
+        0,
+    ))?;
+    Ok(n as usize)
+}
+
+pub fn fs_read(path: &str, out: &mut [u8]) -> KResult<usize> {
+    let pb = path.as_bytes();
+    let n = to_result(raw_syscall6(
+        Syscall::FsOp,
+        zirvos_abi::FsOp::Read as u64,
+        pb.as_ptr() as u64,
+        pb.len() as u64,
+        out.as_mut_ptr() as u64,
+        out.len() as u64,
+        0,
+    ))?;
+    Ok(n as usize)
+}
+
+pub fn fs_write(path: &str, data: &[u8]) -> KResult<u32> {
+    let pb = path.as_bytes();
+    let ver = to_result(raw_syscall6(
+        Syscall::FsOp,
+        zirvos_abi::FsOp::Write as u64,
+        pb.as_ptr() as u64,
+        pb.len() as u64,
+        if data.is_empty() { 0 } else { data.as_ptr() as u64 },
+        data.len() as u64,
+        0,
+    ))?;
+    Ok(ver as u32)
+}
+
+pub fn fs_delete(path: &str) -> KResult<()> {
+    let pb = path.as_bytes();
+    to_result(raw_syscall6(
+        Syscall::FsOp,
+        zirvos_abi::FsOp::Delete as u64,
+        pb.as_ptr() as u64,
+        pb.len() as u64,
+        0,
+        0,
+        0,
+    ))?;
+    Ok(())
+}
+
+pub fn fs_mkdir(path: &str) -> KResult<()> {
+    let pb = path.as_bytes();
+    to_result(raw_syscall6(
+        Syscall::FsOp,
+        zirvos_abi::FsOp::Mkdir as u64,
+        pb.as_ptr() as u64,
+        pb.len() as u64,
+        0,
+        0,
+        0,
+    ))?;
+    Ok(())
+}
+
+pub fn fs_commit(message: &str) -> KResult<u32> {
+    let mb = message.as_bytes();
+    let cid = to_result(raw_syscall6(
+        Syscall::FsOp,
+        zirvos_abi::FsOp::Commit as u64,
+        if mb.is_empty() { 0 } else { mb.as_ptr() as u64 },
+        mb.len() as u64,
+        0,
+        0,
+        0,
+    ))?;
+    Ok(cid as u32)
+}
+
+pub fn fs_log(out: &mut [zirvos_abi::FsCommitRecord]) -> KResult<usize> {
+    let n = to_result(raw_syscall6(
+        Syscall::FsOp,
+        zirvos_abi::FsOp::Log as u64,
+        out.as_mut_ptr() as u64,
+        out.len() as u64,
+        0,
+        0,
+        0,
+    ))?;
+    Ok(n as usize)
+}
+
+pub fn fs_branch_create(name: &str) -> KResult<()> {
+    let nb = name.as_bytes();
+    to_result(raw_syscall6(
+        Syscall::FsOp,
+        zirvos_abi::FsOp::BranchCreate as u64,
+        nb.as_ptr() as u64,
+        nb.len() as u64,
+        0,
+        0,
+        0,
+    ))?;
+    Ok(())
+}
+
+pub fn fs_branch_list(out: &mut [zirvos_abi::FsBranchRecord]) -> KResult<usize> {
+    let n = to_result(raw_syscall6(
+        Syscall::FsOp,
+        zirvos_abi::FsOp::BranchList as u64,
+        out.as_mut_ptr() as u64,
+        out.len() as u64,
+        0,
+        0,
+        0,
+    ))?;
+    Ok(n as usize)
+}
+
+pub fn fs_checkout(target: &str) -> KResult<()> {
+    let tb = target.as_bytes();
+    to_result(raw_syscall6(
+        Syscall::FsOp,
+        zirvos_abi::FsOp::Checkout as u64,
+        tb.as_ptr() as u64,
+        tb.len() as u64,
+        0,
+        0,
+        0,
+    ))?;
+    Ok(())
+}
+
+pub fn fs_file_versions(path: &str, out: &mut [zirvos_abi::FsVersionRecord]) -> KResult<usize> {
+    let pb = path.as_bytes();
+    let n = to_result(raw_syscall6(
+        Syscall::FsOp,
+        zirvos_abi::FsOp::FileVersions as u64,
+        pb.as_ptr() as u64,
+        pb.len() as u64,
+        out.as_mut_ptr() as u64,
+        out.len() as u64,
+        0,
+    ))?;
+    Ok(n as usize)
+}
+
+pub fn fs_rollback_file(path: &str, version: u32) -> KResult<u32> {
+    let pb = path.as_bytes();
+    let new_ver = to_result(raw_syscall6(
+        Syscall::FsOp,
+        zirvos_abi::FsOp::RollbackFile as u64,
+        pb.as_ptr() as u64,
+        pb.len() as u64,
+        version as u64,
+        0,
+        0,
+    ))?;
+    Ok(new_ver as u32)
+}
+
+pub fn fs_scrub() -> KResult<zirvos_abi::FsScrubResult> {
+    let mut res = zirvos_abi::FsScrubResult::default();
+    to_result(raw_syscall6(
+        Syscall::FsOp,
+        zirvos_abi::FsOp::Scrub as u64,
+        &mut res as *mut zirvos_abi::FsScrubResult as u64,
+        0,
+        0,
+        0,
+        0,
+    ))?;
+    Ok(res)
+}
+
+pub fn fs_inject_corrupt(path: &str) -> KResult<u64> {
+    let pb = path.as_bytes();
+    to_result(raw_syscall6(
+        Syscall::FsOp,
+        zirvos_abi::FsOp::InjectCorrupt as u64,
+        pb.as_ptr() as u64,
+        pb.len() as u64,
+        0,
+        0,
+        0,
+    ))
+}
+
+pub fn fs_wear_stats() -> KResult<zirvos_abi::FsWearStats> {
+    let mut st = zirvos_abi::FsWearStats::default();
+    to_result(raw_syscall6(
+        Syscall::FsOp,
+        zirvos_abi::FsOp::WearStats as u64,
+        &mut st as *mut zirvos_abi::FsWearStats as u64,
+        0,
+        0,
+        0,
+        0,
+    ))?;
+    Ok(st)
+}
+
+pub fn fs_io_stats() -> KResult<zirvos_abi::FsIoStats> {
+    let mut st = zirvos_abi::FsIoStats::default();
+    to_result(raw_syscall6(
+        Syscall::FsOp,
+        zirvos_abi::FsOp::IoStats as u64,
+        &mut st as *mut zirvos_abi::FsIoStats as u64,
+        0,
+        0,
+        0,
+        0,
+    ))?;
+    Ok(st)
+}
+
+pub fn fs_set_profile(profile: zirvos_abi::FsMediaProfile) -> KResult<()> {
+    to_result(raw_syscall6(
+        Syscall::FsOp,
+        zirvos_abi::FsOp::SetProfile as u64,
+        profile as u64,
+        0,
+        0,
+        0,
+        0,
+    ))?;
+    Ok(())
+}
+
+pub fn fs_set_redundancy(redundancy: zirvos_abi::FsRedundancy) -> KResult<()> {
+    to_result(raw_syscall6(
+        Syscall::FsOp,
+        zirvos_abi::FsOp::SetRedundancy as u64,
+        redundancy as u64,
+        0,
+        0,
+        0,
+        0,
+    ))?;
+    Ok(())
+}
+
+pub fn fs_sync() -> KResult<u64> {
+    to_result(raw_syscall6(
+        Syscall::FsOp,
+        zirvos_abi::FsOp::Sync as u64,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ))
+}
+
+pub fn fs_probe_disk(disk_idx: usize) -> KResult<zirvos_abi::DiskProbeInfo> {
+    let mut info = zirvos_abi::DiskProbeInfo::default();
+    to_result(raw_syscall6(
+        Syscall::FsOp,
+        zirvos_abi::FsOp::ProbeDisk as u64,
+        disk_idx as u64,
+        &mut info as *mut zirvos_abi::DiskProbeInfo as u64,
+        0,
+        0,
+        0,
+    ))?;
+    Ok(info)
+}
+
+pub fn fs_format_zirvfs(req: &zirvos_abi::FormatRequest) -> KResult<u64> {
+    to_result(raw_syscall6(
+        Syscall::FsOp,
+        zirvos_abi::FsOp::FormatZirvFs as u64,
+        req as *const zirvos_abi::FormatRequest as u64,
+        0,
+        0,
+        0,
+        0,
+    ))
+}
+
+pub fn fs_format_fat32(req: &zirvos_abi::FormatRequest) -> KResult<u64> {
+    to_result(raw_syscall6(
+        Syscall::FsOp,
+        zirvos_abi::FsOp::FormatFat32 as u64,
+        req as *const zirvos_abi::FormatRequest as u64,
+        0,
+        0,
+        0,
+        0,
+    ))
+}
+
+pub fn fs_wipe_disk(disk_idx: usize, force: bool) -> KResult<()> {
+    to_result(raw_syscall6(
+        Syscall::FsOp,
+        zirvos_abi::FsOp::WipeDisk as u64,
+        disk_idx as u64,
+        if force { 1 } else { 0 },
+        0,
+        0,
+        0,
+    ))?;
+    Ok(())
+}
+
+pub fn fs_mount_disk(disk_idx: usize) -> KResult<u64> {
+    to_result(raw_syscall6(
+        Syscall::FsOp,
+        zirvos_abi::FsOp::MountDisk as u64,
+        disk_idx as u64,
+        0,
+        0,
+        0,
+        0,
+    ))
+}
+
+pub fn fs_unmount() -> KResult<()> {
+    to_result(raw_syscall6(
+        Syscall::FsOp,
+        zirvos_abi::FsOp::Unmount as u64,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ))?;
+    Ok(())
+}
+
+pub fn fs_part_init_gpt(disk_idx: usize, force: bool) -> KResult<()> {
+    to_result(raw_syscall6(
+        Syscall::FsOp,
+        zirvos_abi::FsOp::PartInitGpt as u64,
+        disk_idx as u64,
+        if force { 1 } else { 0 },
+        0,
+        0,
+        0,
+    ))?;
+    Ok(())
+}
+
+pub fn fs_part_list(disk_idx: usize, out: &mut [zirvos_abi::PartitionRecord]) -> KResult<usize> {
+    let n = to_result(raw_syscall6(
+        Syscall::FsOp,
+        zirvos_abi::FsOp::PartList as u64,
+        disk_idx as u64,
+        out.as_mut_ptr() as u64,
+        out.len() as u64,
+        0,
+        0,
+    ))?;
+    Ok(n as usize)
+}
+
+pub fn fs_part_add(req: &zirvos_abi::PartAddRequest) -> KResult<u32> {
+    let idx = to_result(raw_syscall6(
+        Syscall::FsOp,
+        zirvos_abi::FsOp::PartAdd as u64,
+        req as *const zirvos_abi::PartAddRequest as u64,
+        0,
+        0,
+        0,
+        0,
+    ))?;
+    Ok(idx as u32)
+}
+
+pub fn fs_disk_bench(disk_idx: usize) -> KResult<zirvos_abi::DiskBenchResult> {
+    let mut res = zirvos_abi::DiskBenchResult::default();
+    to_result(raw_syscall6(
+        Syscall::FsOp,
+        zirvos_abi::FsOp::DiskBench as u64,
+        disk_idx as u64,
+        &mut res as *mut zirvos_abi::DiskBenchResult as u64,
+        0,
+        0,
+        0,
+    ))?;
+    Ok(res)
+}

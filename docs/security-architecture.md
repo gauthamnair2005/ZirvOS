@@ -46,6 +46,12 @@ ZirvOS eliminates classic POSIX confused-deputy attack classes (arbitrary path t
 Because **ZirvNet v1.0** parses untrusted network frames inside Ring-0, every protocol module in `crates/zirvos-kernel/src/zirvnet/` enforces defensive parsing invariants:
 
 - **Zero-Panic Slice Bounds Checking:** Every Ethernet II, ARP, IPv4, ICMPv4, UDP, DHCPv4, DNS, and TCP parser validates minimum header length, `IHL` / data-offset bounds, and payload lengths using safe Rust slicing (`get()` / explicit length checks) before reading fields, silently dropping malformed or truncated packets.
+
+### ZirvFS v1.0 Data Integrity & Storage Safety Guarantees
+- **End-to-End Bit-Rot Detection &amp; Self-Healing:** Every 4 KiB CoW block is verified via Castagnoli CRC32C on read and scrub; `Mirror2` cross-zone replicas and `ParityRaidZ` 3+1 XOR stripes automatically reconstruct and CoW-heal corrupted blocks before returning data to Ring-3.
+- **Cryptographic Merkle Trees:** File versions and whole-filesystem commit snapshots carry FIPS 180-4 SHA-256 digests (`root_merkle`) anchored inside the CRC32C-verified 4-way Uberblock ring.
+- **Foreign Disk Write Protection:** `drivers/ahci.rs` refuses DMA writes (`Status::AccessDenied`) to any physical SATA disk that does not carry an explicit `ZIRVFS1\0` superblock signature on sector 0, preventing accidental overwrite of host/UEFI partitions.
+- **Path Sanitization:** `ZirvFsVolume::normalize_path()` strictly rejects `..` traversal segments, backslashes, empty paths, and oversized paths before accessing any inode.
 - **Checksum Verification:** Validates IPv4 header checksums and RFC 768/793 pseudo-header transport checksums.
 - **DNS Pointer Compression Loop Protection (`dns.rs`):** Limits DNS label decompression jump depth and offsets to prevent infinite-loop DoS from maliciously crafted RFC 1035 compression pointers.
 - **Fixed-Capacity Aging Tables:** The ARP Neighbor Table (32 entries, aging `Reachable → Stale`), DNS TTL cache (32 entries, TTL-bounded), and CIDR Routing Table use fixed-cap structures so network floods cannot exhaust kernel heap memory.

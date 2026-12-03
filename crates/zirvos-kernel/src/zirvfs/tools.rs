@@ -1,0 +1,822 @@
+//! Disk Formatting, Partitioning (UEFI GPT & MBR), Filesystem Probing (`blkid`/`lsblk`)
+//! & Raw Block Benchmarking Tools for **ZirvOS** (`#![no_std]`, zero external crates).
+
+use alloc::vec;
+use alloc::vec::Vec;
+use super::checksum::crc32_ieee;
+use super::superblock::Uberblock;
+use crate::drivers::storage::{self, StorageMediaKind, BLOCK_SIZE, SECTORS_PER_BLOCK, SECTOR_SIZE};
+use crate::sched;
+use zirvos_abi::status::{KResult, Status};
+use zirvos_abi::{
+    DiskBenchResult, DiskProbeInfo, FormatRequest, FsMediaProfile, FsRedundancy, PartAddRequest,
+    PartitionRecord,
+};
+
+// Mixed-endian UEFI GPT Type GUIDs
+const GUID_ZIRVFS: [u8; 16] = [
+    0x56, 0x52, 0x49, 0x5A, 0x53, 0x46, 0x4F, 0x43, 0x57, 0x31, 0x5A, 0x49, 0x52, 0x56, 0x4F, 0x53,
+];
+const GUID_ESP: [u8; 16] = [
+    0x28, 0x73, 0x2A, 0xC1, 0x1F, 0xF8, 0xD2, 0x11, 0xBA, 0x4B, 0x00, 0xA0, 0xC9, 0x3E, 0xC9, 0x3B,
+];
+const GUID_BASIC_DATA: [u8; 16] = [
+    0xA2, 0xA0, 0xD0, 0xEB, 0xE5, 0xB9, 0x33, 0x44, 0x87, 0xC0, 0x68, 0xB6, 0xB7, 0x26, 0x99, 0xC7,
+];
+const GUID_LINUX_FS: [u8; 16] = [
+    0xAF, 0x3D, 0xC6, 0x0F, 0x83, 0x84, 0x72, 0x47, 0x8E, 0x79, 0x3D, 0x69, 0xD8, 0x47, 0x7D, 0xE4,
+];
+
+fn copy_fixed<const N: usize>(s: &str) -> [u8; N] {
+    let mut out = [0u8; N];
+    let b = s.as_bytes();
+    let n = b.len().min(N);
+    out[..n].copy_from_slice(&b[..n]);
+    out
+}
+
+fn trim_cstr(bytes: &[u8]) -> &str {
+    let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
+    core::str::from_utf8(&bytes[..end]).unwrap_or("").trim()
+}
+
+fn read_u32_le(b: &[u8], off: usize) -> u32 {
+    u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
+}
+
+fn read_u64_le(b: &[u8], off: usize) -> u64 {
+    u64::from_le_bytes([
+        b[off],
+        b[off + 1],
+        b[off + 2],
+        b[off + 3],
+        b[off + 4],
+        b[off + 5],
+        b[off + 6],
+        b[off + 7],
+    ])
+}
+
+/// Detect whether `disk_idx` appears to hold the live UEFI Boot ESP (e.g. QEMU VVFAT or EFI partition).
+fn detect_boot_esp(disk_idx: usize, sec0: &[u8; SECTOR_SIZE], sec1: &[u8; SECTOR_SIZE]) -> bool {
+    // Live RAM disk (disk 0) is never the firmware boot media
+    if disk_idx == 0 {
+        return false;
+    }
+    // Check QEMU VVFAT / EFI OEM or FAT volume label on LBA 0
+    if let Ok(oem) = core::str::from_utf8(&sec0[3..11]) {
+        if oem.contains("QEMU") || oem.contains("MKDOS") {
+            return true;
+        }
+    }
+    if &sec0[82..87] == b"FAT32" {
+        if let Ok(lbl) = core::str::from_utf8(&sec0[71..82]) {
+            if lbl.contains("QEMU") || lbl.contains("ZIRVOS") || lbl.contains("EFI") {
+                return true;
+            }
+        }
+    }
+    if &sec0[54..59] == b"FAT16" {
+        if let Ok(lbl) = core::str::from_utf8(&sec0[43..54]) {
+            if lbl.contains("QEMU") || lbl.contains("ZIRVOS") || lbl.contains("EFI") {
+                return true;
+            }
+        }
+    }
+    // Check MBR partition 0 FAT/EFI boot signature
+    if sec0[510] == 0x55 && sec0[511] == 0xAA {
+        let p0_type = sec0[446 + 4];
+        let p0_lba = read_u32_le(sec0, 446 + 8) as u64;
+        if p0_type == 0xEF {
+            return true;
+        }
+        if (p0_type == 0x0B || p0_type == 0x0C || p0_type == 0x06) && p0_lba > 0 {
+            let mut vbr = [0u8; SECTOR_SIZE];
+            if storage::read_sector(disk_idx, p0_lba, &mut vbr).is_ok() {
+                if let Ok(oem) = core::str::from_utf8(&vbr[3..11]) {
+                    if oem.contains("QEMU") {
+                        return true;
+                    }
+                }
+                if let Ok(lbl) = core::str::from_utf8(&vbr[43..54]) {
+                    if lbl.contains("QEMU") || lbl.contains("ZIRVOS") {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    // Check GPT header + first 4 entries for EFI System Partition GUID
+    if &sec1[0..8] == b"EFI PART" {
+        let mut ent = [0u8; SECTOR_SIZE];
+        if storage::read_sector(disk_idx, 2, &mut ent).is_ok() {
+            for e in 0..4 {
+                if ent[e * 128..e * 128 + 16] == GUID_ESP {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Probe block device `disk_idx` for media traits, filesystem signature, Uberblock ring & partitions.
+pub fn probe_disk(disk_idx: usize) -> KResult<DiskProbeInfo> {
+    let (name, sectors, media_kind, read_only) =
+        storage::disk_summary(disk_idx).ok_or(Status::NotFound)?;
+
+    let mut info = DiskProbeInfo::default();
+    info.disk_index = disk_idx as u32;
+    info.sector_size = SECTOR_SIZE as u32;
+    info.sector_count = sectors;
+    info.capacity_bytes = sectors.saturating_mul(SECTOR_SIZE as u64);
+    info.read_only = if read_only { 1 } else { 0 };
+    info.disk_name = copy_fixed::<16>(&name);
+
+    match media_kind {
+        StorageMediaKind::RamVolume => {
+            info.media_kind = 0;
+            info.trim_supported = 1;
+            info.disk_rpm = 0;
+        }
+        StorageMediaKind::SsdFlash { trim_supported } => {
+            info.media_kind = 1;
+            info.trim_supported = if trim_supported { 1 } else { 0 };
+            info.disk_rpm = 0;
+        }
+        StorageMediaKind::HddRotational { rpm } => {
+            info.media_kind = 2;
+            info.trim_supported = 0;
+            info.disk_rpm = rpm;
+        }
+    }
+
+    let cur_fs = super::info();
+    if cur_fs.mounted != 0 && cur_fs.disk_index == disk_idx as u32 {
+        info.is_mounted_zirvfs = 1;
+    }
+
+    let mut sec0 = [0u8; SECTOR_SIZE];
+    let mut sec1 = [0u8; SECTOR_SIZE];
+    let _ = storage::read_sector(disk_idx, 0, &mut sec0);
+    if sectors > 1 {
+        let _ = storage::read_sector(disk_idx, 1, &mut sec1);
+    }
+
+    info.is_boot_esp = if detect_boot_esp(disk_idx, &sec0, &sec1) {
+        1
+    } else {
+        0
+    };
+
+    // 1. Check 4-way ZirvFS v1.0 Uberblock Ring
+    let raw_blocks = (sectors / SECTORS_PER_BLOCK).min(16384);
+    let mut valid_ubs = 0u8;
+    let mut best_ub: Option<Uberblock> = None;
+    if raw_blocks >= 16 {
+        let slots = Uberblock::slot_blocks(raw_blocks);
+        let mut blk_buf = [0u8; BLOCK_SIZE];
+        for &b in &slots {
+            if storage::read_block(disk_idx, b, &mut blk_buf).is_ok() {
+                if let Some(ub) = Uberblock::decode(&blk_buf) {
+                    valid_ubs += 1;
+                    if best_ub.map(|x| ub.txg > x.txg).unwrap_or(true) {
+                        best_ub = Some(ub);
+                    }
+                }
+            }
+        }
+    }
+
+    if let Some(ub) = best_ub {
+        info.uberblocks_valid = valid_ubs;
+        info.txg = ub.txg;
+        info.fs_kind = copy_fixed::<16>("ZirvFS v1.0");
+        info.part_table = copy_fixed::<8>("ZFS-UB");
+        info.label = ub.volume_label;
+        info.uuid_prefix.copy_from_slice(&ub.root_merkle[0..8]);
+        return Ok(info);
+    }
+
+    // 2. Check UEFI GPT
+    if &sec1[0..8] == b"EFI PART" {
+        info.part_table = copy_fixed::<8>("GPT");
+        info.fs_kind = copy_fixed::<16>("GPT-Disk");
+        info.uuid_prefix.copy_from_slice(&sec1[56..64]);
+        let parts = list_partitions(disk_idx, 32).unwrap_or_default();
+        info.part_count = parts.len().min(255) as u8;
+        if let Some(first) = parts.first() {
+            let tn = trim_cstr(&first.type_name);
+            if !tn.is_empty() {
+                info.label = copy_fixed::<24>(trim_cstr(&first.name));
+            }
+        }
+        return Ok(info);
+    }
+
+    // 3. Check FAT32 / FAT16 VBR on LBA 0
+    if sec0[510] == 0x55 && sec0[511] == 0xAA {
+        if &sec0[82..87] == b"FAT32" {
+            info.part_table = copy_fixed::<8>("VBR");
+            info.fs_kind = copy_fixed::<16>("FAT32");
+            let lbl = core::str::from_utf8(&sec0[71..82]).unwrap_or("NO NAME").trim();
+            info.label = copy_fixed::<24>(lbl);
+            info.uuid_prefix[0..4].copy_from_slice(&sec0[67..71]);
+            return Ok(info);
+        }
+        if &sec0[54..59] == b"FAT16" || &sec0[54..59] == b"FAT12" {
+            info.part_table = copy_fixed::<8>("VBR");
+            info.fs_kind = copy_fixed::<16>("FAT16");
+            let lbl = core::str::from_utf8(&sec0[43..54]).unwrap_or("NO NAME").trim();
+            info.label = copy_fixed::<24>(lbl);
+            info.uuid_prefix[0..4].copy_from_slice(&sec0[39..43]);
+            return Ok(info);
+        }
+
+        // Classic MBR
+        info.part_table = copy_fixed::<8>("MBR");
+        let parts = list_partitions(disk_idx, 4).unwrap_or_default();
+        info.part_count = parts.len() as u8;
+        if info.is_boot_esp != 0 {
+            info.fs_kind = copy_fixed::<16>("UEFI-ESP");
+            info.label = copy_fixed::<24>("ZIRVOS-BOOT");
+        } else if !parts.is_empty() {
+            info.fs_kind = copy_fixed::<16>("MBR-Parts");
+        } else {
+            info.fs_kind = copy_fixed::<16>("MBR-Empty");
+        }
+        return Ok(info);
+    }
+
+    info.part_table = copy_fixed::<8>("None");
+    info.fs_kind = copy_fixed::<16>("Raw/Unformatted");
+    Ok(info)
+}
+
+fn guard_boot_esp(disk_idx: usize, force: bool) -> KResult<()> {
+    if force {
+        return Ok(());
+    }
+    let probe = probe_disk(disk_idx)?;
+    if probe.is_boot_esp != 0 {
+        return Err(Status::AccessDenied);
+    }
+    Ok(())
+}
+
+/// Wipe MBR, GPT, and ZirvFS superblock headers from `disk_idx` & discard freed blocks.
+pub fn wipe_disk(disk_idx: usize, force: bool) -> KResult<()> {
+    guard_boot_esp(disk_idx, force)?;
+    let (_, sectors, _, _) = storage::disk_summary(disk_idx).ok_or(Status::NotFound)?;
+
+    // Unmount if this disk is the currently mounted ZirvFS volume
+    let cur = super::info();
+    if cur.mounted != 0 && cur.disk_index == disk_idx as u32 {
+        let _ = super::unmount();
+    }
+
+    storage::set_disk_writable(disk_idx, true)?;
+    let zero_sec = [0u8; SECTOR_SIZE];
+    let head_end = 34u64.min(sectors);
+    for lba in 0..head_end {
+        storage::write_sector(disk_idx, lba, &zero_sec)?;
+    }
+    let tail_start = sectors.saturating_sub(34);
+    for lba in tail_start..sectors {
+        storage::write_sector(disk_idx, lba, &zero_sec)?;
+    }
+    // Also clear inner capped ZirvFS uberblock slots if disk > 64 MiB
+    let capped_blocks = (sectors / SECTORS_PER_BLOCK).min(16384);
+    if capped_blocks >= 16 {
+        let zero_blk = [0u8; BLOCK_SIZE];
+        for &b in &Uberblock::slot_blocks(capped_blocks) {
+            let _ = storage::write_block(disk_idx, b, &zero_blk);
+        }
+    }
+    storage::flush_disk(disk_idx)?;
+    Ok(())
+}
+
+/// Format `disk_idx` as **ZirvFS v1.0** with custom label, redundancy & media profile,
+/// writing all 4 mirrored Uberblock slots and optionally mounting it live.
+pub fn format_zirvfs(req: &FormatRequest) -> KResult<u64> {
+    let disk_idx = req.disk_index as usize;
+    let force = (req.flags & 0x01) != 0;
+    let mount_after = (req.flags & 0x02) != 0;
+    guard_boot_esp(disk_idx, force)?;
+
+    let (_, sectors, media_kind, _) = storage::disk_summary(disk_idx).ok_or(Status::NotFound)?;
+    let total_blocks = (sectors / SECTORS_PER_BLOCK).min(16384);
+    if total_blocks < 32 {
+        return Err(Status::OutOfMemory);
+    }
+
+    let redundancy = FsRedundancy::from_u64(req.redundancy as u64).unwrap_or(FsRedundancy::Mirror2);
+    let profile = if req.media_profile == 255 {
+        match media_kind {
+            StorageMediaKind::HddRotational { .. } => FsMediaProfile::HddRotational,
+            StorageMediaKind::SsdFlash { .. } => FsMediaProfile::SsdFlash,
+            StorageMediaKind::RamVolume => FsMediaProfile::Hybrid,
+        }
+    } else {
+        FsMediaProfile::from_u64(req.media_profile as u64).unwrap_or(FsMediaProfile::Hybrid)
+    };
+
+    let lbl_str = trim_cstr(&req.label);
+    let label = if lbl_str.is_empty() {
+        "ZirvFS-Vol"
+    } else {
+        lbl_str
+    };
+
+    // Unmount if formatting the currently active disk
+    let cur = super::info();
+    if cur.mounted != 0 && cur.disk_index == disk_idx as u32 {
+        let _ = super::unmount();
+    }
+
+    storage::set_disk_writable(disk_idx, true)?;
+
+    // Clear old header regions cleanly
+    let zero_blk = [0u8; BLOCK_SIZE];
+    for &b in &Uberblock::slot_blocks(total_blocks) {
+        storage::write_block(disk_idx, b, &zero_blk)?;
+    }
+
+    // Write fresh 4-way mirrored ZIRVFS1 Uberblock ring (all 4 slots valid!)
+    let ub = Uberblock {
+        version: super::superblock::ZIRVFS_FORMAT_VER,
+        txg: 1,
+        total_blocks,
+        active_commit_id: 0,
+        redundancy: redundancy as u8,
+        media_profile: profile as u8,
+        root_merkle: [0; 32],
+        active_branch: copy_fixed::<24>("main"),
+        volume_label: copy_fixed::<24>(label),
+    };
+    let encoded = ub.encode();
+    for &b in &Uberblock::slot_blocks(total_blocks) {
+        storage::write_block(disk_idx, b, &encoded)?;
+    }
+    storage::flush_disk(disk_idx)?;
+
+    if mount_after {
+        super::mount_formatted(disk_idx, label, redundancy, profile)
+    } else {
+        Ok(1)
+    }
+}
+
+/// Format `disk_idx` as a spec-compliant **FAT32** filesystem (VBR + Backup VBR + FSInfo + FAT1/FAT2 + Root Label).
+pub fn format_fat32(req: &FormatRequest) -> KResult<u64> {
+    let disk_idx = req.disk_index as usize;
+    let force = (req.flags & 0x01) != 0;
+    guard_boot_esp(disk_idx, force)?;
+
+    let (_, sectors, _, _) = storage::disk_summary(disk_idx).ok_or(Status::NotFound)?;
+    if sectors < 4096 {
+        return Err(Status::OutOfMemory);
+    }
+
+    let cur = super::info();
+    if cur.mounted != 0 && cur.disk_index == disk_idx as u32 {
+        let _ = super::unmount();
+    }
+
+    storage::set_disk_writable(disk_idx, true)?;
+
+    // Wipe previous ZirvFS / GPT headers so blkid sees clean FAT32
+    let zero_sec = [0u8; SECTOR_SIZE];
+    let capped_blocks = (sectors / SECTORS_PER_BLOCK).min(16384);
+    if capped_blocks >= 16 {
+        let zero_blk = [0u8; BLOCK_SIZE];
+        for &b in &Uberblock::slot_blocks(capped_blocks) {
+            let _ = storage::write_block(disk_idx, b, &zero_blk);
+        }
+    }
+
+    let total_sectors = sectors.min(u32::MAX as u64) as u32;
+    let reserved_sectors: u16 = 32;
+    let num_fats: u8 = 2;
+    let sectors_per_cluster: u8 = if total_sectors >= 524_288 { 8 } else { 1 };
+    let approx_clusters = total_sectors.saturating_sub(reserved_sectors as u32) / (sectors_per_cluster as u32);
+    let fat_size_sectors: u32 = ((approx_clusters * 4) + 511) / 512;
+    let data_start_lba = (reserved_sectors as u32) + (num_fats as u32) * fat_size_sectors;
+    let data_sectors = total_sectors.saturating_sub(data_start_lba);
+    let total_clusters = data_sectors / (sectors_per_cluster as u32);
+    if total_clusters < 16 {
+        return Err(Status::OutOfMemory);
+    }
+
+    // Build 11-byte uppercase FAT volume label
+    let raw_lbl = trim_cstr(&req.label);
+    let lbl_src = if raw_lbl.is_empty() { "ZIRVOSFAT32" } else { raw_lbl };
+    let mut fat_lbl = [b' '; 11];
+    for (i, b) in lbl_src.bytes().take(11).enumerate() {
+        fat_lbl[i] = b.to_ascii_uppercase();
+    }
+
+    // Deterministic volume serial derived from monotonic clock
+    let vol_id = (sched::monotonic_ns() as u32) ^ 0x5A56_3332;
+
+    // LBA 0: FAT32 VBR (BPB + Extended BPB)
+    let mut vbr = [0u8; SECTOR_SIZE];
+    vbr[0] = 0xEB;
+    vbr[1] = 0x58;
+    vbr[2] = 0x90;
+    vbr[3..11].copy_from_slice(b"ZIRVOS  ");
+    vbr[11..13].copy_from_slice(&(SECTOR_SIZE as u16).to_le_bytes());
+    vbr[13] = sectors_per_cluster;
+    vbr[14..16].copy_from_slice(&reserved_sectors.to_le_bytes());
+    vbr[16] = num_fats;
+    vbr[21] = 0xF8; // Fixed disk media descriptor
+    vbr[24..26].copy_from_slice(&63u16.to_le_bytes()); // Sectors per track
+    vbr[26..28].copy_from_slice(&255u16.to_le_bytes()); // Heads
+    vbr[32..36].copy_from_slice(&total_sectors.to_le_bytes());
+    vbr[36..40].copy_from_slice(&fat_size_sectors.to_le_bytes());
+    vbr[44..48].copy_from_slice(&2u32.to_le_bytes()); // Root dir cluster = 2
+    vbr[48..50].copy_from_slice(&1u16.to_le_bytes()); // FSInfo sector = 1
+    vbr[50..52].copy_from_slice(&6u16.to_le_bytes()); // Backup boot sector = 6
+    vbr[64] = 0x80; // Drive number
+    vbr[66] = 0x29; // Extended boot signature
+    vbr[67..71].copy_from_slice(&vol_id.to_le_bytes());
+    vbr[71..82].copy_from_slice(&fat_lbl);
+    vbr[82..90].copy_from_slice(b"FAT32   ");
+    vbr[510] = 0x55;
+    vbr[511] = 0xAA;
+
+    // LBA 1: FAT32 FSInfo sector
+    let mut fsinfo = [0u8; SECTOR_SIZE];
+    fsinfo[0..4].copy_from_slice(&0x4161_5252u32.to_le_bytes()); // RRaA
+    fsinfo[484..488].copy_from_slice(&0x6141_7272u32.to_le_bytes()); // rrAa
+    let free_clusters = total_clusters.saturating_sub(1);
+    fsinfo[488..492].copy_from_slice(&free_clusters.to_le_bytes());
+    fsinfo[492..496].copy_from_slice(&3u32.to_le_bytes()); // Next free cluster hint
+    fsinfo[510] = 0x55;
+    fsinfo[511] = 0xAA;
+
+    // Write reserved area + VBR + FSInfo + Backup VBR
+    for s in 0..(reserved_sectors as u64) {
+        storage::write_sector(disk_idx, s, &zero_sec)?;
+    }
+    storage::write_sector(disk_idx, 0, &vbr)?;
+    storage::write_sector(disk_idx, 1, &fsinfo)?;
+    storage::write_sector(disk_idx, 6, &vbr)?;
+
+    // Initialize FAT1 and FAT2 (first 16 sectors zeroed + reserved cluster entries 0,1,2)
+    let mut fat0 = [0u8; SECTOR_SIZE];
+    fat0[0..4].copy_from_slice(&0x0FFF_FFF8u32.to_le_bytes()); // Media descriptor
+    fat0[4..8].copy_from_slice(&0x0FFF_FFFFu32.to_le_bytes()); // EOC
+    fat0[8..12].copy_from_slice(&0x0FFF_FFFFu32.to_le_bytes()); // Root cluster 2 EOC
+
+    for f in 0..(num_fats as u64) {
+        let fat_lba = (reserved_sectors as u64) + f * (fat_size_sectors as u64);
+        let clear_secs = (fat_size_sectors as u64).min(32);
+        for s in 1..clear_secs {
+            storage::write_sector(disk_idx, fat_lba + s, &zero_sec)?;
+        }
+        storage::write_sector(disk_idx, fat_lba, &fat0)?;
+    }
+
+    // Write Root Directory Cluster 2 with Volume Label entry (ATTR_VOLUME_ID = 0x08)
+    let mut root_sec = [0u8; SECTOR_SIZE];
+    root_sec[0..11].copy_from_slice(&fat_lbl);
+    root_sec[11] = 0x08;
+    for s in 0..(sectors_per_cluster as u64) {
+        storage::write_sector(
+            disk_idx,
+            (data_start_lba as u64) + s,
+            if s == 0 { &root_sec } else { &zero_sec },
+        )?;
+    }
+    storage::flush_disk(disk_idx)?;
+    Ok(total_clusters as u64)
+}
+
+/// Write a UEFI-compliant Protective MBR + Primary & Backup GPT Headers + Partition Entry Arrays.
+fn write_gpt_tables(disk_idx: usize, sectors: u64, disk_guid: [u8; 16], entries_bytes: &[u8]) -> KResult<()> {
+    let part_crc = crc32_ieee(entries_bytes);
+    let first_usable = 34u64;
+    let last_usable = sectors.saturating_sub(34);
+    let backup_lba = sectors - 1;
+    let backup_entries_lba = sectors - 33;
+
+    // 1. Protective MBR at LBA 0
+    let mut pmbr = [0u8; SECTOR_SIZE];
+    pmbr[446 + 4] = 0xEE; // GPT Protective Partition
+    pmbr[446 + 8..446 + 12].copy_from_slice(&1u32.to_le_bytes());
+    let pmbr_secs = (sectors - 1).min(u32::MAX as u64) as u32;
+    pmbr[446 + 12..446 + 16].copy_from_slice(&pmbr_secs.to_le_bytes());
+    pmbr[510] = 0x55;
+    pmbr[511] = 0xAA;
+    storage::write_sector(disk_idx, 0, &pmbr)?;
+
+    // Helper to build primary or backup GPT header
+    let build_hdr = |my_lba: u64, alt_lba: u64, ent_lba: u64| -> [u8; SECTOR_SIZE] {
+        let mut h = [0u8; SECTOR_SIZE];
+        h[0..8].copy_from_slice(b"EFI PART");
+        h[8..12].copy_from_slice(&0x0001_0000u32.to_le_bytes()); // Rev 1.0
+        h[12..16].copy_from_slice(&92u32.to_le_bytes()); // Header size
+        h[24..32].copy_from_slice(&my_lba.to_le_bytes());
+        h[32..40].copy_from_slice(&alt_lba.to_le_bytes());
+        h[40..48].copy_from_slice(&first_usable.to_le_bytes());
+        h[48..56].copy_from_slice(&last_usable.to_le_bytes());
+        h[56..72].copy_from_slice(&disk_guid);
+        h[72..80].copy_from_slice(&ent_lba.to_le_bytes());
+        h[80..84].copy_from_slice(&128u32.to_le_bytes()); // 128 partition entries
+        h[84..88].copy_from_slice(&128u32.to_le_bytes()); // 128 bytes each
+        h[88..92].copy_from_slice(&part_crc.to_le_bytes());
+        let h_crc = crc32_ieee(&h[0..92]);
+        h[16..20].copy_from_slice(&h_crc.to_le_bytes());
+        h
+    };
+
+    // 2. Write Primary & Backup Partition Entry Arrays (32 sectors = 16,384 bytes)
+    let mut sec = [0u8; SECTOR_SIZE];
+    for s in 0..32usize {
+        let off = s * SECTOR_SIZE;
+        sec.copy_from_slice(&entries_bytes[off..off + SECTOR_SIZE]);
+        storage::write_sector(disk_idx, 2 + s as u64, &sec)?;
+        storage::write_sector(disk_idx, backup_entries_lba + s as u64, &sec)?;
+    }
+
+    // 3. Write Primary & Backup GPT Headers
+    let pri_hdr = build_hdr(1, backup_lba, 2);
+    let bak_hdr = build_hdr(backup_lba, 1, backup_entries_lba);
+    storage::write_sector(disk_idx, 1, &pri_hdr)?;
+    storage::write_sector(disk_idx, backup_lba, &bak_hdr)?;
+    storage::flush_disk(disk_idx)?;
+    Ok(())
+}
+
+/// Initialize a fresh UEFI GPT partition table on `disk_idx`.
+pub fn part_init_gpt(disk_idx: usize, force: bool) -> KResult<()> {
+    guard_boot_esp(disk_idx, force)?;
+    let (_, sectors, _, _) = storage::disk_summary(disk_idx).ok_or(Status::NotFound)?;
+    if sectors < 256 {
+        return Err(Status::OutOfMemory);
+    }
+
+    let cur = super::info();
+    if cur.mounted != 0 && cur.disk_index == disk_idx as u32 {
+        let _ = super::unmount();
+    }
+
+    storage::set_disk_writable(disk_idx, true)?;
+
+    // Generate unique deterministic disk GUID from clock + disk index
+    let ts = sched::monotonic_ns();
+    let mut guid = [0u8; 16];
+    guid[0..8].copy_from_slice(&ts.to_le_bytes());
+    guid[8..16].copy_from_slice(&(0x5A49_5256_0000_0000u64 | (disk_idx as u64)).to_le_bytes());
+    guid[6] = (guid[6] & 0x0F) | 0x40; // UUIDv4 version nibble
+    guid[8] = (guid[8] & 0x3F) | 0x80; // RFC 4122 variant
+
+    let empty_entries = vec![0u8; 32 * SECTOR_SIZE];
+    write_gpt_tables(disk_idx, sectors, guid, &empty_entries)
+}
+
+fn classify_gpt_guid(g: &[u8]) -> (u8, &'static str) {
+    if g == GUID_ZIRVFS {
+        (1, "ZirvFS Data")
+    } else if g == GUID_ESP {
+        (2, "EFI System")
+    } else if g == GUID_BASIC_DATA {
+        (3, "Basic Data/FAT32")
+    } else if g == GUID_LINUX_FS {
+        (4, "Linux FS")
+    } else {
+        (0, "Unknown GPT")
+    }
+}
+
+/// Parse GPT (or fallback MBR) partitions on `disk_idx`.
+pub fn list_partitions(disk_idx: usize, max: usize) -> KResult<Vec<PartitionRecord>> {
+    let (_, sectors, _, _) = storage::disk_summary(disk_idx).ok_or(Status::NotFound)?;
+    let mut sec0 = [0u8; SECTOR_SIZE];
+    let mut sec1 = [0u8; SECTOR_SIZE];
+    storage::read_sector(disk_idx, 0, &mut sec0)?;
+    if sectors > 1 {
+        let _ = storage::read_sector(disk_idx, 1, &mut sec1);
+    }
+
+    let mut out = Vec::new();
+
+    // GPT mode
+    if &sec1[0..8] == b"EFI PART" {
+        let ent_lba = read_u64_le(&sec1, 72);
+        let num_ent = read_u32_le(&sec1, 80).min(128) as usize;
+        let mut sec = [0u8; SECTOR_SIZE];
+        for i in 0..num_ent {
+            if out.len() >= max {
+                break;
+            }
+            if i % 4 == 0 {
+                if storage::read_sector(disk_idx, ent_lba + (i / 4) as u64, &mut sec).is_err() {
+                    break;
+                }
+            }
+            let off = (i % 4) * 128;
+            let type_guid = &sec[off..off + 16];
+            if type_guid.iter().all(|&b| b == 0) {
+                continue;
+            }
+            let start_lba = read_u64_le(&sec, off + 32);
+            let end_lba = read_u64_le(&sec, off + 40);
+            let (kind, tname) = classify_gpt_guid(type_guid);
+
+            // Decode UTF-16LE partition name (bytes 56..128) to ASCII
+            let mut pname = [0u8; 32];
+            for ch in 0..32 {
+                let lo = sec[off + 56 + ch * 2];
+                let hi = sec[off + 56 + ch * 2 + 1];
+                if lo == 0 && hi == 0 {
+                    break;
+                }
+                pname[ch] = if hi == 0 && (0x20..=0x7E).contains(&lo) { lo } else { b'?' };
+            }
+
+            out.push(PartitionRecord {
+                index: (i + 1) as u32,
+                kind,
+                is_gpt: 1,
+                bootable: if kind == 2 { 1 } else { 0 },
+                _pad: 0,
+                start_lba,
+                end_lba,
+                sectors: end_lba.saturating_sub(start_lba).saturating_add(1),
+                type_name: copy_fixed::<20>(tname),
+                name: pname,
+            });
+        }
+        return Ok(out);
+    }
+
+    // Classic MBR fallback
+    if sec0[510] == 0x55 && sec0[511] == 0xAA {
+        for i in 0..4 {
+            if out.len() >= max {
+                break;
+            }
+            let off = 446 + i * 16;
+            let ptype = sec0[off + 4];
+            let start_lba = read_u32_le(&sec0, off + 8) as u64;
+            let count = read_u32_le(&sec0, off + 12) as u64;
+            if ptype == 0 || count == 0 {
+                continue;
+            }
+            let (kind, tname) = match ptype {
+                0x5A => (1, "ZirvFS MBR"),
+                0xEF => (2, "EFI System"),
+                0x0B | 0x0C => (3, "FAT32 LBA"),
+                0x06 | 0x0E => (3, "FAT16 LBA"),
+                0x83 => (4, "Linux"),
+                0xEE => (0, "GPT Protective"),
+                _ => (0, "MBR Partition"),
+            };
+            out.push(PartitionRecord {
+                index: (i + 1) as u32,
+                kind,
+                is_gpt: 0,
+                bootable: if sec0[off] == 0x80 { 1 } else { 0 },
+                _pad: 0,
+                start_lba,
+                end_lba: start_lba.saturating_add(count).saturating_sub(1),
+                sectors: count,
+                type_name: copy_fixed::<20>(tname),
+                name: copy_fixed::<32>(tname),
+            });
+        }
+    }
+
+    Ok(out)
+}
+
+/// Append a new aligned GPT partition entry to `req.disk_index` and update both GPT headers' CRC32s.
+pub fn part_add(req: &PartAddRequest) -> KResult<u32> {
+    let disk_idx = req.disk_index as usize;
+    let (_, sectors, _, _) = storage::disk_summary(disk_idx).ok_or(Status::NotFound)?;
+    let mut hdr = [0u8; SECTOR_SIZE];
+    storage::read_sector(disk_idx, 1, &mut hdr)?;
+    if &hdr[0..8] != b"EFI PART" {
+        return Err(Status::BadState);
+    }
+
+    let first_usable = read_u64_le(&hdr, 40).max(34);
+    let last_usable = read_u64_le(&hdr, 48).min(sectors.saturating_sub(34));
+    let mut disk_guid = [0u8; 16];
+    disk_guid.copy_from_slice(&hdr[56..72]);
+
+    let mut entries = vec![0u8; 32 * SECTOR_SIZE];
+    let mut sec = [0u8; SECTOR_SIZE];
+    for s in 0..32usize {
+        storage::read_sector(disk_idx, 2 + s as u64, &mut sec)?;
+        entries[s * SECTOR_SIZE..(s + 1) * SECTOR_SIZE].copy_from_slice(&sec);
+    }
+
+    let mut free_slot: Option<usize> = None;
+    let mut next_start = first_usable;
+    for i in 0..128usize {
+        let off = i * 128;
+        if entries[off..off + 16].iter().all(|&b| b == 0) {
+            if free_slot.is_none() {
+                free_slot = Some(i);
+            }
+            continue;
+        }
+        let end = read_u64_le(&entries, off + 40);
+        if end + 1 > next_start {
+            next_start = end + 1;
+        }
+    }
+
+    let slot = free_slot.ok_or(Status::OutOfRange)?;
+    // Align start LBA to 1 MiB (2048 sectors) on >=64 MiB disks, or 4 KiB (8 sectors) on smaller volumes
+    let align = if sectors >= 131_072 { 2048u64 } else { 8u64 };
+    let aligned_start = ((next_start + align - 1) / align) * align;
+    if aligned_start >= last_usable {
+        return Err(Status::OutOfMemory);
+    }
+
+    let req_sectors = if req.size_mib == 0 {
+        last_usable - aligned_start + 1
+    } else {
+        (req.size_mib as u64) * 2048
+    };
+    let end_lba = aligned_start
+        .saturating_add(req_sectors)
+        .saturating_sub(1)
+        .min(last_usable);
+    if end_lba <= aligned_start {
+        return Err(Status::OutOfMemory);
+    }
+
+    let type_guid = match req.kind {
+        1 => GUID_ZIRVFS,
+        2 => GUID_ESP,
+        3 => GUID_BASIC_DATA,
+        4 => GUID_LINUX_FS,
+        _ => return Err(Status::InvalidArg),
+    };
+
+    let off = slot * 128;
+    entries[off..off + 16].copy_from_slice(&type_guid);
+
+    // Unique partition GUID
+    let ts = sched::monotonic_ns().wrapping_add((slot as u64) * 0x9E37_79B9);
+    entries[off + 16..off + 24].copy_from_slice(&ts.to_le_bytes());
+    entries[off + 24..off + 32].copy_from_slice(&(0x5A46_5350_0000_0000u64 | (slot as u64)).to_le_bytes());
+    entries[off + 32..off + 40].copy_from_slice(&aligned_start.to_le_bytes());
+    entries[off + 40..off + 48].copy_from_slice(&end_lba.to_le_bytes());
+
+    let raw_name = trim_cstr(&req.name);
+    let pname = if raw_name.is_empty() {
+        match req.kind {
+            1 => "ZirvFS",
+            2 => "EFI System",
+            3 => "FAT32 Data",
+            _ => "Linux Data",
+        }
+    } else {
+        raw_name
+    };
+    for (ci, b) in pname.bytes().take(32).enumerate() {
+        entries[off + 56 + ci * 2] = b;
+        entries[off + 56 + ci * 2 + 1] = 0;
+    }
+
+    storage::set_disk_writable(disk_idx, true)?;
+    write_gpt_tables(disk_idx, sectors, disk_guid, &entries)?;
+    Ok((slot + 1) as u32)
+}
+
+/// Run a live sequential 4 KiB block-read throughput & IOPS benchmark on `disk_idx`.
+pub fn disk_bench(disk_idx: usize) -> KResult<DiskBenchResult> {
+    let (_, sectors, _, _) = storage::disk_summary(disk_idx).ok_or(Status::NotFound)?;
+    let total_blocks = sectors / SECTORS_PER_BLOCK;
+    if total_blocks == 0 {
+        return Err(Status::OutOfRange);
+    }
+    let blocks_to_read = total_blocks.min(256); // Up to 1 MiB sequential read burst
+    let mut buf = [0u8; BLOCK_SIZE];
+    let start_ns = sched::monotonic_ns();
+    for b in 0..blocks_to_read {
+        storage::read_block(disk_idx, b, &mut buf)?;
+    }
+    let elapsed_ns = sched::monotonic_ns().saturating_sub(start_ns).max(1_000);
+    let elapsed_us = (elapsed_ns / 1_000).max(1);
+    let bytes_read = blocks_to_read * (BLOCK_SIZE as u64);
+    let kib_per_sec = ((bytes_read / 1024) * 1_000_000) / elapsed_us;
+    let iops = ((blocks_to_read * 1_000_000) / elapsed_us) as u32;
+
+    Ok(DiskBenchResult {
+        disk_index: disk_idx as u32,
+        blocks_read: blocks_to_read as u32,
+        bytes_read,
+        elapsed_us,
+        kib_per_sec,
+        iops,
+        _pad: 0,
+    })
+}

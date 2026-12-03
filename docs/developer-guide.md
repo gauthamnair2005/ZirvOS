@@ -191,6 +191,7 @@ Every syscall operating on a handle checks **both** `ObjectType` (`Task`, `Threa
 | `94` | `AudioOp` | `(AudioOp 0..3, a1, a2)` | `0` |
 | `95` | `PowerControl` | `(PowerAction: 1=Reboot, 2=Shutdown)` | *(does not return)* |
 | `96` | `GpuOp` | `(GpuOp: 0=QueryCaps, 1=Submit3D, 2=WaitFence, 3=Blit2D, ...)` | fence ID or bytes |
+| `97` | `FsOp` | `(FsOp 0..19: Info, List, Read, Write, Commit, Branch, Checkout, Rollback, Scrub, WearStats, IoStats, ...)` | op-specific (bytes, version, commit ID, healed count) |
 
 ### Structured `Status` Codes (`crates/zirvos-abi/src/status.rs`)
 `Ok (0)`, `Internal (-1)`, `InvalidArg (-2)`, `InvalidHandle (-3)`, `RightsViolation (-4)`, `WrongType (-5)`, `AccessDenied (-6)`, `OutOfMemory (-7)`, `NotFound (-8)`, `AlreadyExists (-9)`, `WouldBlock (-10)`, `PeerClosed (-11)`, `BufferTooSmall (-12)`, `BadState (-13)`, `TimedOut (-14)`, `NotSupported (-15)`, `BadAddress (-16)`, `OutOfRange (-17)`.
@@ -248,7 +249,27 @@ Located in `crates/zirvos-kernel/src/zirvnet/`:
 
 ---
 
-## 8. ZirvFlux & Zirv3D v2.0 Graphics Internals
+## 8. ZirvFS v1.0 Kernel Filesystem Internals
+
+Located in `crates/zirvos-kernel/src/zirvfs/` and exposed via `Syscall::FsOp` (`crates/zirvos-abi/src/fs.rs`):
+
+| Module | Role | Key Mechanisms |
+| :--- | :--- | :--- |
+| `checksum.rs` | Integrity &amp; Content Addressing | Castagnoli CRC32C (`0x82F63B78`) per 4 KiB block + FIPS 180-4 SHA-256 digests &amp; Merkle trees |
+| `superblock.rs` | Atomic Crash Consistency | 4-way mirrored outer (`0, 1`) + inner (`N-2, N-1`) Uberblock ring rotating per `txg` |
+| `cow.rs` | Copy-on-Write &amp; Platter Zones | 3-zone refcounted allocator (Outer Hot / Mid Replica / Inner Parity &amp; Cold), O(1) snapshots, batched TRIM |
+| `wear.rs` | SSD &amp; Flash Wear Leveling | 64 KiB erase-group counters, Dynamic `min_wear` allocation, Static cold-block migration, WAF &amp; health % |
+| `io_sched.rs` | HDD-Optimized I/O Scheduler | C-LOOK circular elevator LBA sorting, sequential extent coalescing, 64-slot block cache + adaptive read-ahead |
+| `mod.rs` | Redundancy, VCS &amp; Syscalls | `Mirror2` cross-zone ditto blocks, `ParityRaidZ` 3+1 XOR stripe reconstruction, self-healing scrub, commits/branches/rollbacks, live mount/unmount |
+| `tools.rs` | Drive Format, GPT &amp; Probe Tools | Boot-ESP guard, `mkfs.zirvfs`, spec-compliant `mkfs.fat32`, UEFI Protective MBR + Primary/Backup GPT (`crc32_ieee`), `blkid`/`lsblk` probing &amp; raw block bench (`FsOp 20..29`) |
+
+### Storage Driver Integration (`drivers/storage.rs` &amp; `drivers/ahci.rs`)
+- `AhciDisk` reads **ATA IDENTIFY Word 217** (Nominal Media Rotation Rate: `1` = SSD, `0x0401..=0xFFFE` = HDD RPM) and **Word 169 bit 0** (TRIM support) to auto-select `FsMediaProfile::HddRotational` or `FsMediaProfile::SsdFlash`.
+- `WRITE DMA EXT (0x35)` and `FLUSH CACHE EXT (0xEA)` are enabled only on hardware disks carrying a valid `ZIRVFS1\0` signature, keeping foreign disks read-safe by default; when no ZirvFS SATA drive is attached, ZirvFS mounts automatically on `ramblk0` (`Hybrid` profile).
+
+---
+
+## 9. ZirvFlux & Zirv3D v2.0 Graphics Internals
 
 ### ZirvFlux Ring-3 Compositor (`crates/zirv-flux`)
 - Allocates Ring-3 ARGB32 framebuffers backed by a kernel `Vmo` mapped into user space (`Syscall::VmoCreate` + `VmoMap`).

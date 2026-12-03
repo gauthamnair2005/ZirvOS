@@ -179,9 +179,12 @@ Launch **Games** from the desktop or Start menu to open the console-style Game H
 - **Performance:** Live scrolling sparkline graphs for **CPU %**, **Memory Usage**, and **Ethernet RX/TX packets**, plus uptime, display mode, audio status, and kernel thread/driver counts.
 - **Devices:** Dual-column live inspector displaying all **Active Kernel Drivers** and enumerated **Hardware Bus Devices**.
 
-### 📁 Files, 📝 Notes, 🧮 Calculator, 🕒 Clock &amp; 💻 Terminal
-- **Files:** Browse, read, create, and delete typed entries inside Zirvium's non-POSIX `store://` Object Store.
-- **Notes:** Lightweight text notepad backed directly by `store://` objects.
+### 📁 Files (`ZirvFS Explorer`), 📝 Notes, 🧮 Calculator, 🕒 Clock &amp; 💻 Terminal
+- **Files - ZirvFS:** 3-tab desktop explorer powered directly by **ZirvFS v1.0**:
+  - **Explorer:** Browse CoW objects with version badges, preview verified content, create new files, save new immutable revisions (`+ Save v+`), and take instant atomic snapshots.
+  - **Versions:** Inspect whole-filesystem commits, create/switch branches (`main`, `dev`), click any commit to time-travel checkout, or click any file version to execute an O(1) CoW rollback.
+  - **Health &amp; I/O:** Switch Media Optimizer (`HDD` / `SSD` / `Hybrid`) and Redundancy (`Mirror2` / `Parity` / `Single`) live, run **Scrub &amp; Heal**, trigger **Simulate Bit-Rot** to watch real self-healing, and monitor the 8-bucket SSD Wear-Leveling chart + HDD C-LOOK seek-reduction telemetry.
+- **Notes:** Multi-line desktop notepad backed by versioned **ZirvFS** saves (`notes.txt` creates `v1, v2, v3...` automatically!).
 - **Calculator:** Standard desktop calculator with keyboard &amp; button input.
 - **Clock:** Live UTC wall clock with interactive Stopwatch.
 - **Terminal:** Embedded **ZirvShell** window supporting full command history (`↑`/`↓`) and native kernel `Pipe` (`|`) pipelines.
@@ -228,6 +231,40 @@ ZirvShell is a **non-POSIX** structured terminal engine. Pipelines (`|`) run ove
 | `traceroute <ip\|host>` / `tracert` | Live incrementing-TTL ICMP route discovery |
 | `tcpping <ip\|host> [port]` | Real RFC 793 TCP 3-way handshake (`SYN` → `SYN-ACK` / `RST`) with microsecond RTT |
 | `http <host> [path]` / `curl` | Real HTTP/1.1 `GET` over ZirvNet TCP socket (e.g., `http example.com /`) |
+
+### Disk Format, Partitioning & Volume Administration Tools
+
+All disk commands accept either a numeric index (`0`, `1`, `2`) or a device name (`ramblk0`, `sata0`, `sata1`), and enforce an automatic **Boot-ESP Safety Guard** (refusing to overwrite the active UEFI boot drive unless `--force` is passed):
+
+| Command | Description |
+| :--- | :--- |
+| `mkfs.zirvfs <disk> [label] [mirror2\|parity\|single] [hdd\|ssd\|hybrid] [--nomount] [--force]` | Format any block device as **ZirvFS v1.0** (writes 4-way mirrored Uberblock ring and live-mounts at `zirvfs://`) |
+| `mkfs.fat32 <disk> [label] [--force]` | Format a drive as spec-compliant **FAT32** (VBR, Backup VBR, FSInfo, FAT1/FAT2 &amp; root volume label) |
+| `format <disk> <zirvfs\|fat32\|wipe> [opts]` | Unified drive formatting command (`mkfs` alias supported) |
+| `part init <disk> [--force]` | Initialize UEFI Protective MBR + Primary &amp; Backup GPT headers with IEEE CRC32 |
+| `part add <disk> <zirvfs\|esp\|fat32\|linux> <size_mib\|all> [name]` | Append an aligned GPT partition entry (updates Primary &amp; Backup GPT CRCs) |
+| `part list <disk>` | Display parsed GPT or MBR partitions (aliases: `fdisk`, `gdisk`) |
+| `lsblk` | Tree view of all block devices, media/RPM/TRIM flags, detected FS, mountpoints &amp; partitions |
+| `blkid [disk]` | Probe on-disk filesystem type, partition table, label, UUID/Merkle prefix &amp; valid Uberblock count |
+| `df` | Display mounted ZirvFS volume size, used/free space, usage % &amp; CoW shared blocks |
+| `mount <disk>` / `umount` | Live-mount an existing ZirvFS volume or safely flush &amp; unmount `zirvfs://` |
+| `fsck` | Verify all 4 Uberblock slots + run full CRC32C &amp; replica/parity self-healing scrub (`fsck.zirvfs`) |
+| `wipefs <disk> [--force]` | Securely wipe MBR, GPT &amp; ZirvFS superblock headers |
+| `disk bench <disk>` / `disk probe [disk]` | Live sequential 4 KiB block-read throughput (`MiB/s`) &amp; IOPS benchmark or FS probe |
+
+### ZirvFS v1.0 Storage, CoW, Version Control & Self-Healing Commands
+
+| Command | Description |
+| :--- | :--- |
+| `fs info` | Show mounted volume, CoW capacity/shared blocks, TXG, active branch/commit, Merkle root, corruptions &amp; self-healed count |
+| `fs ls [prefix]` | List ZirvFS files/dirs with latest version, version count, size, redundancy policy, and SHA-256 prefix |
+| `fs cat <path>` / `fs write <path> <text>` / `fs rm <path>` / `fs mkdir <path>` | Read (with live CRC32C self-healing), CoW-write immutable `v+1`, remove from working tree, or create directory |
+| `fs commit <msg>` / `fs log` | Create an O(1) refcounted atomic CoW snapshot commit or inspect commit history |
+| `fs branch [name]` / `fs checkout <branch\|commit>` | List/create O(1) CoW branches or switch working tree to any branch or commit ID |
+| `fs versions <path>` / `fs rollback <path> <ver>` | Inspect per-file version chain or O(1) CoW rollback to any historical version |
+| `fs scrub` / `fs corrupt <path>` | Full cryptographic &amp; CRC32C self-healing scrub; inject raw disk bit-rot on a file's primary sector to test live recovery |
+| `fs wear` / `fs io` | Inspect SSD dynamic/static wear-leveling, WAF &amp; TRIM stats, or HDD C-LOOK seek reduction, cache hit rate &amp; platter zones |
+| `fs mode hdd\|ssd\|hybrid` / `fs redundancy mirror2\|parity\|single` / `fs sync` | Switch HDD/SSD media optimizer or redundancy policy live, or flush TXG &amp; Uberblock ring |
 
 ### Object Store (`store://`), Capabilities & Pipeline Stages
 

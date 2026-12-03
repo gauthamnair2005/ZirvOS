@@ -35,7 +35,7 @@
 
   <!-- Header row -->
   <circle class="live-dot" cx="46" cy="28" r="4.5" fill="#34d399"/>
-  <text x="60" y="32" class="lbl">AUTOMATED BUILD TELEMETRY  //  SYNCED 2026-12-02 UTC</text>
+  <text x="60" y="32" class="lbl">AUTOMATED BUILD TELEMETRY  //  SYNCED 2026-12-03 UTC</text>
 
   <!-- 4 Metric Cards -->
   <g transform="translate(40, 48)">
@@ -46,12 +46,12 @@
   <g transform="translate(304, 48)">
     <rect width="246" height="68" rx="10" fill="#0f172a" stroke="#1e293b"/>
     <text x="16" y="22" class="lbl">COMPLETE OS FOOTPRINT</text>
-    <text x="16" y="52" class="val">1.52 MiB</text>
+    <text x="16" y="52" class="val">1.82 MiB</text>
   </g>
   <g transform="translate(568, 48)">
     <rect width="246" height="68" rx="10" fill="#0f172a" stroke="#1e293b"/>
     <text x="16" y="22" class="lbl">PURE RUST CODEBASE</text>
-    <text x="16" y="52" class="val">35,761 <tspan font-size="14" fill="#94a3b8">LOC</tspan></text>
+    <text x="16" y="52" class="val">42,409 <tspan font-size="14" fill="#94a3b8">LOC</tspan></text>
   </g>
   <g transform="translate(832, 48)">
     <rect width="248" height="68" rx="10" fill="#0f172a" stroke="#1e293b"/>
@@ -61,23 +61,23 @@
 
   <!-- Animated Proportional Binary Footprint Bar -->
   <g clip-path="url(#barClip)" class="bar-glow">
-    <rect x="40.0" y="136" width="557.0" height="16" fill="#6366f1"/>
-    <rect x="597.0" y="136" width="349.8" height="16" fill="#38bdf8"/>
-    <rect x="946.8" y="136" width="106.4" height="16" fill="#34d399"/>
-    <rect x="1053.3" y="136" width="19.7" height="16" fill="#fbbf24"/>
-    <rect x="1073.0" y="136" width="8.0" height="16" fill="#f472b6"/>
+    <rect x="40.0" y="136" width="525.1" height="16" fill="#6366f1"/>
+    <rect x="565.1" y="136" width="365.3" height="16" fill="#38bdf8"/>
+    <rect x="930.4" y="136" width="127.4" height="16" fill="#34d399"/>
+    <rect x="1057.7" y="136" width="16.4" height="16" fill="#fbbf24"/>
+    <rect x="1074.1" y="136" width="8.0" height="16" fill="#f472b6"/>
   </g>
 
   <!-- Legend -->
   <g transform="translate(40, 174)">
     <rect x="0" y="-9" width="10" height="10" rx="2" fill="#6366f1"/>
-    <text x="16" y="0" class="leg">ZIRVUI.ELF 831.5 KiB</text>
+    <text x="16" y="0" class="leg">ZIRVUI.ELF 941.5 KiB</text>
 
     <rect x="216" y="-9" width="10" height="10" rx="2" fill="#38bdf8"/>
-    <text x="232" y="0" class="leg">ZIRVIUM.ELF 522.3 KiB</text>
+    <text x="232" y="0" class="leg">ZIRVIUM.ELF 655.1 KiB</text>
 
     <rect x="444" y="-9" width="10" height="10" rx="2" fill="#34d399"/>
-    <text x="460" y="0" class="leg">ZIRVSHELL.ELF 158.9 KiB</text>
+    <text x="460" y="0" class="leg">ZIRVSHELL.ELF 228.4 KiB</text>
 
     <rect x="688" y="-9" width="10" height="10" rx="2" fill="#fbbf24"/>
     <text x="704" y="0" class="leg">INIT.ELF 29.4 KiB</text>
@@ -86,5 +86,5 @@
     <text x="882" y="0" class="leg">BOOTX64.EFI 10.5 KiB</text>
   </g>
 
-  <text x="40" y="198" class="sub" fill="#64748b">Auto-updated on every code push and release build via GitHub Actions · 89 Rust files · 15 vector icons</text>
+  <text x="40" y="198" class="sub" fill="#64748b">Auto-updated on every code push and release build via GitHub Actions · 98 Rust files · 15 vector icons</text>
 </svg>

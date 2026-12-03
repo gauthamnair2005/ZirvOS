@@ -1,15 +1,16 @@
 //! Generic AHCI 1.x SATA Controller & DMA Block Driver.
 //!
-//! Automatically discovers PCI Class `0x01:0x06` (AHCI SATA) controllers, probes
-//! implemented SATA ports, issues real ATA `IDENTIFY DEVICE (0xEC)` DMA commands
-//! for model & LBA48 capacity, and executes real `READ DMA EXT (0x25)` sector reads.
-//! If no SATA controller or disk is present, ZirvOS runs seamlessly in Live Media mode.
+//! Discovers PCI Class `0x01:0x06` (AHCI SATA) controllers, probes SATA ports,
+//! runs `IDENTIFY DEVICE (0xEC)` to detect LBA48 capacity, nominal rotation rate
+//! (Word 217: SSD vs HDD RPM) and hardware TRIM support (Word 169), and executes
+//! real `READ DMA EXT (0x25)`, `WRITE DMA EXT (0x35)`, and `FLUSH CACHE EXT (0xEA)`.
+//! Foreign disks remain read-safe unless formatted with a `ZIRVFS1` superblock.
 
 use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::String;
 use crate::drivers::pci;
-use crate::drivers::storage::{self, BlockDevice, SECTOR_SIZE};
+use crate::drivers::storage::{self, BlockDevice, StorageMediaKind, SECTOR_SIZE};
 use crate::drivers::{self, DriverDomain, DriverInfo};
 use crate::mm::{frame, phys_to_virt};
 use zirvos_abi::status::{KResult, Status};
@@ -36,6 +37,12 @@ const PORT_CMD_ST: u32 = 1 << 0;
 const PORT_CMD_FRE: u32 = 1 << 4;
 const PORT_CMD_FR: u32 = 1 << 14;
 const PORT_CMD_CR: u32 = 1 << 15;
+
+// ATA Commands
+const ATA_CMD_READ_DMA_EXT: u8 = 0x25;
+const ATA_CMD_WRITE_DMA_EXT: u8 = 0x35;
+const ATA_CMD_FLUSH_CACHE_EXT: u8 = 0xEA;
+const ATA_CMD_IDENTIFY: u8 = 0xEC;
 
 #[repr(C)]
 struct HbaCmdHeader {
@@ -71,6 +78,8 @@ pub struct AhciDisk {
     dma_buf_phys: u64,
     sectors: u64,
     model: String,
+    media: StorageMediaKind,
+    writable: bool,
 }
 
 unsafe impl Send for AhciDisk {}
@@ -111,8 +120,14 @@ impl AhciDisk {
         self.reg_write(PORT_CMD, cmd);
     }
 
-    unsafe fn exec_ata_read(&self, ata_cmd: u8, lba: u64, sector_count: u16) -> KResult<()> {
-        // Clear pending interrupt & error flags
+    unsafe fn exec_ata_cmd(
+        &self,
+        ata_cmd: u8,
+        lba: u64,
+        sector_count: u16,
+        is_write: bool,
+        has_data: bool,
+    ) -> KResult<()> {
         self.reg_write(PORT_IS, 0xFFFF_FFFF);
         self.reg_write(PORT_SERR, 0xFFFF_FFFF);
 
@@ -126,43 +141,50 @@ impl AhciDisk {
             core::hint::spin_loop();
         }
 
-        // Configure slot 0 Command Header (5 dwords = 20-byte RegH2D FIS, 1 PRDT entry)
         let hdr = &mut *(phys_to_virt(self.clb_phys) as *mut HbaCmdHeader);
-        hdr.flags = 5; // CFL = 5 dwords, Read (W=0)
-        hdr.prdtl = 1;
+        hdr.flags = 5 | if is_write { 1 << 6 } else { 0 }; // CFL = 5 dwords, bit 6 = Write
+        hdr.prdtl = if has_data { 1 } else { 0 };
         hdr.prdbc = 0;
         hdr.ctba = self.cmd_tbl_phys as u32;
         hdr.ctbau = (self.cmd_tbl_phys >> 32) as u32;
 
-        // Build Command Table + Register Host-to-Device FIS (type 0x27)
         let tbl = &mut *(phys_to_virt(self.cmd_tbl_phys) as *mut HbaCmdTable);
-        core::ptr::write_bytes(tbl as *mut HbaCmdTable as *mut u8, 0, core::mem::size_of::<HbaCmdTable>());
+        core::ptr::write_bytes(
+            tbl as *mut HbaCmdTable as *mut u8,
+            0,
+            core::mem::size_of::<HbaCmdTable>(),
+        );
         tbl.cfis[0] = 0x27; // FIS_TYPE_REG_H2D
         tbl.cfis[1] = 0x80; // Command flag
         tbl.cfis[2] = ata_cmd;
         tbl.cfis[4] = (lba & 0xFF) as u8;
         tbl.cfis[5] = ((lba >> 8) & 0xFF) as u8;
         tbl.cfis[6] = ((lba >> 16) & 0xFF) as u8;
-        tbl.cfis[7] = if ata_cmd == 0x25 { 1 << 6 } else { 0 }; // LBA mode for READ DMA EXT
+        tbl.cfis[7] = if ata_cmd == ATA_CMD_READ_DMA_EXT || ata_cmd == ATA_CMD_WRITE_DMA_EXT {
+            1 << 6 // LBA48 mode
+        } else {
+            0
+        };
         tbl.cfis[8] = ((lba >> 24) & 0xFF) as u8;
         tbl.cfis[9] = ((lba >> 32) & 0xFF) as u8;
         tbl.cfis[10] = ((lba >> 40) & 0xFF) as u8;
         tbl.cfis[12] = (sector_count & 0xFF) as u8;
         tbl.cfis[13] = ((sector_count >> 8) & 0xFF) as u8;
 
-        tbl.prdt[0] = HbaPrdtEntry {
-            dba: self.dma_buf_phys as u32,
-            dbau: (self.dma_buf_phys >> 32) as u32,
-            _rsv: 0,
-            dbc: (SECTOR_SIZE as u32) - 1, // 512 bytes (zero-based byte count)
-        };
+        if has_data {
+            tbl.prdt[0] = HbaPrdtEntry {
+                dba: self.dma_buf_phys as u32,
+                dbau: (self.dma_buf_phys >> 32) as u32,
+                _rsv: 0,
+                dbc: (SECTOR_SIZE as u32) - 1,
+            };
+        }
 
-        // Issue slot 0 and poll for completion
         self.reg_write(PORT_CI, 1);
         let mut wait = 0u32;
         while (self.reg_read(PORT_CI) & 1) != 0 {
             if (self.reg_read(PORT_IS) & (1 << 30)) != 0 {
-                return Err(Status::Internal); // Task File Error
+                return Err(Status::Internal);
             }
             wait += 1;
             if wait > 5_000_000 {
@@ -202,6 +224,8 @@ impl AhciDisk {
                 dma_buf_phys,
                 sectors: 0,
                 model: String::from("SATA Disk"),
+                media: StorageMediaKind::HddRotational { rpm: 7200 },
+                writable: false,
             };
 
             disk.stop_port();
@@ -211,14 +235,12 @@ impl AhciDisk {
             disk.reg_write(PORT_FBU, (fb_phys >> 32) as u32);
             disk.start_port();
 
-            // Execute ATA IDENTIFY DEVICE (0xEC)
-            if disk.exec_ata_read(0xEC, 0, 1).is_err() {
+            if disk.exec_ata_cmd(ATA_CMD_IDENTIFY, 0, 1, false, true).is_err() {
                 return None;
             }
 
             let words = core::slice::from_raw_parts(phys_to_virt(dma_buf_phys) as *const u16, 256);
 
-            // Decode 40-byte ATA byte-swapped model string (words 27..47)
             let mut model_bytes = [0u8; 40];
             for i in 0..20 {
                 let w = words[27 + i];
@@ -234,13 +256,35 @@ impl AhciDisk {
                 model_str
             });
 
-            // LBA48 sector count (words 100..103) or fallback LBA28 (words 60..61)
             let lba48 = (words[100] as u64)
                 | ((words[101] as u64) << 16)
                 | ((words[102] as u64) << 32)
                 | ((words[103] as u64) << 48);
             let lba28 = (words[60] as u64) | ((words[61] as u64) << 16);
             disk.sectors = if lba48 > 0 { lba48 } else { lba28 };
+
+            // Word 217: Nominal Media Rotation Rate (1 = SSD non-rotating, 0x0401..=0xFFFE = HDD RPM)
+            // Word 169 bit 0: DATA SET MANAGEMENT (TRIM) supported
+            let rpm_word = words[217];
+            let trim_ok = (words[169] & 1) != 0;
+            let model_upper_ssd = disk.model.contains("SSD") || disk.model.contains("NVMe");
+            disk.media = if rpm_word == 1 || model_upper_ssd {
+                StorageMediaKind::SsdFlash {
+                    trim_supported: trim_ok,
+                }
+            } else if (0x0401..=0xFFFE).contains(&rpm_word) {
+                StorageMediaKind::HddRotational {
+                    rpm: rpm_word as u32,
+                }
+            } else {
+                StorageMediaKind::HddRotational { rpm: 7200 }
+            };
+
+            // Probe sector 0: enable DMA writes ONLY on disks carrying a native ZIRVFS1 signature
+            let mut sec0 = [0u8; SECTOR_SIZE];
+            if disk.read_sector(0, &mut sec0).is_ok() && &sec0[0..8] == b"ZIRVFS1\0" {
+                disk.writable = true;
+            }
 
             Some(disk)
         }
@@ -257,7 +301,7 @@ impl BlockDevice for AhciDisk {
             return Err(Status::OutOfRange);
         }
         unsafe {
-            self.exec_ata_read(0x25, lba, 1)?;
+            self.exec_ata_cmd(ATA_CMD_READ_DMA_EXT, lba, 1, false, true)?;
             core::ptr::copy_nonoverlapping(
                 phys_to_virt(self.dma_buf_phys) as *const u8,
                 dst.as_mut_ptr(),
@@ -267,9 +311,37 @@ impl BlockDevice for AhciDisk {
         Ok(())
     }
 
-    fn write_sector(&mut self, _lba: u64, _src: &[u8; SECTOR_SIZE]) -> KResult<()> {
-        // Keep physical disks read-safe by default until a mounted ZirvFS partition is selected.
-        Err(Status::AccessDenied)
+    fn write_sector(&mut self, lba: u64, src: &[u8; SECTOR_SIZE]) -> KResult<()> {
+        if !self.writable {
+            return Err(Status::AccessDenied);
+        }
+        if self.sectors > 0 && lba >= self.sectors {
+            return Err(Status::OutOfRange);
+        }
+        unsafe {
+            core::ptr::copy_nonoverlapping(
+                src.as_ptr(),
+                phys_to_virt(self.dma_buf_phys) as *mut u8,
+                SECTOR_SIZE,
+            );
+            self.exec_ata_cmd(ATA_CMD_WRITE_DMA_EXT, lba, 1, true, true)?;
+        }
+        Ok(())
+    }
+
+    fn flush(&mut self) -> KResult<()> {
+        if !self.writable {
+            return Ok(());
+        }
+        unsafe { self.exec_ata_cmd(ATA_CMD_FLUSH_CACHE_EXT, 0, 0, false, false) }
+    }
+
+    fn media_kind(&self) -> StorageMediaKind {
+        self.media
+    }
+
+    fn set_writable(&mut self, enable: bool) {
+        self.writable = enable;
     }
 }
 
@@ -295,12 +367,13 @@ pub fn init() -> usize {
                     if let Some(disk) = AhciDisk::probe_port(abar_virt, port) {
                         let name = format!("sata{}", found_disks);
                         let model = disk.model.clone();
+                        let read_only = !disk.writable;
                         storage::register_disk(
                             name,
                             "ahci-sata",
                             model,
                             false,
-                            true, // Read-safe until explicit mount/format
+                            read_only,
                             Box::new(disk),
                         );
                         found_disks += 1;

@@ -12,12 +12,14 @@
 #![no_main]
 
 mod apps;
+mod files_app;
 mod game3d;
 mod games;
 mod taskmgr;
 mod theft3d;
 
 use apps::{CalcApp, ClockApp, NetUiApp, NotesApp};
+use files_app::FilesApp;
 use games::{GameTab, GamesSuite};
 use taskmgr::{AppSummary, TaskManagerApp, TaskMgrAction};
 use core::fmt::Write;
@@ -91,6 +93,7 @@ enum HoverTarget {
     WinMin(usize),
     WinClose(usize),
     TaskMgrBtn(usize),
+    FilesBtn(usize),
     SettingsNav(usize),
     ThemeModeBtn(usize),
     ThemeAccent(usize),
@@ -540,6 +543,7 @@ impl CachedTelemetry {
         self.device_count = sys::list_devices(&mut self.devices).unwrap_or(0);
         self.disk_count = sys::list_disks(&mut self.disks).unwrap_or(0);
         self.store_count = sys::store_list(&mut self.store_entries).unwrap_or(0);
+        files_app().refresh();
     }
 }
 
@@ -550,6 +554,12 @@ static mut NET_UI: NetUiApp = NetUiApp::new();
 static mut CLOCK: ClockApp = ClockApp::new();
 static mut GAMES: GamesSuite = GamesSuite::new();
 static mut TASKMGR: TaskManagerApp = TaskManagerApp::new();
+static mut FILES_APP: FilesApp = FilesApp::new();
+
+#[inline]
+fn files_app() -> &'static mut FilesApp {
+    unsafe { &mut *core::ptr::addr_of_mut!(FILES_APP) }
+}
 
 static mut TELEMETRY: CachedTelemetry = CachedTelemetry {
     sys: SysInfo {
@@ -957,11 +967,11 @@ impl Desktop {
                 Window {
                     kind: AppKind::Files,
                     icon: IconId::Storage,
-                    title: "Files",
-                    x: 260,
-                    y: 120,
-                    w: 540,
-                    h: 380,
+                    title: "Files - ZirvFS",
+                    x: 200,
+                    y: 90,
+                    w: 720,
+                    h: 460,
                     open: false,
                     minimized: false,
                     accent: 0x6E7BF2,
@@ -1528,6 +1538,11 @@ impl Desktop {
                         return HoverTarget::TaskMgrBtn(id);
                     }
                 }
+                AppKind::Files => {
+                    if let Some(id) = files_app().hit_test(px, py, bx, by, bw, bh) {
+                        return HoverTarget::FilesBtn(id);
+                    }
+                }
                 AppKind::Settings => {
                     let sx = win.x + 14;
                     let sy = win.y + TITLEBAR_H + 14;
@@ -1684,6 +1699,7 @@ impl Desktop {
                 DirtyRect::new(w.x - 4, w.y - 4, w.w + 8, TITLEBAR_H + 8)
             }
             HoverTarget::TaskMgrBtn(_) => self.windows[1].bounds_with_shadow(),
+            HoverTarget::FilesBtn(_) => self.windows[2].bounds_with_shadow(),
             HoverTarget::SettingsNav(_)
             | HoverTarget::ThemeModeBtn(_)
             | HoverTarget::ThemeAccent(_)
@@ -2371,6 +2387,14 @@ impl Desktop {
                                 }
                             }
                         }
+                        AppKind::Files => {
+                            if let Some(id) = files_app().hit_test(px, py, bx, by, bw, bh) {
+                                files_app().handle_click(id);
+                                return MouseAction::Damage(
+                                    damage.union(self.windows[2].bounds_with_shadow()),
+                                );
+                            }
+                        }
                         AppKind::Settings => {
                             if self.handle_settings_click(px, py, net_ui, tel) {
                                 return MouseAction::Damage(full);
@@ -2676,7 +2700,13 @@ impl Desktop {
                         tel.device_count,
                     );
                 }
-                AppKind::Files => render_files(comp, tel, bx, by, bw, bh),
+                AppKind::Files => {
+                    let hb = match self.hover {
+                        HoverTarget::FilesBtn(i) => Some(i),
+                        _ => None,
+                    };
+                    files_app().render(comp, bx, by, bw, bh, hb);
+                }
                 AppKind::Settings => {
                     render_settings(comp, self.settings_tab, self.hover, net_ui, tel, bx, by, bw, bh)
                 }
@@ -3432,21 +3462,6 @@ fn render_terminal(
     }
 }
 
-fn render_files(comp: &mut FluxCompositor, tel: &CachedTelemetry, x: i32, y: i32, w: i32, h: i32) {
-    let pal = comp.palette();
-    let mut buf = [0u8; 96];
-    comp.draw_glass_card(x, y, w, h, pal.card_bg, pal.card_border);
-    comp.draw_ui(x + 14, y + 14, "Saved Files", pal.accent);
-    let mut cy = y + 44;
-    for i in 0..tel.store_count.min(12) {
-        let e = &tel.store_entries[i];
-        let mut bw = BufWriter::new(&mut buf);
-        let _ = write!(bw, "{:<28}  {} bytes", cstr_trim(&e.name), e.size_bytes);
-        comp.draw_ui_clipped(x + 14, cy, x + w - 12, core::str::from_utf8(bw.as_bytes()).unwrap_or(""), pal.text_primary);
-        cy += 22;
-    }
-}
-
 fn run_welcome_splash(comp: &mut FluxCompositor) {
     for step in 0..12usize {
         let (pct, status) = match step {
@@ -3606,6 +3621,7 @@ pub extern "sysv64" fn _start(_arg: u64) -> ! {
     let games = unsafe { &mut *core::ptr::addr_of_mut!(GAMES) };
     games.init();
     let taskmgr = unsafe { &mut *core::ptr::addr_of_mut!(TASKMGR) };
+    files_app().refresh();
 
     let mut comp = if tel.gpu.width > 0 && tel.gpu.height > 0 {
         let _ = sys::fb_takeover(true);

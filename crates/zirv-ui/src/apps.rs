@@ -76,7 +76,10 @@ impl NotesApp {
                 true
             }
             1 => {
-                if sys::store_write("notes.txt", &self.buf[..self.len]).is_ok() {
+                if sys::fs_write("notes.txt", &self.buf[..self.len]).is_ok() {
+                    let _ = sys::store_write("notes.txt", &self.buf[..self.len]);
+                    self.status = "Saved to ZirvFS";
+                } else if sys::store_write("notes.txt", &self.buf[..self.len]).is_ok() {
                     self.status = "Saved to Files";
                 } else {
                     self.status = "Could not save";
@@ -84,7 +87,10 @@ impl NotesApp {
                 true
             }
             2 => {
-                if let Ok(n) = sys::store_read("notes.txt", &mut self.buf) {
+                if let Ok(n) = sys::fs_read("notes.txt", &mut self.buf) {
+                    self.len = n.min(NOTES_CAP);
+                    self.status = "Loaded from ZirvFS";
+                } else if let Ok(n) = sys::store_read("notes.txt", &mut self.buf) {
                     self.len = n.min(NOTES_CAP);
                     self.status = "Loaded from Files";
                 } else {

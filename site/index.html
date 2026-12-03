@@ -97,6 +97,7 @@
 
         <div class="showcase-tabs" role="tablist">
           <button class="tab-btn active" data-slide="tour">🎬 Animated Tour</button>
+          <button class="tab-btn" data-slide="zirvfs">💾 ZirvFS CoW &amp; Wear</button>
           <button class="tab-btn" data-slide="velocity">🏎️ Neon Velocity 3D PBR</button>
           <button class="tab-btn" data-slide="zirvnet">🌐 ZirvNet Live HTTP/DNS</button>
           <button class="tab-btn" data-slide="theft">🌆 Theft Run 3D Chase</button>
@@ -146,7 +147,8 @@
               <div class="layer-title">Ring-0 Zirvium Hybrid Kernel (0xFFFF_FFFF_8000_0000)</div>
               <div class="module-pills">
                 <button class="mod-btn" data-mod="kernel"><strong>Memory &amp; SMP Core</strong><span>64 TiB HHDM · 250 Hz</span></button>
-                <button class="mod-btn" data-mod="caps"><strong>CSpace &amp; Syscalls</strong><span>41 Syscalls · 11 Rights</span></button>
+                <button class="mod-btn" data-mod="caps"><strong>CSpace &amp; Syscalls</strong><span>42 Syscalls · 11 Rights</span></button>
+                <button class="mod-btn" data-mod="zirvfs"><strong>ZirvFS v1.0</strong><span>CoW · VCS · Wear · C-LOOK</span></button>
                 <button class="mod-btn" data-mod="zirvnet"><strong>ZirvNet v1.0</strong><span>Eth·ARP·IP·DHCP·DNS·TCP</span></button>
                 <button class="mod-btn" data-mod="drivers"><strong>Hybrid Drivers</strong><span>VirtIO · E1000e · HDA · AHCI</span></button>
               </div>
@@ -200,14 +202,15 @@
             <span style="font-family:var(--font-mono);font-size:0.75rem;color:#34d399">eth0 UP 1000 Mbps</span>
           </div>
           <div class="term-chips">
+            <button class="term-chip" data-cmd="fs info">fs info</button>
+            <button class="term-chip" data-cmd="fs scrub">fs scrub</button>
+            <button class="term-chip" data-cmd="fs wear">fs wear</button>
+            <button class="term-chip" data-cmd="fs io">fs io</button>
             <button class="term-chip" data-cmd="sys info">sys info</button>
             <button class="term-chip" data-cmd="net info">net info</button>
             <button class="term-chip" data-cmd="ping 1.1.1.1">ping 1.1.1.1</button>
-            <button class="term-chip" data-cmd="dns google.com">dns google.com</button>
             <button class="term-chip" data-cmd="http example.com /">http example.com /</button>
-            <button class="term-chip" data-cmd="gpu info">gpu info</button>
             <button class="term-chip" data-cmd="dev list | filter virtio">dev list | filter virtio</button>
-            <button class="term-chip" data-cmd="cap demo">cap demo</button>
             <button class="term-chip" data-cmd="help">help</button>
           </div>
           <div class="term-output" id="term-output" aria-live="polite"></div>

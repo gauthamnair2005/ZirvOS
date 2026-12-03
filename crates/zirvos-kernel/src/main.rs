@@ -15,6 +15,7 @@ mod selftest;
 mod store;
 mod sync;
 mod syscall;
+mod zirvfs;
 mod zirvnet;
 
 use core::fmt::{self, Write};
@@ -170,9 +171,35 @@ pub extern "sysv64" fn _start(boot_info: &'static BootInfo) -> ! {
     let seamless_mouse = drivers::mouse::init(boot_info.framebuffer.width, boot_info.framebuffer.height);
     drivers::rtc::init();
     let (disk_count, live_only) = drivers::storage::init();
+    let fs_info = zirvfs::init();
     let net_info = zirvnet::init();
     let audio_info = drivers::audio::init();
     drivers::power::init();
+
+    if fs_info.mounted != 0 {
+        let dname = core::str::from_utf8(&fs_info.backing_disk)
+            .unwrap_or("ramblk0")
+            .trim_end_matches('\0');
+        let br = core::str::from_utf8(&fs_info.active_branch)
+            .unwrap_or("main")
+            .trim_end_matches('\0');
+        let red = zirvos_abi::FsRedundancy::from_u64(fs_info.redundancy as u64)
+            .map(|r| r.as_str())
+            .unwrap_or("Mirror2");
+        let prof = zirvos_abi::FsMediaProfile::from_u64(fs_info.media_profile as u64)
+            .map(|p| p.as_str())
+            .unwrap_or("Hybrid");
+        kprintln!(
+            "[zirvfs] ZirvFS v1.0 mounted on {} ({}x4KiB CoW, {}, {}, branch={}, commit=#{}, txg={})",
+            dname,
+            fs_info.total_blocks,
+            red,
+            prof,
+            br,
+            fs_info.active_commit_id,
+            fs_info.txg
+        );
+    }
 
     if gpu_info.vram_phys != 0 || gpu_info.gpu_class >= 2 {
         let adapter = core::str::from_utf8(&gpu_info.adapter_name)

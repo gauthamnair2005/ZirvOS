@@ -98,13 +98,13 @@ flowchart LR
 | Binary | Target | Subsystem | Release Size |
 | :--- | :--- | :--- | ---: |
 | `BOOTX64.EFI` | `x86_64-unknown-uefi` | Pure-Rust UEFI Bootloader (64 TiB 1G/2M Paging) | **10.5 KiB** |
-| `ZIRVIUM.ELF` | `x86_64-unknown-none` | Zirvium Hybrid Kernel · ZirvNet v1.0 · Drivers | **522.3 KiB** |
+| `ZIRVIUM.ELF` | `x86_64-unknown-none` | Zirvium Hybrid Kernel · ZirvNet v1.0 · Drivers | **655.1 KiB** |
 | `INIT.ELF` | `x86_64-unknown-none` | Ring-3 Capability & IPC Bootstrap Verifier | **29.4 KiB** |
-| `ZIRVSHELL.ELF` | `x86_64-unknown-none` | Standalone Non-POSIX Structured Pipe Shell | **158.9 KiB** |
-| `ZIRVUI.ELF` | `x86_64-unknown-none` | ZirvUI Desktop · ZirvFlux · Zirv3D v2.0 · Games | **831.5 KiB** |
-| **Total OS** | **5 Binaries (`v0.3.0`)** | **`89` `.rs` files · `35,761` LOC · `0` external crates** | **1.52 MiB** |
+| `ZIRVSHELL.ELF` | `x86_64-unknown-none` | Standalone Non-POSIX Structured Pipe Shell | **228.4 KiB** |
+| `ZIRVUI.ELF` | `x86_64-unknown-none` | ZirvUI Desktop · ZirvFlux · Zirv3D v2.0 · Games | **941.5 KiB** |
+| **Total OS** | **5 Binaries (`v0.3.0`)** | **`98` `.rs` files · `42,409` LOC · `0` external crates** | **1.82 MiB** |
 
-> ⚡ **Latest Automated Build:** [`v0.3.0`](https://github.com/gauthamnair2005/ZirvOS/releases/tag/v0.3.0) · Commit `7328741` · Synced `2026-12-02` · [Download UEFI Disk Image & ESP Zip](https://github.com/gauthamnair2005/ZirvOS/releases/latest)
+> ⚡ **Latest Automated Build:** [`v0.3.0`](https://github.com/gauthamnair2005/ZirvOS/releases/tag/v0.3.0) · Commit `646b2d7` · Synced `2026-12-03` · [Download UEFI Disk Image & ESP Zip](https://github.com/gauthamnair2005/ZirvOS/releases/latest)
 <!-- ZIRVOS:LIVE_TELEMETRY_END -->
 
 ---
@@ -145,6 +145,16 @@ Click any subsystem below to inspect its technical specifications.
 </details>
 
 <details>
+<summary>💾 <b>ZirvFS v1.0 Filesystem</b> — CoW, Built-in Version Control, Self-Healing Redundancy, SSD Wear Leveling &amp; HDD C-LOOK I/O</summary>
+
+- **Copy-on-Write (CoW) &amp; Atomic 4-Way Uberblock Ring (`crates/zirvos-kernel/src/zirvfs/`):** 4 KiB block storage with 4 redundant outer+inner Uberblock slots committed atomically per `txg`, Castagnoli **CRC32C** block verification, and pure-Rust **FIPS 180-4 SHA-256** Merkle digests.
+- **Built-in Native Version Control:** Every write creates an immutable version (`v1, v2, ...`); supports O(1) refcounted whole-FS `commit`, `branch`, `checkout`, and non-destructive `rollback` via ZirvShell (`fs ...`) or the **Files - ZirvFS** desktop app.
+- **Self-Healing Redundancy:** Selectable **`Mirror2`** (2× cross-zone ditto blocks), **`Parity`** (3+1 XOR stripe reconstruction), or `Single`; detects silent bit-rot on every read/scrub and heals transparently via CoW (`fs corrupt` + `fs scrub`).
+- **SSD/Flash Wear Leveling &amp; HDD-Optimized I/O:** Dynamic `min_wear` allocation + Static cold-data migration + batched **TRIM/Discard** + Write Amplification telemetry; **HDD C-LOOK circular elevator** seek sorting, sequential extent coalescing, 3-zone platter placement (Outer Hot / Mid Replica / Inner Parity), and 64-slot block cache + adaptive read-ahead; hardware ATA IDENTIFY Word 217/169 RPM &amp; TRIM detection.
+
+</details>
+
+<details>
 <summary>💎 <b>ZirvFlux Compositor &amp; ZirvUI Desktop</b> — Frosted Glass, Apps &amp; 3D Games</summary>
 
 - **ZirvFlux Engine:** Pre-blurred `1/4`-resolution frosted glass (`O(1)` sampling), 64-bit paired-pixel span blits, clipped dirty-rectangle compositing, direct game viewport fast path, and automatic hardware capability gating (`GpuInfo.transparency_supported`).
@@ -168,6 +178,7 @@ Click any subsystem below to inspect its technical specifications.
 | :--- | :--- |
 | **System &amp; Hardware** | `sys`, `dev`, `gpu`, `mouse`, `disk`, `cap`, `pipe` |
 | **ZirvNet Networking** | `net info`, `net dhcp`, `net release`, `arp`, `route`, `ping <host>`, `dns <host>`, `tcpping <host> <port>`, `http <host>` |
+| **ZirvFS &amp; Disk Admin** | `mkfs.zirvfs`, `mkfs.fat32`, `format`, `part init\|list\|add`, `lsblk`, `blkid`, `df`, `mount`, `umount`, `fsck`, `wipefs`, `disk bench`, `fs info\|ls\|cat\|write\|commit\|branch\|checkout\|rollback\|scrub\|corrupt\|wear\|io\|mode\|redundancy` |
 | **Object Store** | `store ls`, `store read <key>`, `store write <key> <val>` |
 
 </details>

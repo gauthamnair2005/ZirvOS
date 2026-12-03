@@ -1,7 +1,8 @@
 //! Generic Block Storage Layer, Unified Disk Registry & Live-Media RAM Volume.
 //!
 //! ZirvOS works seamlessly with **zero physical disks** (Live Media RAM mode) while
-//! automatically discovering and utilizing real AHCI SATA / VirtIO-Blk drives when attached.
+//! automatically discovering and utilizing real AHCI SATA drives (including HDD RPM
+//! and SSD/TRIM detection via ATA IDENTIFY) to back **ZirvFS v1.0**.
 
 use alloc::boxed::Box;
 use alloc::string::String;
@@ -14,12 +15,36 @@ use zirvos_abi::status::{KResult, Status};
 use zirvos_abi::{DiskRecord, PAGE_SIZE};
 
 pub const SECTOR_SIZE: usize = 512;
+pub const SECTORS_PER_BLOCK: u64 = 8;
+pub const BLOCK_SIZE: usize = SECTOR_SIZE * (SECTORS_PER_BLOCK as usize); // 4096 bytes
+
+/// Detected physical media characteristics for ZirvFS I/O & wear-leveling optimization.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StorageMediaKind {
+    RamVolume,
+    SsdFlash { trim_supported: bool },
+    HddRotational { rpm: u32 },
+}
 
 #[allow(dead_code)]
 pub trait BlockDevice: Send {
     fn sector_count(&self) -> u64;
     fn read_sector(&self, lba: u64, dst: &mut [u8; SECTOR_SIZE]) -> KResult<()>;
     fn write_sector(&mut self, lba: u64, src: &[u8; SECTOR_SIZE]) -> KResult<()>;
+
+    fn flush(&mut self) -> KResult<()> {
+        Ok(())
+    }
+
+    fn discard_sectors(&mut self, _lba: u64, _count: u64) -> KResult<()> {
+        Ok(())
+    }
+
+    fn media_kind(&self) -> StorageMediaKind {
+        StorageMediaKind::RamVolume
+    }
+
+    fn set_writable(&mut self, _enable: bool) {}
 }
 
 pub struct RamBlockDevice {
@@ -58,6 +83,23 @@ impl BlockDevice for RamBlockDevice {
         self.data[off..off + SECTOR_SIZE].copy_from_slice(src);
         Ok(())
     }
+
+    fn discard_sectors(&mut self, lba: u64, count: u64) -> KResult<()> {
+        if lba >= self.sectors {
+            return Ok(());
+        }
+        let end = lba.saturating_add(count).min(self.sectors);
+        let start_byte = (lba as usize) * SECTOR_SIZE;
+        let end_byte = (end as usize) * SECTOR_SIZE;
+        self.data[start_byte..end_byte].fill(0);
+        Ok(())
+    }
+
+    fn media_kind(&self) -> StorageMediaKind {
+        StorageMediaKind::RamVolume
+    }
+
+    fn set_writable(&mut self, _enable: bool) {}
 }
 
 struct RegisteredDisk {
@@ -100,13 +142,13 @@ pub fn register_disk(
 /// Initialize the always-available Live Media RAM Volume (scaled with installed RAM)
 /// and probe hardware AHCI SATA storage controllers.
 pub fn init() -> (usize, bool) {
-    // Scale Live Media RAM Volume based on total RAM (2 MiB on small VMs, up to 16 MiB on >=1 GiB RAM)
+    // Scale Live Media RAM Volume based on total RAM (4 MiB on small VMs, 16 MiB on >=1 GiB RAM)
     let fstats = mm::frame::stats();
     let total_ram = (fstats.total_usable_frames as u64) * PAGE_SIZE;
     let ram_vol_bytes: u64 = if total_ram >= 1024 * 1024 * 1024 {
         16 * 1024 * 1024
     } else {
-        2 * 1024 * 1024
+        4 * 1024 * 1024
     };
     let sectors = ram_vol_bytes / (SECTOR_SIZE as u64);
 
@@ -148,6 +190,17 @@ pub fn is_live_media_only() -> bool {
     !disks.iter().any(|d| !d.is_live_media)
 }
 
+pub fn disk_summary(disk_idx: usize) -> Option<(String, u64, StorageMediaKind, bool)> {
+    let disks = DISKS.lock();
+    let d = disks.get(disk_idx)?;
+    Some((
+        d.name.clone(),
+        d.device.sector_count(),
+        d.device.media_kind(),
+        d.read_only,
+    ))
+}
+
 pub fn list_disk_records(max: usize) -> Vec<DiskRecord> {
     let disks = DISKS.lock();
     disks
@@ -176,4 +229,69 @@ pub fn read_sector(disk_idx: usize, lba: u64, out: &mut [u8; SECTOR_SIZE]) -> KR
     let disks = DISKS.lock();
     let disk = disks.get(disk_idx).ok_or(Status::NotFound)?;
     disk.device.read_sector(lba, out)
+}
+
+pub fn set_disk_writable(disk_idx: usize, enable: bool) -> KResult<()> {
+    let mut disks = DISKS.lock();
+    let disk = disks.get_mut(disk_idx).ok_or(Status::NotFound)?;
+    disk.read_only = !enable;
+    disk.device.set_writable(enable);
+    Ok(())
+}
+
+pub fn write_sector(disk_idx: usize, lba: u64, src: &[u8; SECTOR_SIZE]) -> KResult<()> {
+    let mut disks = DISKS.lock();
+    let disk = disks.get_mut(disk_idx).ok_or(Status::NotFound)?;
+    if disk.read_only {
+        return Err(Status::AccessDenied);
+    }
+    disk.device.write_sector(lba, src)
+}
+
+pub fn read_block(disk_idx: usize, block_idx: u64, out: &mut [u8; BLOCK_SIZE]) -> KResult<()> {
+    let disks = DISKS.lock();
+    let disk = disks.get(disk_idx).ok_or(Status::NotFound)?;
+    let base_lba = block_idx.checked_mul(SECTORS_PER_BLOCK).ok_or(Status::OutOfRange)?;
+    let mut sec = [0u8; SECTOR_SIZE];
+    for s in 0..SECTORS_PER_BLOCK {
+        disk.device.read_sector(base_lba + s, &mut sec)?;
+        let off = (s as usize) * SECTOR_SIZE;
+        out[off..off + SECTOR_SIZE].copy_from_slice(&sec);
+    }
+    Ok(())
+}
+
+pub fn write_block(disk_idx: usize, block_idx: u64, src: &[u8; BLOCK_SIZE]) -> KResult<()> {
+    let mut disks = DISKS.lock();
+    let disk = disks.get_mut(disk_idx).ok_or(Status::NotFound)?;
+    if disk.read_only {
+        return Err(Status::AccessDenied);
+    }
+    let base_lba = block_idx.checked_mul(SECTORS_PER_BLOCK).ok_or(Status::OutOfRange)?;
+    let mut sec = [0u8; SECTOR_SIZE];
+    for s in 0..SECTORS_PER_BLOCK {
+        let off = (s as usize) * SECTOR_SIZE;
+        sec.copy_from_slice(&src[off..off + SECTOR_SIZE]);
+        disk.device.write_sector(base_lba + s, &sec)?;
+    }
+    Ok(())
+}
+
+pub fn discard_block(disk_idx: usize, block_idx: u64) -> KResult<()> {
+    let mut disks = DISKS.lock();
+    let disk = disks.get_mut(disk_idx).ok_or(Status::NotFound)?;
+    if disk.read_only {
+        return Ok(());
+    }
+    let base_lba = block_idx.checked_mul(SECTORS_PER_BLOCK).ok_or(Status::OutOfRange)?;
+    disk.device.discard_sectors(base_lba, SECTORS_PER_BLOCK)
+}
+
+pub fn flush_disk(disk_idx: usize) -> KResult<()> {
+    let mut disks = DISKS.lock();
+    let disk = disks.get_mut(disk_idx).ok_or(Status::NotFound)?;
+    if disk.read_only {
+        return Ok(());
+    }
+    disk.device.flush()
 }

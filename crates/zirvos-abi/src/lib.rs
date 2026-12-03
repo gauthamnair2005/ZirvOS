@@ -8,12 +8,18 @@
 
 pub mod boot;
 pub mod elf;
+pub mod fs;
 pub mod rights;
 pub mod status;
 pub mod syscall;
 
 pub use boot::{
     BootInfo, FramebufferInfo, ImageSliceInfo, MemoryKind, MemoryRegion, PixelFormat,
+};
+pub use fs::{
+    DiskBenchResult, DiskProbeInfo, FormatRequest, FsBranchRecord, FsCommitRecord, FsEntryRecord,
+    FsInfo, FsIoStats, FsMediaProfile, FsOp, FsRedundancy, FsScrubResult, FsVersionRecord,
+    FsWearStats, PartAddRequest, PartitionRecord,
 };
 pub use rights::{Handle, Rights};
 pub use status::Status;

@@ -143,6 +143,9 @@ pub enum Syscall {
     /// Zirv3D Hardware GPU Acceleration Operations (`GpuOp`: QueryCaps, Submit3D, WaitFence, Blit2D).
     /// args: `(op, arg1, arg2, arg3, arg4)` -> `rdx = fence_or_bytes`
     GpuOp = 96,
+    /// **ZirvFS v1.0** CoW, Version Control, Redundancy, Wear-Leveling & HDD-Optimized FS Operations (`FsOp`).
+    /// args: `(op, arg1, arg2, arg3, arg4)` -> `rdx = result`
+    FsOp = 97,
 }
 
 impl Syscall {
@@ -193,6 +196,7 @@ impl Syscall {
             94 => Some(Syscall::AudioOp),
             95 => Some(Syscall::PowerControl),
             96 => Some(Syscall::GpuOp),
+            97 => Some(Syscall::FsOp),
             _ => None,
         }
     }

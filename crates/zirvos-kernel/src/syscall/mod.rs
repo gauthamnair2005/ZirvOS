@@ -15,6 +15,7 @@ use crate::object::vmo::Vmo;
 use crate::object::KObject;
 use crate::sched;
 use crate::store;
+use crate::zirvfs;
 use crate::zirvnet;
 use core::arch::global_asm;
 use zirvos_abi::status::{KResult, Status};
@@ -955,6 +956,227 @@ fn dispatch(
                 zirvos_abi::GpuOp::WaitFence => Ok(0),
                 zirvos_abi::GpuOp::Blit2D => {
                     drivers::gpu::blit_2d(a1 as u32, a2 as u32, a3 as u32, a4 as u32)?;
+                    Ok(0)
+                }
+            }
+        }
+
+        Syscall::FsOp => {
+            let op = zirvos_abi::FsOp::from_u64(a0).ok_or(Status::InvalidArg)?;
+            match op {
+                zirvos_abi::FsOp::Info => {
+                    let info = zirvfs::info();
+                    unsafe { write_user_struct(a1, info)? };
+                    Ok(0)
+                }
+                zirvos_abi::FsOp::List => {
+                    let p_len = (a2 as usize).min(64);
+                    let prefix = if p_len > 0 {
+                        let pb = unsafe { user_slice(a1, p_len)? };
+                        core::str::from_utf8(pb).map_err(|_| Status::InvalidArg)?
+                    } else {
+                        ""
+                    };
+                    let max = (a4 as usize).min(64);
+                    let entries = zirvfs::list(prefix, max)?;
+                    let n = unsafe { write_user_array(a3, &entries)? };
+                    Ok(n as u64)
+                }
+                zirvos_abi::FsOp::Read => {
+                    let p_len = (a2 as usize).min(64);
+                    if p_len == 0 {
+                        return Err(Status::InvalidArg);
+                    }
+                    let pb = unsafe { user_slice(a1, p_len)? };
+                    let path = core::str::from_utf8(pb).map_err(|_| Status::InvalidArg)?;
+                    let data = zirvfs::read_file(path)?;
+                    let cap = (a4 as usize).min(256 * 1024);
+                    let n = data.len().min(cap);
+                    let dst = unsafe { user_slice_mut(a3, n)? };
+                    dst.copy_from_slice(&data[..n]);
+                    Ok(n as u64)
+                }
+                zirvos_abi::FsOp::Write => {
+                    let p_len = (a2 as usize).min(64);
+                    if p_len == 0 {
+                        return Err(Status::InvalidArg);
+                    }
+                    let pb = unsafe { user_slice(a1, p_len)? };
+                    let path = core::str::from_utf8(pb).map_err(|_| Status::InvalidArg)?;
+                    let d_len = (a4 as usize).min(256 * 1024);
+                    let data = unsafe { user_slice(a3, d_len)? };
+                    let ver = zirvfs::write_file(path, data)?;
+                    Ok(ver as u64)
+                }
+                zirvos_abi::FsOp::Delete => {
+                    let p_len = (a2 as usize).min(64);
+                    if p_len == 0 {
+                        return Err(Status::InvalidArg);
+                    }
+                    let pb = unsafe { user_slice(a1, p_len)? };
+                    let path = core::str::from_utf8(pb).map_err(|_| Status::InvalidArg)?;
+                    zirvfs::delete_file(path)?;
+                    Ok(0)
+                }
+                zirvos_abi::FsOp::Mkdir => {
+                    let p_len = (a2 as usize).min(64);
+                    if p_len == 0 {
+                        return Err(Status::InvalidArg);
+                    }
+                    let pb = unsafe { user_slice(a1, p_len)? };
+                    let path = core::str::from_utf8(pb).map_err(|_| Status::InvalidArg)?;
+                    zirvfs::mkdir(path)?;
+                    Ok(0)
+                }
+                zirvos_abi::FsOp::Commit => {
+                    let m_len = (a2 as usize).min(128);
+                    let msg = if m_len > 0 {
+                        let mb = unsafe { user_slice(a1, m_len)? };
+                        core::str::from_utf8(mb).map_err(|_| Status::InvalidArg)?
+                    } else {
+                        ""
+                    };
+                    let cid = zirvfs::commit(msg)?;
+                    Ok(cid as u64)
+                }
+                zirvos_abi::FsOp::Log => {
+                    let max = (a2 as usize).min(32);
+                    let commits = zirvfs::log(max)?;
+                    let n = unsafe { write_user_array(a1, &commits)? };
+                    Ok(n as u64)
+                }
+                zirvos_abi::FsOp::BranchCreate => {
+                    let n_len = (a2 as usize).min(32);
+                    if n_len == 0 {
+                        return Err(Status::InvalidArg);
+                    }
+                    let nb = unsafe { user_slice(a1, n_len)? };
+                    let name = core::str::from_utf8(nb).map_err(|_| Status::InvalidArg)?;
+                    zirvfs::create_branch(name)?;
+                    Ok(0)
+                }
+                zirvos_abi::FsOp::BranchList => {
+                    let max = (a2 as usize).min(16);
+                    let branches = zirvfs::list_branches(max)?;
+                    let n = unsafe { write_user_array(a1, &branches)? };
+                    Ok(n as u64)
+                }
+                zirvos_abi::FsOp::Checkout => {
+                    let t_len = (a2 as usize).min(32);
+                    if t_len == 0 {
+                        return Err(Status::InvalidArg);
+                    }
+                    let tb = unsafe { user_slice(a1, t_len)? };
+                    let target = core::str::from_utf8(tb).map_err(|_| Status::InvalidArg)?;
+                    zirvfs::checkout(target)?;
+                    Ok(0)
+                }
+                zirvos_abi::FsOp::FileVersions => {
+                    let p_len = (a2 as usize).min(64);
+                    if p_len == 0 {
+                        return Err(Status::InvalidArg);
+                    }
+                    let pb = unsafe { user_slice(a1, p_len)? };
+                    let path = core::str::from_utf8(pb).map_err(|_| Status::InvalidArg)?;
+                    let max = (a4 as usize).min(32);
+                    let vers = zirvfs::file_versions(path, max)?;
+                    let n = unsafe { write_user_array(a3, &vers)? };
+                    Ok(n as u64)
+                }
+                zirvos_abi::FsOp::RollbackFile => {
+                    let p_len = (a2 as usize).min(64);
+                    if p_len == 0 {
+                        return Err(Status::InvalidArg);
+                    }
+                    let pb = unsafe { user_slice(a1, p_len)? };
+                    let path = core::str::from_utf8(pb).map_err(|_| Status::InvalidArg)?;
+                    let new_ver = zirvfs::rollback_file(path, a3 as u32)?;
+                    Ok(new_ver as u64)
+                }
+                zirvos_abi::FsOp::Scrub => {
+                    let res = zirvfs::scrub()?;
+                    unsafe { write_user_struct(a1, res)? };
+                    Ok(res.blocks_healed as u64)
+                }
+                zirvos_abi::FsOp::InjectCorrupt => {
+                    let p_len = (a2 as usize).min(64);
+                    if p_len == 0 {
+                        return Err(Status::InvalidArg);
+                    }
+                    let pb = unsafe { user_slice(a1, p_len)? };
+                    let path = core::str::from_utf8(pb).map_err(|_| Status::InvalidArg)?;
+                    let lba = zirvfs::inject_corrupt(path)?;
+                    Ok(lba)
+                }
+                zirvos_abi::FsOp::WearStats => {
+                    let st = zirvfs::wear_stats()?;
+                    unsafe { write_user_struct(a1, st)? };
+                    Ok(0)
+                }
+                zirvos_abi::FsOp::IoStats => {
+                    let st = zirvfs::io_stats()?;
+                    unsafe { write_user_struct(a1, st)? };
+                    Ok(0)
+                }
+                zirvos_abi::FsOp::SetProfile => {
+                    let prof = zirvos_abi::FsMediaProfile::from_u64(a1).ok_or(Status::InvalidArg)?;
+                    zirvfs::set_media_profile(prof)?;
+                    Ok(0)
+                }
+                zirvos_abi::FsOp::SetRedundancy => {
+                    let red = zirvos_abi::FsRedundancy::from_u64(a1).ok_or(Status::InvalidArg)?;
+                    zirvfs::set_redundancy(red)?;
+                    Ok(0)
+                }
+                zirvos_abi::FsOp::Sync => {
+                    let txg = zirvfs::sync()?;
+                    Ok(txg)
+                }
+                zirvos_abi::FsOp::ProbeDisk => {
+                    let info = zirvfs::tools::probe_disk(a1 as usize)?;
+                    unsafe { write_user_struct(a2, info)? };
+                    Ok(0)
+                }
+                zirvos_abi::FsOp::FormatZirvFs => {
+                    let req = unsafe { read_user_struct::<zirvos_abi::FormatRequest>(a1)? };
+                    let txg = zirvfs::tools::format_zirvfs(&req)?;
+                    Ok(txg)
+                }
+                zirvos_abi::FsOp::FormatFat32 => {
+                    let req = unsafe { read_user_struct::<zirvos_abi::FormatRequest>(a1)? };
+                    let clusters = zirvfs::tools::format_fat32(&req)?;
+                    Ok(clusters)
+                }
+                zirvos_abi::FsOp::WipeDisk => {
+                    zirvfs::tools::wipe_disk(a1 as usize, a2 != 0)?;
+                    Ok(0)
+                }
+                zirvos_abi::FsOp::MountDisk => {
+                    let txg = zirvfs::mount_disk(a1 as usize)?;
+                    Ok(txg)
+                }
+                zirvos_abi::FsOp::Unmount => {
+                    zirvfs::unmount()?;
+                    Ok(0)
+                }
+                zirvos_abi::FsOp::PartInitGpt => {
+                    zirvfs::tools::part_init_gpt(a1 as usize, a2 != 0)?;
+                    Ok(0)
+                }
+                zirvos_abi::FsOp::PartList => {
+                    let max = (a3 as usize).min(32);
+                    let parts = zirvfs::tools::list_partitions(a1 as usize, max)?;
+                    let n = unsafe { write_user_array(a2, &parts)? };
+                    Ok(n as u64)
+                }
+                zirvos_abi::FsOp::PartAdd => {
+                    let req = unsafe { read_user_struct::<zirvos_abi::PartAddRequest>(a1)? };
+                    let pidx = zirvfs::tools::part_add(&req)?;
+                    Ok(pidx as u64)
+                }
+                zirvos_abi::FsOp::DiskBench => {
+                    let res = zirvfs::tools::disk_bench(a1 as usize)?;
+                    unsafe { write_user_struct(a2, res)? };
                     Ok(0)
                 }
             }
