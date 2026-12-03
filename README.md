@@ -76,7 +76,7 @@ flowchart LR
 | `ZIRVUI.ELF` | `x86_64-unknown-none` | ZirvUI Desktop · ZirvFlux · Zirv3D v2.0 · Games | **941.5 KiB** |
 | **Total OS** | **5 Binaries (`v0.5.0`)** | **`98` `.rs` files · `42,569` LOC · `0` external crates** | **1.82 MiB** |
 
-> ⚡ **Latest Automated Build:** [`v0.5.0`](https://github.com/gauthamnair2005/ZirvOS/releases/tag/v0.5.0) · Commit `9916c31` · Synced `2026-12-03` · [Download UEFI Disk Image & ESP Zip](https://github.com/gauthamnair2005/ZirvOS/releases/latest)
+> ⚡ **Latest Automated Build:** [`v0.5.0`](https://github.com/gauthamnair2005/ZirvOS/releases/tag/v0.5.0) · Commit `046d3d6` · Synced `2026-12-03` · [Download UEFI Disk Image & ESP Zip](https://github.com/gauthamnair2005/ZirvOS/releases/latest)
 <!-- ZIRVOS:LIVE_TELEMETRY_END -->
 
 ---
