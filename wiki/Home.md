@@ -1,30 +1,46 @@
 # ZirvOS Wiki
 
-Welcome to the official **ZirvOS** engineering and user knowledge base — covering the **Zirvium Kernel**, **ZirvFS v1.0**, **ZirvNet v1.0**, **ZirvFlux**, **Zirv3D v2.0**, **ZirvShell**, and **ZirvUI Workstation**.
+Welcome to the official **ZirvOS** documentation wiki — synchronized directly from the canonical manuals in `/docs` and `SECURITY.md`.
 
-ZirvOS is a non-POSIX, capability-based hybrid x86_64 operating system written from scratch in **100% pure Rust** with **0 external crates** and **0 C code**, fitting into a complete bootable **1.82 MiB** footprint.
-
----
-
-## Wiki Directory
-
-| Topic | Wiki Page | Deep-Dive Portal |
-| :--- | :--- | :--- |
-| **Start &amp; Install** | [[Getting Started]] | [Web Getting Started](https://gauthamnair2005.github.io/ZirvOS/docs.html?doc=getting-started) |
-| **Kernel &amp; ABI** | [[Architecture Overview]] | [Web Architecture &amp; ABI](https://gauthamnair2005.github.io/ZirvOS/docs.html?doc=architecture-reference) |
-| **Filesystem &amp; Disks** | [[ZirvFS Filesystem and Disk Tools]] | [Web ZirvFS Manual](https://gauthamnair2005.github.io/ZirvOS/docs.html?doc=zirvfs-guide) |
-| **Networking** | [[ZirvNet TCP IP Stack]] | [Web ZirvNet Manual](https://gauthamnair2005.github.io/ZirvOS/docs.html?doc=zirvnet-guide) |
-| **Shell &amp; Pipes** | [[ZirvShell Command Reference]] | [Web ZirvShell Reference](https://gauthamnair2005.github.io/ZirvOS/docs.html?doc=zirvshell-reference) |
-| **Desktop &amp; 3D** | [[ZirvUI and Graphics Stack]] | [Web User Guide](https://gauthamnair2005.github.io/ZirvOS/docs.html?doc=user-guide) |
-| **Security &amp; Threats** | [[Security and Threat Model]] | [Web Security Center](https://gauthamnair2005.github.io/ZirvOS/security.html) |
-| **Help &amp; Debugging** | [[Troubleshooting and FAQ]] | [Web Docs Search](https://gauthamnair2005.github.io/ZirvOS/docs.html) |
-| **Development** | [[Roadmap and Contributing]] | [Web Developer Manual](https://gauthamnair2005.github.io/ZirvOS/docs.html?doc=developer-guide) |
+**ZirvOS** is a non-POSIX, capability-based hybrid x86_64 operating system written from scratch in **100% pure Rust** (`0` external crates · `0` C code · `1.82 MiB` complete OS footprint).
 
 ---
 
-## Quick Links
+## Complete Documentation Directory
 
+### Start Here
+| Page | Description |
+| :--- | :--- |
+| [[Getting Started]] | Prebuilt UEFI releases, building from source, QEMU, SATA disks, USB flashing &amp; FAQ |
+| [[User Guide]] | Complete end-to-end ZirvOS desktop, ZirvFS, ZirvNet, Zirv3D &amp; ZirvShell manual |
+| [[Troubleshooting and FAQ]] | Quick solutions for QEMU, OVMF, networking, mouse alignment &amp; Boot-ESP guard |
+
+### Core Subsystems
+| Page | Description |
+| :--- | :--- |
+| [[ZirvFS and Disk Administration]] | CoW 4-way Uberblocks, native VCS, Mirror2/3+1 XOR self-healing, SSD wear leveling, HDD C-LOOK &amp; format/GPT tools |
+| [[ZirvNet Networking Manual]] | Modular RFC-compliant IPv4 stack (`E1000e`, `VirtIO-Net`, `RTL8139`, ARP, CIDR, DHCPv4, DNS, TCP/HTTP) |
+| [[ZirvShell Command Reference]] | Complete A–Z command cheatsheet, native kernel `Pipe` (`\|`) stages &amp; admin recipes |
+| [[ZirvUI and Graphics Stack]] | Executive Light/Dark themes, revamped brand mark, ZirvFlux dirty-rect compositor &amp; Zirv3D v2.0 PBR |
+
+### Kernel &amp; Engineering
+| Page | Description |
+| :--- | :--- |
+| [[Architecture and Syscall ABI]] | Workspace crates, canonical 64-bit virtual memory map, UEFI handoff, SMP, capabilities &amp; all 46 syscalls |
+| [[Developer and Kernel Manual]] | Deep kernel internals, page tables, `IrqSpinLock` discipline, driver authoring &amp; build system |
+| [[Roadmap and Contributing]] | Zero-crate invariant, `unsafe` audit rules, PR checklist &amp; `v0.6+` milestones |
+
+### Security &amp; Governance
+| Page | Description |
+| :--- | :--- |
+| [[Security Architecture and Threat Model]] | Trust domains, `SMEP`/`NXE`/`SWAPGS`, ZirvFS integrity, Boot-ESP guard, threat matrix &amp; hardening roadmap |
+| [[Security Policy]] | Supported versions (`v0.5.x`/`v0.4.x`), private vulnerability reporting, CVSS SLAs, Safe Harbor &amp; `SHA256SUMS.txt` |
+
+---
+
+## External Links
 - **Official Website:** https://gauthamnair2005.github.io/ZirvOS/
-- **Latest Releases &amp; UEFI Images:** https://github.com/gauthamnair2005/ZirvOS/releases/latest
+- **Searchable Web Docs:** https://gauthamnair2005.github.io/ZirvOS/docs.html
+- **Web Security Center:** https://gauthamnair2005.github.io/ZirvOS/security.html
+- **Latest Releases:** https://github.com/gauthamnair2005/ZirvOS/releases/latest
 - **Private Vulnerability Reporting:** https://github.com/gauthamnair2005/ZirvOS/security/advisories/new
-- **Source Repository:** https://github.com/gauthamnair2005/ZirvOS

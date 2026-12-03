@@ -5,6 +5,8 @@ on:
     branches:
       - main
     paths:
+      - 'docs/*.md'
+      - 'SECURITY.md'
       - 'wiki/**'
       - '.github/workflows/wiki-sync.yml'
   workflow_dispatch:
@@ -12,27 +14,91 @@ on:
 permissions:
   contents: write
 
+env:
+  GIT_DEFAULT_HASH: sha256
+
 jobs:
   sync-wiki:
-    name: Publish wiki/ pages to GitHub Wiki
+    name: Populate /docs & wiki/ to GitHub Wiki
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout repository
+      - name: Checkout repository (SHA-256)
         uses: actions/checkout@v4
 
-      - name: Clone & push GitHub Wiki repository
+      - name: Populate full /docs manuals & SECURITY.md into wiki staging directory
+        run: |
+          python3 - <<'PY'
+          import pathlib, re, shutil
+
+          root = pathlib.Path(".")
+          stage = pathlib.Path("/tmp/zirvos-wiki-stage")
+          if stage.exists():
+              shutil.rmtree(stage)
+          stage.mkdir(parents=True)
+
+          # Copy hand-authored wiki chrome & supplemental pages
+          for name in ("Home.md", "_Sidebar.md", "_Footer.md", "ZirvUI-and-Graphics-Stack.md", "Troubleshooting-and-FAQ.md", "Roadmap-and-Contributing.md"):
+              src = root / "wiki" / name
+              if src.exists():
+                  shutil.copy2(src, stage / name)
+
+          docs_map = {
+              "docs/getting-started.md": "Getting-Started.md",
+              "docs/user-guide.md": "User-Guide.md",
+              "docs/developer-guide.md": "Developer-and-Kernel-Manual.md",
+              "docs/architecture-reference.md": "Architecture-and-Syscall-ABI.md",
+              "docs/zirvfs-guide.md": "ZirvFS-and-Disk-Administration.md",
+              "docs/zirvnet-guide.md": "ZirvNet-Networking-Manual.md",
+              "docs/zirvshell-reference.md": "ZirvShell-Command-Reference.md",
+              "docs/security-architecture.md": "Security-Architecture-and-Threat-Model.md",
+              "SECURITY.md": "Security-Policy.md",
+          }
+          link_rewrites = {
+              "getting-started.md": "Getting-Started",
+              "user-guide.md": "User-Guide",
+              "developer-guide.md": "Developer-and-Kernel-Manual",
+              "architecture-reference.md": "Architecture-and-Syscall-ABI",
+              "zirvfs-guide.md": "ZirvFS-and-Disk-Administration",
+              "zirvnet-guide.md": "ZirvNet-Networking-Manual",
+              "zirvshell-reference.md": "ZirvShell-Command-Reference",
+              "security-architecture.md": "Security-Architecture-and-Threat-Model",
+              "SECURITY.md": "Security-Policy",
+          }
+
+          def rewrite(m):
+              label, url = m.group(1), m.group(2)
+              if url.startswith(("http://", "https://", "#")):
+                  return m.group(0)
+              base, frag = (url.split("#", 1) + [""])[:2]
+              frag_sfx = f"#{frag}" if frag else ""
+              for fname, wiki_slug in link_rewrites.items():
+                  if base.endswith(fname):
+                      return f"[{label}]({wiki_slug}{frag_sfx})"
+              return m.group(0)
+
+          for src_rel, dst_name in docs_map.items():
+              src = root / src_rel
+              if not src.exists():
+                  continue
+              txt = src.read_text(encoding="utf-8")
+              txt = re.sub(r"\[([^\]]+)\]\(([^)]+)\)", rewrite, txt)
+              (stage / dst_name).write_text(txt, encoding="utf-8")
+              print(f"Staged {dst_name} from {src_rel} ({len(txt)} chars)")
+          PY
+
+      - name: Clone & push to GitHub Wiki repository
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           WIKI_URL="https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.wiki.git"
           rm -rf /tmp/zirvos-wiki
           if ! git clone "$WIKI_URL" /tmp/zirvos-wiki; then
-            echo "::warning::GitHub Wiki repository is not yet initialized. Open Settings -> Features -> Wikis and create the first Wiki page in the GitHub UI, then re-run this workflow."
+            echo "::warning::GitHub Wiki repository is not yet initialized."
             exit 0
           fi
 
           find /tmp/zirvos-wiki -maxdepth 1 -type f -name '*.md' -delete
-          cp wiki/*.md /tmp/zirvos-wiki/
+          cp /tmp/zirvos-wiki-stage/*.md /tmp/zirvos-wiki/
 
           cd /tmp/zirvos-wiki
           git config user.name "github-actions[bot]"
@@ -41,7 +107,7 @@ jobs:
           if git diff --cached --quiet; then
             echo "GitHub Wiki is already up to date."
           else
-            git commit -m "docs(wiki): sync wiki pages from main (${{ github.sha }})"
+            git commit -m "docs(wiki): sync /docs manuals and wiki pages from main (${{ github.sha }})"
             git push origin HEAD:master || git push origin HEAD:main
             echo "GitHub Wiki synchronized successfully."
           fi

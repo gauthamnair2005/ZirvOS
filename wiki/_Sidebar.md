@@ -3,18 +3,23 @@
 **Start Here**
 - [[Home]]
 - [[Getting Started]]
+- [[User Guide]]
 - [[Troubleshooting and FAQ]]
 
-**Core Subsystems**
-- [[Architecture Overview]]
-- [[ZirvFS Filesystem and Disk Tools]]
-- [[ZirvNet TCP IP Stack]]
+**Subsystems**
+- [[ZirvFS and Disk Administration]]
+- [[ZirvNet Networking Manual]]
 - [[ZirvShell Command Reference]]
 - [[ZirvUI and Graphics Stack]]
 
-**Security &amp; Governance**
-- [[Security and Threat Model]]
+**Kernel &amp; Engineering**
+- [[Architecture and Syscall ABI]]
+- [[Developer and Kernel Manual]]
 - [[Roadmap and Contributing]]
+
+**Security**
+- [[Security Architecture and Threat Model]]
+- [[Security Policy]]
 
 ---
 - [Official Website](https://gauthamnair2005.github.io/ZirvOS/)
