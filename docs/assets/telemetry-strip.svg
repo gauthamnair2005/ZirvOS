@@ -41,7 +41,7 @@
   <g transform="translate(40, 48)">
     <rect width="246" height="68" rx="10" fill="#0f172a" stroke="#1e293b"/>
     <text x="16" y="22" class="lbl">LATEST RELEASE</text>
-    <text x="16" y="52" class="val" fill="#38bdf8">v0.3.0</text>
+    <text x="16" y="52" class="val" fill="#38bdf8">v0.4.0</text>
   </g>
   <g transform="translate(304, 48)">
     <rect width="246" height="68" rx="10" fill="#0f172a" stroke="#1e293b"/>
@@ -71,13 +71,13 @@
   <!-- Legend -->
   <g transform="translate(40, 174)">
     <rect x="0" y="-9" width="10" height="10" rx="2" fill="#6366f1"/>
-    <text x="16" y="0" class="leg">ZIRVUI.ELF 941.5 KiB</text>
+    <text x="16" y="0" class="leg">ZIRVUI.ELF 941.4 KiB</text>
 
     <rect x="216" y="-9" width="10" height="10" rx="2" fill="#38bdf8"/>
-    <text x="232" y="0" class="leg">ZIRVIUM.ELF 655.1 KiB</text>
+    <text x="232" y="0" class="leg">ZIRVIUM.ELF 655.0 KiB</text>
 
     <rect x="444" y="-9" width="10" height="10" rx="2" fill="#34d399"/>
-    <text x="460" y="0" class="leg">ZIRVSHELL.ELF 228.4 KiB</text>
+    <text x="460" y="0" class="leg">ZIRVSHELL.ELF 228.3 KiB</text>
 
     <rect x="688" y="-9" width="10" height="10" rx="2" fill="#fbbf24"/>
     <text x="704" y="0" class="leg">INIT.ELF 29.4 KiB</text>
