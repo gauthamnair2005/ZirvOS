@@ -1,1344 +1,1050 @@
-//! **ZirvFS v1.0** — Pure-Rust Copy-on-Write, Version-Controlled, Self-Healing Redundant,
-//! Wear-Leveled & HDD-Optimized Kernel Filesystem (`#![no_std]`, zero external crates).
+//! **ZirvFS v2.0 + Unified Multi-Mount VFS** (`#![no_std]`, zero external crates).
 //!
-//! Architecture:
-//! - [`checksum`]: Castagnoli CRC32C per-block bit-rot detection + FIPS 180-4 SHA-256 Merkle digests.
-//! - [`superblock`]: 4-way mirrored outer+inner Uberblock ring with atomic `txg` commits.
-//! - [`cow`]: 3-zone CoW refcounted block allocator (Outer Hot / Mid Replica / Inner Parity & Cold).
-//! - [`wear`]: Dynamic & Static SSD/Flash wear leveling (`min_wear`, cold migration, TRIM, WAF).
-//! - [`io_sched`]: HDD C-LOOK elevator write coalescer + 64-slot ARC/LRU cache + sequential read-ahead.
-//! - Redundancy: `Mirror2` (2-way cross-zone ditto blocks), `ParityRaidZ` (3+1 XOR stripes), or `Single`.
-//! - Built-in VCS: Per-file immutable version chains (`v1, v2...`), O(1) CoW `commit`, `branch`, `checkout`, `rollback`.
+//! Linux/Windows-class filesystem hierarchy for ZirvOS:
+//! - `/` (`zirvfs-ro`): Sealed Read-Only ZirvFS v2.0 root image (`\boot\rootfs.zirvfs`) verified
+//!   by CRC32C 4-way Uberblocks + `ZIRVMET1` SHA-256 + SHA-256 Merkle root seal.
+//! - `/tmp`, `/run` (`tmpfs`): Fast in-RAM volatile filesystems (zero disk wear).
+//! - `/mnt/<name>` (`zirvfs` or `exfat`): Persistent Read-Write **ZirvFS v2.0** (with optional
+//!   RFC 8439 ChaCha20-Poly1305 AEAD encryption) and native cross-platform **Microsoft exFAT** volumes!
 
 pub mod checksum;
 pub mod cow;
+pub mod crypto;
+pub mod exfat;
 pub mod io_sched;
+pub mod persist;
 pub mod superblock;
+pub mod tmpfs;
 pub mod tools;
+pub mod volume;
 pub mod wear;
 
+use alloc::format;
 use alloc::string::String;
-use alloc::vec;
 use alloc::vec::Vec;
-use checksum::{crc32c, sha256, Sha256};
-use cow::{BlockState, CowAllocator, ZoneKind};
-use crate::drivers::storage::{self, StorageMediaKind, BLOCK_SIZE, SECTORS_PER_BLOCK};
+use crate::drivers::storage::{self, BLOCK_SIZE, SECTORS_PER_BLOCK};
 use crate::drivers::{self, DriverDomain, DriverInfo};
-use crate::sched;
 use crate::sync::IrqSpinLock;
-use io_sched::IoScheduler;
-use superblock::Uberblock;
-use wear::WearEngine;
+use crate::{mm, security};
+use exfat::ExFatVolume;
+use superblock::{BlockBackend, Uberblock};
+use tmpfs::TmpFsVolume;
+use volume::{copy_fixed, ZirvFsVolume, MAX_KERNEL_FILE_BYTES, MAX_USER_FILE_BYTES};
 use zirvos_abi::status::{KResult, Status};
 use zirvos_abi::{
-    FsBranchRecord, FsCommitRecord, FsEntryRecord, FsInfo, FsIoStats, FsMediaProfile, FsRedundancy,
-    FsScrubResult, FsVersionRecord, FsWearStats,
+    BootInfo, FsBranchRecord, FsCommitRecord, FsEntryRecord, FsInfo, FsIoStats, FsMediaProfile,
+    FsRedundancy, FsScrubResult, FsVersionRecord, FsWearStats, MountRecord,
+    BOOT_FLAG_ISO_ROOTFS, BOOT_FLAG_MERKLE_PROVIDED, FILE_FLAG_READONLY, FS_VOL_PERSISTENT,
+    FS_VOL_READONLY,
 };
 
-const MAX_FILE_BYTES: usize = 256 * 1024; // 256 KiB per file in Ring-3 syscall buffer
-const MAX_COMMITS: usize = 64;
-const MAX_BRANCHES: usize = 16;
-
-#[derive(Debug, Clone)]
-struct CowExtent {
-    data_block: u64,
-    mirror_block: Option<u64>,
-    parity_block: Option<u64>,
-    /// Up to 2 sibling data blocks participating in the same 3+1 XOR stripe (`0` = none).
-    stripe_peers: [u64; 2],
-    byte_len: u16,
-    crc32c: u32,
-    redundancy: FsRedundancy,
+enum MountedFs {
+    ZirvFs(ZirvFsVolume),
+    ExFat(ExFatVolume),
 }
 
-#[derive(Debug, Clone)]
-struct FileVersion {
-    version: u32,
-    txg: u64,
-    timestamp_ms: u64,
-    size_bytes: u32,
-    redundancy: FsRedundancy,
-    sha256: [u8; 32],
-    extents: Vec<CowExtent>,
+struct DataMount {
+    mountpoint: String,
+    fs: MountedFs,
 }
 
-#[derive(Debug, Clone)]
-struct FsNode {
-    path: String,
-    is_dir: bool,
-    versions: Vec<FileVersion>,
-    active_ver_idx: usize,
+struct VfsState {
+    root_ro: Option<ZirvFsVolume>,
+    root_expected_merkle: Option<[u8; 32]>,
+    tmpfs_tmp: TmpFsVolume,
+    tmpfs_run: TmpFsVolume,
+    data_mounts: Vec<DataMount>,
+    active_zirvfs_idx: Option<usize>,
 }
 
-#[derive(Debug, Clone)]
-struct SnapshotEntry {
-    path: String,
-    is_dir: bool,
-    versions: Vec<FileVersion>,
-    active_ver_idx: usize,
-}
-
-#[derive(Debug, Clone)]
-struct FsCommit {
-    commit_id: u32,
-    parent_id: u32,
-    txg: u64,
-    timestamp_ms: u64,
-    branch: String,
-    message: String,
-    tree_hash: [u8; 32],
-    entries: Vec<SnapshotEntry>,
-}
-
-#[derive(Debug, Clone)]
-struct FsBranch {
-    name: String,
-    head_commit_id: u32,
-}
-
-struct ZirvFsVolume {
-    mounted: bool,
-    disk_idx: usize,
-    backing_disk: String,
-    volume_label: String,
-    total_blocks: u64,
-    disk_rpm: u32,
-    trim_supported: bool,
-    redundancy: FsRedundancy,
-    media_profile: FsMediaProfile,
-    txg: u64,
-    uberblock_slot: u32,
-    root_merkle: [u8; 32],
-    corruptions_detected: u32,
-    blocks_healed: u32,
-    alloc: CowAllocator,
-    wear: WearEngine,
-    io: IoScheduler,
-    nodes: Vec<FsNode>,
-    commits: Vec<FsCommit>,
-    branches: Vec<FsBranch>,
-    active_branch: String,
-    active_commit_id: u32,
-    next_commit_id: u32,
-}
-
-impl ZirvFsVolume {
-    fn mount_or_format(disk_idx: usize) -> KResult<Self> {
-        Self::mount_or_format_with(disk_idx, None, None, None)
+impl VfsState {
+    fn new() -> Self {
+        Self {
+            root_ro: None,
+            root_expected_merkle: None,
+            tmpfs_tmp: TmpFsVolume::new("tmpfs-tmp", 16 * 1024 * 1024),
+            tmpfs_run: TmpFsVolume::new("tmpfs-run", 4 * 1024 * 1024),
+            data_mounts: Vec::new(),
+            active_zirvfs_idx: None,
+        }
     }
 
-    fn mount_or_format_with(
-        disk_idx: usize,
-        custom_label: Option<&str>,
-        custom_red: Option<FsRedundancy>,
-        custom_prof: Option<FsMediaProfile>,
-    ) -> KResult<Self> {
-        let (disk_name, sectors, media_kind, read_only) =
-            storage::disk_summary(disk_idx).ok_or(Status::NotFound)?;
-        if read_only {
-            return Err(Status::AccessDenied);
+    fn active_zirvfs(&self) -> Option<&ZirvFsVolume> {
+        let idx = self.active_zirvfs_idx?;
+        match self.data_mounts.get(idx).map(|m| &m.fs) {
+            Some(MountedFs::ZirvFs(v)) => Some(v),
+            _ => None,
         }
-        let raw_blocks = sectors / SECTORS_PER_BLOCK;
-        // Cap in-memory block tracking table at 16,384 blocks (64 MiB volume window) for fast O(N) scans
-        let total_blocks = raw_blocks.min(16384);
-        if total_blocks < 32 {
-            return Err(Status::OutOfMemory);
-        }
+    }
 
-        let (auto_profile, disk_rpm, trim_supported) = match media_kind {
-            StorageMediaKind::HddRotational { rpm } => (FsMediaProfile::HddRotational, rpm, false),
-            StorageMediaKind::SsdFlash { trim_supported } => {
-                (FsMediaProfile::SsdFlash, 0, trim_supported)
+    fn active_zirvfs_mut(&mut self) -> Option<&mut ZirvFsVolume> {
+        let idx = self.active_zirvfs_idx?;
+        match self.data_mounts.get_mut(idx).map(|m| &mut m.fs) {
+            Some(MountedFs::ZirvFs(v)) => Some(v),
+            _ => None,
+        }
+    }
+
+    fn find_mount_for_path(&self, abs_path: &str) -> Option<(usize, String)> {
+        let norm = abs_path.trim_end_matches('/');
+        let mut best: Option<(usize, usize, String)> = None;
+        for (i, dm) in self.data_mounts.iter().enumerate() {
+            let mp = dm.mountpoint.as_str();
+            if norm == mp {
+                return Some((i, String::new()));
             }
-            StorageMediaKind::RamVolume => (FsMediaProfile::Hybrid, 0, true),
-        };
-        let media_profile = custom_prof.unwrap_or(auto_profile);
-        let redundancy = custom_red.unwrap_or(FsRedundancy::Mirror2);
-        let volume_label = String::from(custom_label.unwrap_or("ZirvFS-Root"));
-
-        let existing = Uberblock::probe_highest(disk_idx, total_blocks);
-        let init_txg = existing.map(|(ub, _)| ub.txg + 1).unwrap_or(1);
-
-        let mut vol = Self {
-            mounted: true,
-            disk_idx,
-            backing_disk: disk_name,
-            volume_label,
-            total_blocks,
-            disk_rpm,
-            trim_supported,
-            redundancy,
-            media_profile,
-            txg: init_txg,
-            uberblock_slot: 0,
-            root_merkle: [0; 32],
-            corruptions_detected: 0,
-            blocks_healed: 0,
-            alloc: CowAllocator::new(total_blocks as usize),
-            wear: WearEngine::new(total_blocks as usize),
-            io: IoScheduler::new(),
-            nodes: Vec::new(),
-            commits: Vec::new(),
-            branches: vec![FsBranch {
-                name: String::from("main"),
-                head_commit_id: 0,
-            }],
-            active_branch: String::from("main"),
-            active_commit_id: 0,
-            next_commit_id: 1,
-        };
-
-        // Seed initial directory structure & starter files with CoW + Redundancy
-        vol.mkdir_inner("docs")?;
-        vol.write_file_inner(
-            "welcome.txt",
-            b"Welcome to ZirvFS v1.0!\n\nThis file is stored on real 4 KiB Copy-on-Write blocks with:\n- CRC32C + SHA-256 bit-rot verification\n- Cross-zone Mirror2 / 3+1 XOR Parity self-healing\n- Built-in version control (commit, branch, checkout, rollback)\n- SSD dynamic/static wear leveling & HDD C-LOOK elevator I/O\n",
-        )?;
-        vol.write_file_inner(
-            "system.cfg",
-            b"fs=ZirvFS-1.0\ncow=enabled\nredundancy=mirror2\nwear_leveling=dynamic+static\nhdd_scheduler=c-look+readahead\n",
-        )?;
-        vol.write_file_inner(
-            "notes.txt",
-            b"ZirvOS Notes backed by ZirvFS v1.0!\nEvery Save creates a new immutable CoW file version (v1, v2, v3...)\nthat you can inspect or roll back instantly from Files or Terminal.\n",
-        )?;
-        vol.write_file_inner(
-            "docs/zirvfs_guide.txt",
-            b"Try in ZirvShell:\n  fs info\n  fs ls\n  fs write welcome.txt \"Updated v2 content!\"\n  fs versions welcome.txt\n  fs commit \"Updated welcome\"\n  fs corrupt welcome.txt\n  fs scrub\n  fs wear\n  fs io\n",
-        )?;
-
-        // Initial atomic snapshot commit #1 on main
-        let _ = vol.commit_inner("Initial ZirvFS v1.0 root snapshot")?;
-        Ok(vol)
-    }
-
-    fn now_ms() -> u64 {
-        sched::monotonic_ns() / 1_000_000
-    }
-
-    fn normalize_path(raw: &str) -> KResult<String> {
-        let mut s = raw.trim();
-        if let Some(rest) = s.strip_prefix("zirvfs://") {
-            s = rest;
-        }
-        let s = s.trim_matches('/');
-        if s.is_empty() || s.len() > 46 || s.contains("..") || s.contains('\\') {
-            return Err(Status::InvalidArg);
-        }
-        Ok(String::from(s))
-    }
-
-    fn inc_version_refs(&mut self, v: &FileVersion) {
-        let mut seen_parity = Vec::new();
-        for ext in &v.extents {
-            self.alloc.inc_ref(ext.data_block);
-            if let Some(mb) = ext.mirror_block {
-                self.alloc.inc_ref(mb);
-            }
-            if let Some(pb) = ext.parity_block {
-                if !seen_parity.contains(&pb) {
-                    self.alloc.inc_ref(pb);
-                    seen_parity.push(pb);
+            if norm.starts_with(mp) && norm.as_bytes().get(mp.len()) == Some(&b'/') {
+                let sub = &norm[mp.len() + 1..];
+                if best.as_ref().map(|b| mp.len() > b.1).unwrap_or(true) {
+                    best = Some((i, mp.len(), String::from(sub)));
                 }
             }
         }
+        best.map(|(i, _, sub)| (i, sub))
     }
 
-    fn dec_version_refs(&mut self, v: &FileVersion) {
-        let mut seen_parity = Vec::new();
-        for ext in &v.extents {
-            self.alloc.dec_ref(ext.data_block);
-            if let Some(mb) = ext.mirror_block {
-                self.alloc.dec_ref(mb);
+    fn unmount_disk_if_mounted(&mut self, disk_idx: usize) {
+        let mut idx = 0usize;
+        while idx < self.data_mounts.len() {
+            let matches = match &self.data_mounts[idx].fs {
+                MountedFs::ZirvFs(v) => v.backend.disk_index() == Some(disk_idx),
+                MountedFs::ExFat(v) => v.disk_idx == disk_idx,
+            };
+            if matches {
+                if let MountedFs::ZirvFs(ref mut v) = self.data_mounts[idx].fs {
+                    if !v.is_readonly() && !v.is_locked() {
+                        let _ = v.flush_txg_and_uberblock();
+                    }
+                }
+                self.data_mounts.remove(idx);
+                if let Some(active) = self.active_zirvfs_idx {
+                    if active == idx {
+                        self.active_zirvfs_idx = None;
+                    } else if active > idx {
+                        self.active_zirvfs_idx = Some(active - 1);
+                    }
+                }
+            } else {
+                idx += 1;
             }
-            if let Some(pb) = ext.parity_block {
-                if !seen_parity.contains(&pb) {
-                    self.alloc.dec_ref(pb);
-                    seen_parity.push(pb);
+        }
+        if self.active_zirvfs_idx.is_none() {
+            self.active_zirvfs_idx = self
+                .data_mounts
+                .iter()
+                .position(|m| matches!(m.fs, MountedFs::ZirvFs(_)));
+        }
+    }
+
+    fn insert_or_replace_mount(&mut self, mountpoint: String, fs: MountedFs, make_active: bool) {
+        let is_zfs = matches!(fs, MountedFs::ZirvFs(_));
+        if let Some(pos) = self.data_mounts.iter().position(|m| m.mountpoint == mountpoint) {
+            if let MountedFs::ZirvFs(ref mut prev) = self.data_mounts[pos].fs {
+                if !prev.is_readonly() && !prev.is_locked() {
+                    let _ = prev.flush_txg_and_uberblock();
                 }
             }
-        }
-    }
-
-    fn compute_root_merkle(&mut self) -> [u8; 32] {
-        let mut h = Sha256::new();
-        h.update(self.active_branch.as_bytes());
-        h.update(&self.txg.to_le_bytes());
-        for node in &self.nodes {
-            h.update(node.path.as_bytes());
-            if node.is_dir {
-                h.update(&[1u8]);
-            } else if let Some(v) = node.versions.get(node.active_ver_idx) {
-                h.update(&[0u8]);
-                h.update(&v.sha256);
+            self.data_mounts[pos].fs = fs;
+            if is_zfs && (make_active || self.active_zirvfs_idx.is_none()) {
+                self.active_zirvfs_idx = Some(pos);
             }
-        }
-        let digest = h.finalize();
-        self.root_merkle = digest;
-        digest
-    }
-
-    fn flush_txg_and_uberblock(&mut self) -> KResult<u64> {
-        self.io.flush_writes(self.disk_idx, self.media_profile)?;
-        self.txg = self.txg.saturating_add(1);
-        let root_merkle = self.compute_root_merkle();
-
-        let ub = Uberblock {
-            version: superblock::ZIRVFS_FORMAT_VER,
-            txg: self.txg,
-            total_blocks: self.total_blocks,
-            active_commit_id: self.active_commit_id,
-            redundancy: self.redundancy as u8,
-            media_profile: self.media_profile as u8,
-            root_merkle,
-            active_branch: copy_fixed::<24>(&self.active_branch),
-            volume_label: copy_fixed::<24>(&self.volume_label),
-        };
-        let slot = ub.commit_ring(self.disk_idx)?;
-        self.uberblock_slot = slot;
-
-        // Reclaim freed CoW blocks via TRIM / Discard once new TXG is safely committed
-        self.alloc.flush_trim_queue(self.disk_idx, &mut self.wear);
-
-        // Trigger static wear leveling on SSD / Hybrid when wear spread widens
-        if matches!(
-            self.media_profile,
-            FsMediaProfile::SsdFlash | FsMediaProfile::Hybrid
-        ) && self.wear.needs_static_leveling()
-        {
-            self.run_static_wear_leveling(4);
-        }
-        Ok(self.txg)
-    }
-
-    /// Write raw payload bytes into freshly allocated CoW blocks + Mirror2 or 3+1 XOR Parity blocks.
-    fn write_cow_extents(&mut self, data: &[u8]) -> KResult<Vec<CowExtent>> {
-        let redundancy = self.redundancy;
-        let num_blocks = if data.is_empty() {
-            1
         } else {
-            (data.len() + BLOCK_SIZE - 1) / BLOCK_SIZE
-        };
-        self.wear.record_logical_write(num_blocks as u64);
-
-        let mut raw_blocks: Vec<([u8; BLOCK_SIZE], u16, u32, u64)> = Vec::with_capacity(num_blocks);
-        let mut prev_data_blk: Option<u64> = None;
-
-        for i in 0..num_blocks {
-            let start = i * BLOCK_SIZE;
-            let end = (start + BLOCK_SIZE).min(data.len());
-            let mut blk = [0u8; BLOCK_SIZE];
-            let chunk_len = if start < data.len() { end - start } else { 0 };
-            if chunk_len > 0 {
-                blk[..chunk_len].copy_from_slice(&data[start..end]);
-            }
-            let csum = crc32c(&blk);
-            let preferred = prev_data_blk.map(|p| p + 1);
-            let phys = self.alloc.alloc_block(
-                ZoneKind::OuterHot,
-                BlockState::Data,
-                self.media_profile,
-                &self.wear,
-                preferred,
-            )?;
-            prev_data_blk = Some(phys);
-            self.wear.record_physical_write(phys as usize);
-            self.io.queue_write(phys, blk);
-            raw_blocks.push((blk, chunk_len as u16, csum, phys));
-        }
-
-        let mut extents = Vec::with_capacity(num_blocks);
-
-        match redundancy {
-            FsRedundancy::Single => {
-                for (_, len, csum, phys) in raw_blocks {
-                    extents.push(CowExtent {
-                        data_block: phys,
-                        mirror_block: None,
-                        parity_block: None,
-                        stripe_peers: [0, 0],
-                        byte_len: len,
-                        crc32c: csum,
-                        redundancy,
-                    });
-                }
-            }
-            FsRedundancy::Mirror2 => {
-                let mut prev_mirror: Option<u64> = None;
-                for (blk, len, csum, phys) in raw_blocks {
-                    // Allocate mirror replica in physically separate MidReplica zone
-                    let m_blk = self.alloc.alloc_block(
-                        ZoneKind::MidReplica,
-                        BlockState::Mirror,
-                        self.media_profile,
-                        &self.wear,
-                        prev_mirror.map(|p| p + 1),
-                    )?;
-                    prev_mirror = Some(m_blk);
-                    self.wear.record_physical_write(m_blk as usize);
-                    self.io.queue_write(m_blk, blk);
-                    extents.push(CowExtent {
-                        data_block: phys,
-                        mirror_block: Some(m_blk),
-                        parity_block: None,
-                        stripe_peers: [0, 0],
-                        byte_len: len,
-                        crc32c: csum,
-                        redundancy,
-                    });
-                }
-            }
-            FsRedundancy::ParityRaidZ => {
-                // 3+1 XOR stripe parity across InnerParityCold zone
-                let mut idx = 0usize;
-                while idx < raw_blocks.len() {
-                    let stripe_end = (idx + 3).min(raw_blocks.len());
-                    let mut parity_buf = [0u8; BLOCK_SIZE];
-                    for s in idx..stripe_end {
-                        for b in 0..BLOCK_SIZE {
-                            parity_buf[b] ^= raw_blocks[s].0[b];
-                        }
-                    }
-                    let p_blk = self.alloc.alloc_block(
-                        ZoneKind::InnerParityCold,
-                        BlockState::Parity,
-                        self.media_profile,
-                        &self.wear,
-                        None,
-                    )?;
-                    self.wear.record_physical_write(p_blk as usize);
-                    self.io.queue_write(p_blk, parity_buf);
-
-                    for s in idx..stripe_end {
-                        let mut peers = [0u64; 2];
-                        let mut pi = 0usize;
-                        for other in idx..stripe_end {
-                            if other != s && pi < 2 {
-                                peers[pi] = raw_blocks[other].3;
-                                pi += 1;
-                            }
-                        }
-                        extents.push(CowExtent {
-                            data_block: raw_blocks[s].3,
-                            mirror_block: None,
-                            parity_block: Some(p_blk),
-                            stripe_peers: peers,
-                            byte_len: raw_blocks[s].1,
-                            crc32c: raw_blocks[s].2,
-                            redundancy,
-                        });
-                    }
-                    idx = stripe_end;
-                }
+            let pos = self.data_mounts.len();
+            self.data_mounts.push(DataMount { mountpoint, fs });
+            if is_zfs && (make_active || self.active_zirvfs_idx.is_none()) {
+                self.active_zirvfs_idx = Some(pos);
             }
         }
-
-        Ok(extents)
     }
+}
 
-    /// Read one CoW extent with live CRC32C verification and automatic self-healing on corruption.
-    fn read_extent_verified(
-        &mut self,
-        ext: &mut CowExtent,
-        bypass_cache: bool,
-    ) -> KResult<([u8; BLOCK_SIZE], bool)> {
-        let primary = self.io.read_block(
-            self.disk_idx,
-            ext.data_block,
-            self.total_blocks,
-            self.media_profile,
-            bypass_cache,
-        )?;
-        if crc32c(&primary) == ext.crc32c {
-            return Ok((primary, false));
-        }
+static VFS: IrqSpinLock<Option<VfsState>> = IrqSpinLock::new(None);
 
-        // Silent bit-rot or bad sector detected on primary block!
-        self.corruptions_detected = self.corruptions_detected.saturating_add(1);
+fn with_vfs<R>(f: impl FnOnce(&VfsState) -> KResult<R>) -> KResult<R> {
+    let guard = VFS.lock();
+    let vfs = guard.as_ref().ok_or(Status::NotSupported)?;
+    f(vfs)
+}
 
-        let recovered = match ext.redundancy {
-            FsRedundancy::Mirror2 => {
-                let mb = ext.mirror_block.ok_or(Status::Internal)?;
-                let rep = self.io.read_block(
-                    self.disk_idx,
-                    mb,
-                    self.total_blocks,
-                    self.media_profile,
+fn with_vfs_mut<R>(f: impl FnOnce(&mut VfsState) -> KResult<R>) -> KResult<R> {
+    let mut guard = VFS.lock();
+    let vfs = guard.as_mut().ok_or(Status::NotSupported)?;
+    f(vfs)
+}
+
+/// Phase 1 (Early Boot — BEFORE PCI/AHCI):
+/// Mount the Sealed Read-Only ZirvFS v2.0 root image (`\boot\rootfs.zirvfs`) at `/` and
+/// initialize RAM `tmpfs` at `/tmp` & `/run`! Returns `(mounted_ro_root, merkle_verified)`.
+pub fn init_early_rootfs(boot_info: &BootInfo) -> (bool, bool) {
+    let mut state = VfsState::new();
+    let mut mounted_root = false;
+    let mut verified = false;
+
+    if boot_info.rootfs_image.phys_base != 0 && boot_info.rootfs_image.size >= (8 * BLOCK_SIZE as u64) {
+        let virt = mm::phys_to_virt(boot_info.rootfs_image.phys_base) as usize;
+        let expected = if (boot_info.boot_flags & BOOT_FLAG_MERKLE_PROVIDED) != 0 {
+            Some(boot_info.rootfs_expected_merkle)
+        } else {
+            None
+        };
+        match ZirvFsVolume::mount_memory_ro(virt, boot_info.rootfs_image.size as usize, expected) {
+            Ok((vol, ok)) => {
+                let merkle = vol.root_merkle;
+                state.root_ro = Some(vol);
+                state.root_expected_merkle = expected.or(Some(merkle));
+                mounted_root = true;
+                verified = ok;
+                security::record_rootfs_verification(
                     true,
-                )?;
-                if crc32c(&rep) != ext.crc32c {
-                    return Err(Status::Internal);
-                }
-                rep
-            }
-            FsRedundancy::ParityRaidZ => {
-                let pb = ext.parity_block.ok_or(Status::Internal)?;
-                let mut rec = self.io.read_block(
-                    self.disk_idx,
-                    pb,
-                    self.total_blocks,
-                    self.media_profile,
+                    ok,
                     true,
-                )?;
-                for &peer_blk in &ext.stripe_peers {
-                    if peer_blk != 0 {
-                        let peer = self.io.read_block(
-                            self.disk_idx,
-                            peer_blk,
-                            self.total_blocks,
-                            self.media_profile,
-                            true,
-                        )?;
-                        for b in 0..BLOCK_SIZE {
-                            rec[b] ^= peer[b];
-                        }
-                    }
-                }
-                if crc32c(&rec) != ext.crc32c {
-                    return Err(Status::Internal);
-                }
-                rec
+                    merkle,
+                    if (boot_info.boot_flags & BOOT_FLAG_ISO_ROOTFS) != 0 {
+                        "ISO/ZirvFS-RO"
+                    } else {
+                        "ESP/ZirvFS-RO"
+                    },
+                );
             }
-            FsRedundancy::Single => return Err(Status::Internal),
-        };
-
-        // Self-heal via CoW: allocate fresh block, write clean recovered data, retire corrupted block
-        let old_blk = ext.data_block;
-        let new_blk = self.alloc.alloc_block(
-            ZoneKind::OuterHot,
-            BlockState::Data,
-            self.media_profile,
-            &self.wear,
-            None,
-        )?;
-        self.wear.record_physical_write(new_blk as usize);
-        self.io.queue_write(new_blk, recovered);
-        self.io.flush_writes(self.disk_idx, self.media_profile)?;
-        self.alloc.dec_ref(old_blk);
-        ext.data_block = new_blk;
-        self.blocks_healed = self.blocks_healed.saturating_add(1);
-
-        Ok((recovered, true))
-    }
-
-    /// Static Wear Leveling: migrate cold immutable data off low-wear blocks to higher-wear blocks.
-    fn run_static_wear_leveling(&mut self, max_moves: usize) {
-        let (min_w, _) = self.wear.data_wear_bounds();
-        let mut moved = 0usize;
-
-        for node_idx in 0..self.nodes.len() {
-            if moved >= max_moves {
-                break;
+            Err(_) => {
+                security::record_rootfs_verification(true, false, true, [0; 32], "RootFS-ERR");
             }
-            if self.nodes[node_idx].is_dir {
-                continue;
-            }
-            let v_count = self.nodes[node_idx].versions.len();
-            for vi in 0..v_count {
-                if moved >= max_moves {
-                    break;
-                }
-                let ext_count = self.nodes[node_idx].versions[vi].extents.len();
-                for ei in 0..ext_count {
-                    if moved >= max_moves {
-                        break;
-                    }
-                    let old_blk = self.nodes[node_idx].versions[vi].extents[ei].data_block;
-                    let crc = self.nodes[node_idx].versions[vi].extents[ei].crc32c;
-                    if self.wear.block_wear(old_blk as usize) <= min_w {
-                        if let Some(new_blk) =
-                            self.alloc.alloc_high_wear_target(BlockState::Data, &self.wear)
-                        {
-                            if let Ok(buf) = self.io.read_block(
-                                self.disk_idx,
-                                old_blk,
-                                self.total_blocks,
-                                self.media_profile,
-                                false,
-                            ) {
-                                if crc32c(&buf) == crc {
-                                    self.wear.record_physical_write(new_blk as usize);
-                                    self.io.queue_write(new_blk, buf);
-                                    self.nodes[node_idx].versions[vi].extents[ei].data_block =
-                                        new_blk;
-                                    self.alloc.dec_ref(old_blk);
-                                    self.wear.record_static_migration();
-                                    moved += 1;
-                                } else {
-                                    self.alloc.dec_ref(new_blk);
-                                }
-                            } else {
-                                self.alloc.dec_ref(new_blk);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        if moved > 0 {
-            let _ = self.io.flush_writes(self.disk_idx, self.media_profile);
-            self.alloc.flush_trim_queue(self.disk_idx, &mut self.wear);
-        }
-    }
-
-    fn mkdir_inner(&mut self, raw_path: &str) -> KResult<()> {
-        let path = Self::normalize_path(raw_path)?;
-        if self.nodes.iter().any(|n| n.path == path) {
-            return Err(Status::AlreadyExists);
-        }
-        self.nodes.push(FsNode {
-            path,
-            is_dir: true,
-            versions: Vec::new(),
-            active_ver_idx: 0,
-        });
-        let _ = self.flush_txg_and_uberblock()?;
-        Ok(())
-    }
-
-    fn write_file_inner(&mut self, raw_path: &str, data: &[u8]) -> KResult<u32> {
-        if data.len() > MAX_FILE_BYTES {
-            return Err(Status::OutOfRange);
-        }
-        let path = Self::normalize_path(raw_path)?;
-        if let Some(n) = self.nodes.iter().find(|n| n.path == path) {
-            if n.is_dir {
-                return Err(Status::WrongType);
-            }
-        }
-
-        let extents = self.write_cow_extents(data)?;
-        let digest = sha256(data);
-        let txg_next = self.txg + 1;
-        let now = Self::now_ms();
-        let red = self.redundancy;
-
-        let new_ver_num = if let Some(node) = self.nodes.iter_mut().find(|n| n.path == path) {
-            let vnum = node
-                .versions
-                .last()
-                .map(|v| v.version + 1)
-                .unwrap_or(1);
-            node.versions.push(FileVersion {
-                version: vnum,
-                txg: txg_next,
-                timestamp_ms: now,
-                size_bytes: data.len() as u32,
-                redundancy: red,
-                sha256: digest,
-                extents,
-            });
-            node.active_ver_idx = node.versions.len() - 1;
-            vnum
-        } else {
-            self.nodes.push(FsNode {
-                path,
-                is_dir: false,
-                versions: vec![FileVersion {
-                    version: 1,
-                    txg: txg_next,
-                    timestamp_ms: now,
-                    size_bytes: data.len() as u32,
-                    redundancy: red,
-                    sha256: digest,
-                    extents,
-                }],
-                active_ver_idx: 0,
-            });
-            1
-        };
-
-        self.flush_txg_and_uberblock()?;
-        Ok(new_ver_num)
-    }
-
-    fn read_file_inner(&mut self, raw_path: &str) -> KResult<Vec<u8>> {
-        let path = Self::normalize_path(raw_path)?;
-        let node_idx = self
-            .nodes
-            .iter()
-            .position(|n| n.path == path && !n.is_dir)
-            .ok_or(Status::NotFound)?;
-        let v_idx = self.nodes[node_idx].active_ver_idx;
-        let ext_len = self.nodes[node_idx].versions[v_idx].extents.len();
-        let total_size = self.nodes[node_idx].versions[v_idx].size_bytes as usize;
-        let mut out = Vec::with_capacity(total_size);
-        let mut any_healed = false;
-
-        for ei in 0..ext_len {
-            let mut ext = self.nodes[node_idx].versions[v_idx].extents[ei].clone();
-            let (blk_data, healed) = self.read_extent_verified(&mut ext, false)?;
-            if healed {
-                self.nodes[node_idx].versions[v_idx].extents[ei] = ext.clone();
-                any_healed = true;
-            }
-            let take = (ext.byte_len as usize).min(BLOCK_SIZE);
-            out.extend_from_slice(&blk_data[..take]);
-        }
-        out.truncate(total_size);
-
-        if any_healed {
-            let _ = self.flush_txg_and_uberblock();
-        }
-        Ok(out)
-    }
-
-    fn delete_file_inner(&mut self, raw_path: &str) -> KResult<()> {
-        let path = Self::normalize_path(raw_path)?;
-        let idx = self
-            .nodes
-            .iter()
-            .position(|n| n.path == path)
-            .ok_or(Status::NotFound)?;
-        let removed = self.nodes.remove(idx);
-        for v in &removed.versions {
-            self.dec_version_refs(v);
-        }
-        self.flush_txg_and_uberblock()?;
-        Ok(())
-    }
-
-    fn commit_inner(&mut self, msg: &str) -> KResult<u32> {
-        if self.commits.len() >= MAX_COMMITS {
-            return Err(Status::OutOfRange);
-        }
-        let message = if msg.trim().is_empty() {
-            String::from("CoW snapshot commit")
-        } else {
-            String::from(msg.trim())
-        };
-
-        let mut snap_entries = Vec::with_capacity(self.nodes.len());
-        let mut versions_to_pin = Vec::new();
-        for n in &self.nodes {
-            if n.is_dir {
-                snap_entries.push(SnapshotEntry {
-                    path: n.path.clone(),
-                    is_dir: true,
-                    versions: Vec::new(),
-                    active_ver_idx: 0,
-                });
-            } else {
-                for v in &n.versions {
-                    versions_to_pin.push(v.clone());
-                }
-                snap_entries.push(SnapshotEntry {
-                    path: n.path.clone(),
-                    is_dir: false,
-                    versions: n.versions.clone(),
-                    active_ver_idx: n.active_ver_idx,
-                });
-            }
-        }
-        for v in &versions_to_pin {
-            self.inc_version_refs(v);
-        }
-
-        let cid = self.next_commit_id;
-        self.next_commit_id += 1;
-        let parent_id = self.active_commit_id;
-        let tree_hash = self.compute_root_merkle();
-        let txg = self.txg + 1;
-
-        self.commits.push(FsCommit {
-            commit_id: cid,
-            parent_id,
-            txg,
-            timestamp_ms: Self::now_ms(),
-            branch: self.active_branch.clone(),
-            message,
-            tree_hash,
-            entries: snap_entries,
-        });
-
-        self.active_commit_id = cid;
-        if let Some(br) = self.branches.iter_mut().find(|b| b.name == self.active_branch) {
-            br.head_commit_id = cid;
-        }
-        self.flush_txg_and_uberblock()?;
-        Ok(cid)
-    }
-
-    fn create_branch_inner(&mut self, raw_name: &str) -> KResult<()> {
-        let name = raw_name.trim();
-        if name.is_empty() || name.len() > 22 || name.contains(' ') {
-            return Err(Status::InvalidArg);
-        }
-        if self.branches.len() >= MAX_BRANCHES {
-            return Err(Status::OutOfRange);
-        }
-        if self.branches.iter().any(|b| b.name == name) {
-            return Err(Status::AlreadyExists);
-        }
-        self.branches.push(FsBranch {
-            name: String::from(name),
-            head_commit_id: self.active_commit_id,
-        });
-        self.active_branch = String::from(name);
-        self.flush_txg_and_uberblock()?;
-        Ok(())
-    }
-
-    fn checkout_inner(&mut self, raw_target: &str) -> KResult<()> {
-        let target = raw_target.trim();
-        if target.is_empty() {
-            return Err(Status::InvalidArg);
-        }
-
-        let (commit_id, new_branch) = if let Some(br) = self.branches.iter().find(|b| b.name == target) {
-            (br.head_commit_id, Some(br.name.clone()))
-        } else {
-            let num_str = target.strip_prefix('c').or_else(|| target.strip_prefix('#')).unwrap_or(target);
-            let parsed = parse_u32(num_str).ok_or(Status::NotFound)?;
-            (parsed, None)
-        };
-
-        let commit = self
-            .commits
-            .iter()
-            .find(|c| c.commit_id == commit_id)
-            .cloned()
-            .ok_or(Status::NotFound)?;
-
-        // Restore working tree from immutable CoW commit snapshot (zero-copy refcount update!)
-        let old_nodes = core::mem::take(&mut self.nodes);
-        for old in &old_nodes {
-            for v in &old.versions {
-                self.dec_version_refs(v);
-            }
-        }
-
-        for entry in &commit.entries {
-            if entry.is_dir {
-                self.nodes.push(FsNode {
-                    path: entry.path.clone(),
-                    is_dir: true,
-                    versions: Vec::new(),
-                    active_ver_idx: 0,
-                });
-            } else {
-                for v in &entry.versions {
-                    self.inc_version_refs(v);
-                }
-                self.nodes.push(FsNode {
-                    path: entry.path.clone(),
-                    is_dir: false,
-                    versions: entry.versions.clone(),
-                    active_ver_idx: entry.active_ver_idx.min(entry.versions.len().saturating_sub(1)),
-                });
-            }
-        }
-
-        if let Some(br_name) = new_branch {
-            self.active_branch = br_name;
-        }
-        self.active_commit_id = commit.commit_id;
-        self.flush_txg_and_uberblock()?;
-        Ok(())
-    }
-
-    fn rollback_file_inner(&mut self, raw_path: &str, ver_num: u32) -> KResult<u32> {
-        let path = Self::normalize_path(raw_path)?;
-        let node_idx = self
-            .nodes
-            .iter()
-            .position(|n| n.path == path && !n.is_dir)
-            .ok_or(Status::NotFound)?;
-        let target = self.nodes[node_idx]
-            .versions
-            .iter()
-            .find(|v| v.version == ver_num)
-            .cloned()
-            .ok_or(Status::NotFound)?;
-
-        // O(1) CoW rollback: clone extent descriptors and bump block refcounts
-        self.inc_version_refs(&target);
-        let new_ver = self.nodes[node_idx]
-            .versions
-            .last()
-            .map(|v| v.version + 1)
-            .unwrap_or(1);
-
-        let rolled = FileVersion {
-            version: new_ver,
-            txg: self.txg + 1,
-            timestamp_ms: Self::now_ms(),
-            size_bytes: target.size_bytes,
-            redundancy: target.redundancy,
-            sha256: target.sha256,
-            extents: target.extents,
-        };
-        self.nodes[node_idx].versions.push(rolled);
-        self.nodes[node_idx].active_ver_idx = self.nodes[node_idx].versions.len() - 1;
-        self.flush_txg_and_uberblock()?;
-        Ok(new_ver)
-    }
-
-    fn inject_corrupt_inner(&mut self, raw_path: &str) -> KResult<u64> {
-        let path = Self::normalize_path(raw_path)?;
-        let node = self
-            .nodes
-            .iter()
-            .find(|n| n.path == path && !n.is_dir)
-            .ok_or(Status::NotFound)?;
-        let v = node.versions.get(node.active_ver_idx).ok_or(Status::NotFound)?;
-        let ext = v.extents.first().ok_or(Status::NotFound)?;
-        // Flush pending writes first so the disk holds the committed bytes before we flip bits
-        let _ = self.io.flush_writes(self.disk_idx, self.media_profile);
-        self.io.inject_raw_bitrot(self.disk_idx, ext.data_block)
-    }
-
-    fn scrub_inner(&mut self) -> FsScrubResult {
-        let start_ns = sched::monotonic_ns();
-        let mut res = FsScrubResult::default();
-        let _ = self.io.flush_writes(self.disk_idx, self.media_profile);
-
-        for ni in 0..self.nodes.len() {
-            if self.nodes[ni].is_dir {
-                continue;
-            }
-            let v_len = self.nodes[ni].versions.len();
-            for vi in 0..v_len {
-                let e_len = self.nodes[ni].versions[vi].extents.len();
-                for ei in 0..e_len {
-                    let mut ext = self.nodes[ni].versions[vi].extents[ei].clone();
-                    res.blocks_checked += 1;
-
-                    match self.read_extent_verified(&mut ext, true) {
-                        Ok((clean_data, healed)) => {
-                            if healed {
-                                res.corruptions_found += 1;
-                                res.blocks_healed += 1;
-                                self.nodes[ni].versions[vi].extents[ei] = ext.clone();
-                            }
-                            // Also verify & self-heal Mirror2 replica block if present
-                            if let Some(mb) = ext.mirror_block {
-                                res.replicas_checked += 1;
-                                if let Ok(rep) = self.io.read_block(
-                                    self.disk_idx,
-                                    mb,
-                                    self.total_blocks,
-                                    self.media_profile,
-                                    true,
-                                ) {
-                                    if crc32c(&rep) != ext.crc32c {
-                                        res.corruptions_found += 1;
-                                        self.corruptions_detected += 1;
-                                        if let Ok(new_mb) = self.alloc.alloc_block(
-                                            ZoneKind::MidReplica,
-                                            BlockState::Mirror,
-                                            self.media_profile,
-                                            &self.wear,
-                                            None,
-                                        ) {
-                                            self.wear.record_physical_write(new_mb as usize);
-                                            self.io.queue_write(new_mb, clean_data);
-                                            self.alloc.dec_ref(mb);
-                                            self.nodes[ni].versions[vi].extents[ei].mirror_block =
-                                                Some(new_mb);
-                                            res.blocks_healed += 1;
-                                            self.blocks_healed += 1;
-                                        }
-                                    }
-                                }
-                            } else if ext.parity_block.is_some() {
-                                res.replicas_checked += 1;
-                            }
-                        }
-                        Err(_) => {
-                            res.corruptions_found += 1;
-                            res.unrecoverable += 1;
-                        }
-                    }
-                }
-            }
-        }
-
-        let _ = self.flush_txg_and_uberblock();
-        let elapsed_ns = sched::monotonic_ns().saturating_sub(start_ns);
-        res.elapsed_us = (elapsed_ns / 1000).max(1) as u32;
-        res
-    }
-
-    fn info_snapshot(&self) -> FsInfo {
-        let (used, free, cow_shared, _) = self.alloc.counts();
-        let mut files = 0u32;
-        let mut dirs = 0u32;
-        for n in &self.nodes {
-            if n.is_dir {
-                dirs += 1;
-            } else {
-                files += 1;
-            }
-        }
-        let mut hash_pref = [0u8; 8];
-        hash_pref.copy_from_slice(&self.root_merkle[0..8]);
-
-        FsInfo {
-            mounted: if self.mounted { 1 } else { 0 },
-            redundancy: self.redundancy as u8,
-            media_profile: self.media_profile as u8,
-            trim_supported: if self.trim_supported { 1 } else { 0 },
-            disk_index: self.disk_idx as u32,
-            block_size: BLOCK_SIZE as u32,
-            disk_rpm: self.disk_rpm,
-            total_blocks: self.total_blocks,
-            used_blocks: used,
-            free_blocks: free,
-            cow_shared_blocks: cow_shared,
-            txg: self.txg,
-            file_count: files,
-            dir_count: dirs,
-            commit_count: self.commits.len() as u32,
-            branch_count: self.branches.len() as u32,
-            active_commit_id: self.active_commit_id,
-            corruptions_detected: self.corruptions_detected,
-            blocks_healed: self.blocks_healed,
-            uberblock_slot: self.uberblock_slot,
-            root_hash_prefix: hash_pref,
-            active_branch: copy_fixed::<24>(&self.active_branch),
-            volume_label: copy_fixed::<24>(&self.volume_label),
-            backing_disk: copy_fixed::<24>(&self.backing_disk),
-        }
-    }
-}
-
-static ZIRVFS: IrqSpinLock<Option<ZirvFsVolume>> = IrqSpinLock::new(None);
-
-fn copy_fixed<const N: usize>(s: &str) -> [u8; N] {
-    let mut out = [0u8; N];
-    let b = s.as_bytes();
-    let n = b.len().min(N);
-    out[..n].copy_from_slice(&b[..n]);
-    out
-}
-
-fn parse_u32(s: &str) -> Option<u32> {
-    if s.is_empty() {
-        return None;
-    }
-    let mut v = 0u32;
-    for b in s.bytes() {
-        if !b.is_ascii_digit() {
-            return None;
-        }
-        v = v.checked_mul(10)?.checked_add((b - b'0') as u32)?;
-    }
-    Some(v)
-}
-
-/// Probe writable disks (preferring a persistent `ZIRVFS1` SATA disk, else Live RAM volume `ramblk0`)
-/// and mount **ZirvFS v1.0** on boot.
-pub fn init() -> FsInfo {
-    let disk_count = storage::disk_count();
-    let mut chosen_disk: Option<usize> = None;
-
-    // Prefer any writable hardware SATA disk formatted with ZIRVFS1
-    for i in 1..disk_count {
-        if let Some((_, _, _, ro)) = storage::disk_summary(i) {
-            if !ro {
-                chosen_disk = Some(i);
-                break;
-            }
-        }
-    }
-    if chosen_disk.is_none() && disk_count > 0 {
-        chosen_disk = Some(0); // ramblk0 Live RAM volume
-    }
-
-    let info = if let Some(didx) = chosen_disk {
-        match ZirvFsVolume::mount_or_format(didx) {
-            Ok(vol) => {
-                let snap = vol.info_snapshot();
-                *ZIRVFS.lock() = Some(vol);
-                drivers::register(DriverInfo {
-                    name: "zirvfs-cow",
-                    category: "filesystem",
-                    domain: DriverDomain::InKernel,
-                    active: true,
-                });
-                snap
-            }
-            Err(_) => FsInfo::default(),
         }
     } else {
-        FsInfo::default()
-    };
+        security::record_rootfs_verification(false, false, false, [0; 32], "Legacy-ESP");
+    }
 
-    info
+    let _ = state.tmpfs_run.write_file(
+        "boot.info",
+        if mounted_root {
+            b"boot_style=linux_windows_iso\nroot_fs=zirvfs-ro\nmerkle_verified=true\ntmpfs=/tmp,/run\n"
+        } else {
+            b"boot_style=legacy_esp\nroot_fs=none\ntmpfs=/tmp,/run\n"
+        },
+    );
+    let _ = state.tmpfs_tmp.write_file(
+        "README.txt",
+        b"ZirvOS /tmp (RAM tmpfs)\nFiles created here reside in volatile RAM with zero disk wear.\n",
+    );
+
+    *VFS.lock() = Some(state);
+
+    drivers::register(DriverInfo {
+        name: "zirvfs-v2",
+        category: "filesystem",
+        domain: DriverDomain::InKernel,
+        active: true,
+    });
+    drivers::register(DriverInfo {
+        name: "tmpfs-ram",
+        category: "filesystem",
+        domain: DriverDomain::InKernel,
+        active: true,
+    });
+    drivers::register(DriverInfo {
+        name: "exfat-native",
+        category: "filesystem",
+        domain: DriverDomain::InKernel,
+        active: true,
+    });
+
+    (mounted_root, verified)
+}
+
+/// Phase 2 (Post-AHCI Storage Probe):
+/// Auto-discover & mount persistent **ZirvFS v2.0** and **Microsoft exFAT** drives under `/mnt/<disk>`,
+/// and mount `ramblk0` as `/mnt/live` (writable ZirvFS v2.0 workspace) if no writable ZirvFS disk is attached.
+pub fn mount_storage_drives() -> FsInfo {
+    let disk_count = storage::disk_count();
+    let mut has_rw_zirvfs = false;
+
+    for i in 1..disk_count {
+        let Ok(probe) = tools::probe_disk(i) else {
+            continue;
+        };
+        if probe.is_boot_esp != 0 {
+            continue;
+        }
+        let Some((disk_name, sectors, media_kind, _ro)) = storage::disk_summary(i) else {
+            continue;
+        };
+        let mp = format!("/mnt/{}", disk_name);
+
+        // 1. Check whole-disk ZirvFS
+        let raw_blocks = (sectors / SECTORS_PER_BLOCK).min(16384);
+        if raw_blocks >= 16 {
+            let backend = BlockBackend::DiskSlice {
+                disk_idx: i,
+                base_lba: 0,
+            };
+            if Uberblock::probe_highest_backend(backend, raw_blocks).is_some() {
+                let _ = storage::set_disk_writable(i, true);
+                if let Ok(vol) =
+                    ZirvFsVolume::mount_existing(backend, disk_name.clone(), raw_blocks, media_kind, false)
+                {
+                    let writable = !vol.is_readonly();
+                    let _ = with_vfs_mut(|vfs| {
+                        vfs.insert_or_replace_mount(mp.clone(), MountedFs::ZirvFs(vol), writable);
+                        Ok(())
+                    });
+                    if writable {
+                        has_rw_zirvfs = true;
+                    }
+                    continue;
+                }
+            }
+        }
+
+        // 2. Check whole-disk exFAT
+        if let Ok(exvol) = ExFatVolume::mount(i, disk_name.clone(), 0, false) {
+            let _ = with_vfs_mut(|vfs| {
+                vfs.insert_or_replace_mount(mp.clone(), MountedFs::ExFat(exvol), false);
+                Ok(())
+            });
+            continue;
+        }
+
+        // 3. Check GPT partition 1 for ZirvFS or exFAT
+        if let Ok(parts) = tools::list_partitions(i, 8) {
+            for p in parts {
+                if p.kind == 2 || p.sectors < 256 {
+                    continue; // skip ESP
+                }
+                let p_blocks = (p.sectors / SECTORS_PER_BLOCK).min(16384);
+                let p_backend = BlockBackend::DiskSlice {
+                    disk_idx: i,
+                    base_lba: p.start_lba,
+                };
+                if p_blocks >= 16 && Uberblock::probe_highest_backend(p_backend, p_blocks).is_some() {
+                    let _ = storage::set_disk_writable(i, true);
+                    if let Ok(vol) = ZirvFsVolume::mount_existing(
+                        p_backend,
+                        format!("{}:p{}", disk_name, p.index),
+                        p_blocks,
+                        media_kind,
+                        false,
+                    ) {
+                        let writable = !vol.is_readonly();
+                        let pmp = format!("/mnt/{}p{}", disk_name, p.index);
+                        let _ = with_vfs_mut(|vfs| {
+                            vfs.insert_or_replace_mount(pmp, MountedFs::ZirvFs(vol), writable);
+                            Ok(())
+                        });
+                        if writable {
+                            has_rw_zirvfs = true;
+                        }
+                        break;
+                    }
+                } else if let Ok(exvol) =
+                    ExFatVolume::mount(i, format!("{}:p{}", disk_name, p.index), p.start_lba, false)
+                {
+                    let pmp = format!("/mnt/{}p{}", disk_name, p.index);
+                    let _ = with_vfs_mut(|vfs| {
+                        vfs.insert_or_replace_mount(pmp, MountedFs::ExFat(exvol), false);
+                        Ok(())
+                    });
+                    break;
+                }
+            }
+        }
+    }
+
+    // Ensure a live writable ZirvFS workspace exists on ramblk0 (`/mnt/live`) if no writable SATA ZirvFS was found
+    if !has_rw_zirvfs && disk_count > 0 {
+        if let Some((disk_name, sectors, media_kind, _)) = storage::disk_summary(0) {
+            let raw_blocks = (sectors / SECTORS_PER_BLOCK).min(16384);
+            let backend = BlockBackend::DiskSlice {
+                disk_idx: 0,
+                base_lba: 0,
+            };
+            if let Ok(vol) = ZirvFsVolume::format_new(
+                backend,
+                disk_name,
+                raw_blocks,
+                media_kind,
+                "ZirvFS-Live",
+                FsRedundancy::Mirror2,
+                Some(FsMediaProfile::Hybrid),
+                None,
+                false,
+                true,
+            ) {
+                let _ = with_vfs_mut(|vfs| {
+                    vfs.insert_or_replace_mount(
+                        String::from("/mnt/live"),
+                        MountedFs::ZirvFs(vol),
+                        true,
+                    );
+                    Ok(())
+                });
+            }
+        }
+    }
+
+    info()
+}
+
+/// Read an executable or system file directly from the Sealed Read-Only `/` RootFS (up to 16 MiB).
+pub fn read_rootfs_kernel(path: &str) -> KResult<Vec<u8>> {
+    with_vfs_mut(|vfs| {
+        let root = vfs.root_ro.as_mut().ok_or(Status::NotFound)?;
+        root.read_file_inner(path, MAX_KERNEL_FILE_BYTES)
+    })
+}
+
+/// Re-verify the sealed Read-Only `/` RootFS SHA-256 Merkle root and Uberblock CRC32C live.
+pub fn verify_root_seal() -> bool {
+    with_vfs_mut(|vfs| {
+        if let Some(root) = vfs.root_ro.as_mut() {
+            let computed = root.compute_root_merkle();
+            let ok = vfs
+                .root_expected_merkle
+                .map(|exp| exp == computed)
+                .unwrap_or(true);
+            Ok(ok)
+        } else {
+            Ok(true)
+        }
+    })
+    .unwrap_or(false)
 }
 
 pub fn info() -> FsInfo {
-    let guard = ZIRVFS.lock();
-    guard
-        .as_ref()
-        .map(|v| v.info_snapshot())
-        .unwrap_or_else(FsInfo::default)
+    with_vfs(|vfs| {
+        if let Some(vol) = vfs.active_zirvfs() {
+            Ok(vol.info_snapshot())
+        } else if let Some(root) = vfs.root_ro.as_ref() {
+            Ok(root.info_snapshot())
+        } else {
+            Ok(FsInfo::default())
+        }
+    })
+    .unwrap_or_else(|_| FsInfo::default())
 }
 
-pub fn list(prefix: &str, max: usize) -> KResult<Vec<FsEntryRecord>> {
-    let guard = ZIRVFS.lock();
-    let vol = guard.as_ref().ok_or(Status::NotSupported)?;
-    let norm_pref = prefix.trim().trim_start_matches("zirvfs://").trim_matches('/');
-
-    let mut out = Vec::new();
-    for n in &vol.nodes {
-        if out.len() >= max {
-            break;
+/// List all active VFS mountpoints (`/`, `/tmp`, `/run`, `/mnt/*`).
+pub fn list_mounts(max: usize) -> Vec<MountRecord> {
+    with_vfs(|vfs| {
+        let mut out = Vec::new();
+        if let Some(root) = vfs.root_ro.as_ref() {
+            if out.len() < max {
+                let snap = root.info_snapshot();
+                out.push(MountRecord {
+                    mountpoint: copy_fixed::<24>("/"),
+                    fs_type: copy_fixed::<16>("zirvfs-ro"),
+                    device: copy_fixed::<16>("iso-rootfs"),
+                    label: snap.volume_label,
+                    disk_index: u32::MAX,
+                    flags: snap.vol_flags | FS_VOL_READONLY,
+                    total_bytes: snap.total_blocks * (BLOCK_SIZE as u64),
+                    used_bytes: snap.used_blocks * (BLOCK_SIZE as u64),
+                    free_bytes: snap.free_blocks * (BLOCK_SIZE as u64),
+                    file_count: snap.file_count,
+                    _pad: 0,
+                });
+            }
         }
-        if !norm_pref.is_empty() && !n.path.starts_with(norm_pref) {
-            continue;
+        if out.len() < max {
+            out.push(MountRecord {
+                mountpoint: copy_fixed::<24>("/tmp"),
+                fs_type: copy_fixed::<16>("tmpfs"),
+                device: copy_fixed::<16>("ram"),
+                label: copy_fixed::<24>(&vfs.tmpfs_tmp.label),
+                disk_index: u32::MAX,
+                flags: 0,
+                total_bytes: vfs.tmpfs_tmp.max_bytes,
+                used_bytes: vfs.tmpfs_tmp.used_bytes(),
+                free_bytes: vfs.tmpfs_tmp.free_bytes(),
+                file_count: vfs.tmpfs_tmp.file_count(),
+                _pad: 0,
+            });
         }
-        let mut sha = [0u8; 8];
-        let (ver_cnt, latest_ver, size_b, ext_cnt, txg, red) = if n.is_dir {
-            (0, 0, 0, 0, vol.txg, vol.redundancy as u8)
-        } else if let Some(v) = n.versions.get(n.active_ver_idx) {
-            sha.copy_from_slice(&v.sha256[0..8]);
-            (
-                n.versions.len() as u32,
-                v.version,
-                v.size_bytes,
-                v.extents.len() as u32,
-                v.txg,
-                v.redundancy as u8,
-            )
-        } else {
-            (0, 0, 0, 0, vol.txg, vol.redundancy as u8)
-        };
+        if out.len() < max {
+            out.push(MountRecord {
+                mountpoint: copy_fixed::<24>("/run"),
+                fs_type: copy_fixed::<16>("tmpfs"),
+                device: copy_fixed::<16>("ram"),
+                label: copy_fixed::<24>(&vfs.tmpfs_run.label),
+                disk_index: u32::MAX,
+                flags: 0,
+                total_bytes: vfs.tmpfs_run.max_bytes,
+                used_bytes: vfs.tmpfs_run.used_bytes(),
+                free_bytes: vfs.tmpfs_run.free_bytes(),
+                file_count: vfs.tmpfs_run.file_count(),
+                _pad: 0,
+            });
+        }
+        for dm in &vfs.data_mounts {
+            if out.len() >= max {
+                break;
+            }
+            match &dm.fs {
+                MountedFs::ZirvFs(v) => {
+                    let snap = v.info_snapshot();
+                    out.push(MountRecord {
+                        mountpoint: copy_fixed::<24>(&dm.mountpoint),
+                        fs_type: copy_fixed::<16>(if v.is_readonly() {
+                            "zirvfs-ro"
+                        } else {
+                            "zirvfs"
+                        }),
+                        device: copy_fixed::<16>(&v.backing_disk),
+                        label: snap.volume_label,
+                        disk_index: v.backend.disk_index().unwrap_or(0) as u32,
+                        flags: snap.vol_flags,
+                        total_bytes: snap.total_blocks * (BLOCK_SIZE as u64),
+                        used_bytes: snap.used_blocks * (BLOCK_SIZE as u64),
+                        free_bytes: snap.free_blocks * (BLOCK_SIZE as u64),
+                        file_count: snap.file_count,
+                        _pad: 0,
+                    });
+                }
+                MountedFs::ExFat(v) => {
+                    let tot = v.total_bytes();
+                    let used = v.used_bytes();
+                    out.push(MountRecord {
+                        mountpoint: copy_fixed::<24>(&dm.mountpoint),
+                        fs_type: copy_fixed::<16>("exfat"),
+                        device: copy_fixed::<16>(&v.disk_name),
+                        label: copy_fixed::<24>(&v.label),
+                        disk_index: v.disk_idx as u32,
+                        flags: FS_VOL_PERSISTENT | if v.read_only { FS_VOL_READONLY } else { 0 },
+                        total_bytes: tot,
+                        used_bytes: used,
+                        free_bytes: tot.saturating_sub(used),
+                        file_count: v.file_count(),
+                        _pad: 0,
+                    });
+                }
+            }
+        }
+        Ok(out)
+    })
+    .unwrap_or_default()
+}
 
-        out.push(FsEntryRecord {
-            name: copy_fixed::<48>(&n.path),
-            is_dir: if n.is_dir { 1 } else { 0 },
-            redundancy: red,
-            _pad: [0; 2],
-            version_count: ver_cnt,
-            latest_ver,
-            size_bytes: size_b,
-            extent_count: ext_cnt,
-            txg,
-            sha256_prefix: sha,
-        });
-    }
-    Ok(out)
+pub fn list(path: &str, max: usize) -> KResult<Vec<FsEntryRecord>> {
+    with_vfs(|vfs| {
+        let trimmed = path.trim();
+        if trimmed.starts_with('/') {
+            let norm = if trimmed == "/" {
+                "/"
+            } else {
+                trimmed.trim_end_matches('/')
+            };
+
+            if norm == "/tmp" || norm.starts_with("/tmp/") {
+                let sub = norm.strip_prefix("/tmp").unwrap_or("").trim_start_matches('/');
+                return Ok(vfs.tmpfs_tmp.list(sub, max));
+            }
+            if norm == "/run" || norm.starts_with("/run/") {
+                let sub = norm.strip_prefix("/run").unwrap_or("").trim_start_matches('/');
+                return Ok(vfs.tmpfs_run.list(sub, max));
+            }
+            if norm == "/mnt" {
+                let mut out = Vec::new();
+                for dm in vfs.data_mounts.iter().take(max) {
+                    let short = dm.mountpoint.trim_start_matches("/mnt/");
+                    out.push(FsEntryRecord {
+                        name: copy_fixed::<48>(short),
+                        is_dir: 1,
+                        redundancy: 0,
+                        acl_flags: 0,
+                        _pad: 0,
+                        version_count: 0,
+                        latest_ver: 0,
+                        size_bytes: 0,
+                        extent_count: 0,
+                        txg: 0,
+                        sha256_prefix: [0; 8],
+                    });
+                }
+                return Ok(out);
+            }
+            if let Some((idx, sub)) = vfs.find_mount_for_path(norm) {
+                return match &vfs.data_mounts[idx].fs {
+                    MountedFs::ZirvFs(v) => Ok(v.list_entries(&sub, max)),
+                    MountedFs::ExFat(v) => v.list(&sub, max),
+                };
+            }
+            // Sealed Read-Only `/` rootfs
+            if let Some(root) = vfs.root_ro.as_ref() {
+                let sub = norm.trim_start_matches('/');
+                let mut out = root.list_entries(sub, max);
+                if sub.is_empty() {
+                    // Append virtual mountpoints tmp, run, mnt to `/` listing
+                    for vdir in ["tmp", "run", "mnt"] {
+                        if out.len() < max {
+                            out.push(FsEntryRecord {
+                                name: copy_fixed::<48>(vdir),
+                                is_dir: 1,
+                                redundancy: 0,
+                                acl_flags: 0,
+                                _pad: 0,
+                                version_count: 0,
+                                latest_ver: 0,
+                                size_bytes: 0,
+                                extent_count: 0,
+                                txg: 0,
+                                sha256_prefix: [0; 8],
+                            });
+                        }
+                    }
+                }
+                return Ok(out);
+            }
+            if norm == "/" {
+                let mut out = Vec::new();
+                for vdir in ["tmp", "run", "mnt"] {
+                    out.push(FsEntryRecord {
+                        name: copy_fixed::<48>(vdir),
+                        is_dir: 1,
+                        redundancy: 0,
+                        acl_flags: FILE_FLAG_READONLY,
+                        _pad: 0,
+                        version_count: 0,
+                        latest_ver: 0,
+                        size_bytes: 0,
+                        extent_count: 0,
+                        txg: 0,
+                        sha256_prefix: [0; 8],
+                    });
+                }
+                return Ok(out);
+            }
+            return Err(Status::NotFound);
+        }
+
+        // Relative path -> active writable ZirvFS volume
+        let vol = vfs.active_zirvfs().ok_or(Status::NotSupported)?;
+        Ok(vol.list_entries(trimmed, max))
+    })
 }
 
 pub fn read_file(path: &str) -> KResult<Vec<u8>> {
-    let mut guard = ZIRVFS.lock();
-    let vol = guard.as_mut().ok_or(Status::NotSupported)?;
-    vol.read_file_inner(path)
+    with_vfs_mut(|vfs| {
+        let trimmed = path.trim();
+        if trimmed.starts_with('/') {
+            let norm = trimmed.trim_end_matches('/');
+            if let Some(sub) = norm.strip_prefix("/tmp/") {
+                return vfs.tmpfs_tmp.read_file(sub);
+            }
+            if let Some(sub) = norm.strip_prefix("/run/") {
+                return vfs.tmpfs_run.read_file(sub);
+            }
+            if let Some((idx, sub)) = vfs.find_mount_for_path(norm) {
+                return match &mut vfs.data_mounts[idx].fs {
+                    MountedFs::ZirvFs(v) => v.read_file_inner(&sub, MAX_USER_FILE_BYTES),
+                    MountedFs::ExFat(v) => v.read_file(&sub),
+                };
+            }
+            if let Some(root) = vfs.root_ro.as_mut() {
+                let sub = norm.trim_start_matches('/');
+                return root.read_file_inner(sub, MAX_USER_FILE_BYTES);
+            }
+            return Err(Status::NotFound);
+        }
+
+        let vol = vfs.active_zirvfs_mut().ok_or(Status::NotSupported)?;
+        vol.read_file_inner(trimmed, MAX_USER_FILE_BYTES)
+    })
 }
 
 pub fn write_file(path: &str, data: &[u8]) -> KResult<u32> {
-    let mut guard = ZIRVFS.lock();
-    let vol = guard.as_mut().ok_or(Status::NotSupported)?;
-    vol.write_file_inner(path, data)
+    with_vfs_mut(|vfs| {
+        let trimmed = path.trim();
+        if trimmed.starts_with('/') {
+            let norm = trimmed.trim_end_matches('/');
+            if let Some(sub) = norm.strip_prefix("/tmp/") {
+                return vfs.tmpfs_tmp.write_file(sub, data);
+            }
+            if let Some(sub) = norm.strip_prefix("/run/") {
+                return vfs.tmpfs_run.write_file(sub, data);
+            }
+            if let Some((idx, sub)) = vfs.find_mount_for_path(norm) {
+                return match &mut vfs.data_mounts[idx].fs {
+                    MountedFs::ZirvFs(v) => v.write_file_inner(&sub, data),
+                    MountedFs::ExFat(v) => v.write_file(&sub, data),
+                };
+            }
+            security::audit(
+                security::SEV_WARN,
+                security::CAT_VFS,
+                "Blocked write to sealed read-only / rootfs",
+            );
+            return Err(Status::ReadOnly);
+        }
+
+        let vol = vfs.active_zirvfs_mut().ok_or(Status::NotSupported)?;
+        vol.write_file_inner(trimmed, data)
+    })
 }
 
 pub fn delete_file(path: &str) -> KResult<()> {
-    let mut guard = ZIRVFS.lock();
-    let vol = guard.as_mut().ok_or(Status::NotSupported)?;
-    vol.delete_file_inner(path)
+    with_vfs_mut(|vfs| {
+        let trimmed = path.trim();
+        if trimmed.starts_with('/') {
+            let norm = trimmed.trim_end_matches('/');
+            if let Some(sub) = norm.strip_prefix("/tmp/") {
+                return vfs.tmpfs_tmp.delete(sub);
+            }
+            if let Some(sub) = norm.strip_prefix("/run/") {
+                return vfs.tmpfs_run.delete(sub);
+            }
+            if let Some((idx, sub)) = vfs.find_mount_for_path(norm) {
+                return match &mut vfs.data_mounts[idx].fs {
+                    MountedFs::ZirvFs(v) => v.delete_file_inner(&sub),
+                    MountedFs::ExFat(v) => v.delete(&sub),
+                };
+            }
+            security::audit(
+                security::SEV_WARN,
+                security::CAT_VFS,
+                "Blocked delete on sealed read-only / rootfs",
+            );
+            return Err(Status::ReadOnly);
+        }
+
+        let vol = vfs.active_zirvfs_mut().ok_or(Status::NotSupported)?;
+        vol.delete_file_inner(trimmed)
+    })
 }
 
 pub fn mkdir(path: &str) -> KResult<()> {
-    let mut guard = ZIRVFS.lock();
-    let vol = guard.as_mut().ok_or(Status::NotSupported)?;
-    vol.mkdir_inner(path)
+    with_vfs_mut(|vfs| {
+        let trimmed = path.trim();
+        if trimmed.starts_with('/') {
+            let norm = trimmed.trim_end_matches('/');
+            if let Some(sub) = norm.strip_prefix("/tmp/") {
+                return vfs.tmpfs_tmp.mkdir(sub);
+            }
+            if let Some(sub) = norm.strip_prefix("/run/") {
+                return vfs.tmpfs_run.mkdir(sub);
+            }
+            if let Some((idx, sub)) = vfs.find_mount_for_path(norm) {
+                return match &mut vfs.data_mounts[idx].fs {
+                    MountedFs::ZirvFs(v) => v.mkdir_inner(&sub),
+                    MountedFs::ExFat(v) => v.mkdir(&sub),
+                };
+            }
+            return Err(Status::ReadOnly);
+        }
+
+        let vol = vfs.active_zirvfs_mut().ok_or(Status::NotSupported)?;
+        vol.mkdir_inner(trimmed)
+    })
 }
 
 pub fn commit(msg: &str) -> KResult<u32> {
-    let mut guard = ZIRVFS.lock();
-    let vol = guard.as_mut().ok_or(Status::NotSupported)?;
-    vol.commit_inner(msg)
+    with_vfs_mut(|vfs| vfs.active_zirvfs_mut().ok_or(Status::NotSupported)?.commit_inner(msg))
 }
 
 pub fn log(max: usize) -> KResult<Vec<FsCommitRecord>> {
-    let guard = ZIRVFS.lock();
-    let vol = guard.as_ref().ok_or(Status::NotSupported)?;
-    let mut out = Vec::new();
-    for c in vol.commits.iter().rev().take(max) {
-        let mut h = [0u8; 8];
-        h.copy_from_slice(&c.tree_hash[0..8]);
-        out.push(FsCommitRecord {
-            commit_id: c.commit_id,
-            parent_id: c.parent_id,
-            file_count: c.entries.len() as u32,
-            _pad: 0,
-            txg: c.txg,
-            timestamp_ms: c.timestamp_ms,
-            tree_hash_prefix: h,
-            branch: copy_fixed::<24>(&c.branch),
-            message: copy_fixed::<64>(&c.message),
-        });
-    }
-    Ok(out)
+    with_vfs(|vfs| Ok(vfs.active_zirvfs().ok_or(Status::NotSupported)?.log_records(max)))
 }
 
 pub fn create_branch(name: &str) -> KResult<()> {
-    let mut guard = ZIRVFS.lock();
-    let vol = guard.as_mut().ok_or(Status::NotSupported)?;
-    vol.create_branch_inner(name)
+    with_vfs_mut(|vfs| {
+        vfs.active_zirvfs_mut()
+            .ok_or(Status::NotSupported)?
+            .create_branch_inner(name)
+    })
 }
 
 pub fn list_branches(max: usize) -> KResult<Vec<FsBranchRecord>> {
-    let guard = ZIRVFS.lock();
-    let vol = guard.as_ref().ok_or(Status::NotSupported)?;
-    let out = vol
-        .branches
-        .iter()
-        .take(max)
-        .map(|b| FsBranchRecord {
-            name: copy_fixed::<24>(&b.name),
-            head_commit_id: b.head_commit_id,
-            is_active: if b.name == vol.active_branch { 1 } else { 0 },
-            _pad: [0; 3],
-        })
-        .collect();
-    Ok(out)
+    with_vfs(|vfs| Ok(vfs.active_zirvfs().ok_or(Status::NotSupported)?.branch_records(max)))
 }
 
 pub fn checkout(target: &str) -> KResult<()> {
-    let mut guard = ZIRVFS.lock();
-    let vol = guard.as_mut().ok_or(Status::NotSupported)?;
-    vol.checkout_inner(target)
+    with_vfs_mut(|vfs| {
+        vfs.active_zirvfs_mut()
+            .ok_or(Status::NotSupported)?
+            .checkout_inner(target)
+    })
 }
 
 pub fn file_versions(path: &str, max: usize) -> KResult<Vec<FsVersionRecord>> {
-    let guard = ZIRVFS.lock();
-    let vol = guard.as_ref().ok_or(Status::NotSupported)?;
-    let norm = ZirvFsVolume::normalize_path(path)?;
-    let node = vol
-        .nodes
-        .iter()
-        .find(|n| n.path == norm && !n.is_dir)
-        .ok_or(Status::NotFound)?;
-    let mut out = Vec::new();
-    for v in node.versions.iter().rev().take(max) {
-        let mut h = [0u8; 8];
-        h.copy_from_slice(&v.sha256[0..8]);
-        out.push(FsVersionRecord {
-            version: v.version,
-            size_bytes: v.size_bytes,
-            block_count: v.extents.len() as u32,
-            intact: 1,
-            redundancy: v.redundancy as u8,
-            _pad: [0; 2],
-            txg: v.txg,
-            timestamp_ms: v.timestamp_ms,
-            sha256_prefix: h,
-        });
-    }
-    Ok(out)
+    with_vfs(|vfs| {
+        vfs.active_zirvfs()
+            .ok_or(Status::NotSupported)?
+            .file_version_records(path, max)
+    })
 }
 
 pub fn rollback_file(path: &str, ver: u32) -> KResult<u32> {
-    let mut guard = ZIRVFS.lock();
-    let vol = guard.as_mut().ok_or(Status::NotSupported)?;
-    vol.rollback_file_inner(path, ver)
+    with_vfs_mut(|vfs| {
+        vfs.active_zirvfs_mut()
+            .ok_or(Status::NotSupported)?
+            .rollback_file_inner(path, ver)
+    })
 }
 
 pub fn scrub() -> KResult<FsScrubResult> {
-    let mut guard = ZIRVFS.lock();
-    let vol = guard.as_mut().ok_or(Status::NotSupported)?;
-    Ok(vol.scrub_inner())
+    with_vfs_mut(|vfs| Ok(vfs.active_zirvfs_mut().ok_or(Status::NotSupported)?.scrub_inner()))
 }
 
 pub fn inject_corrupt(path: &str) -> KResult<u64> {
-    let mut guard = ZIRVFS.lock();
-    let vol = guard.as_mut().ok_or(Status::NotSupported)?;
-    vol.inject_corrupt_inner(path)
+    with_vfs_mut(|vfs| {
+        vfs.active_zirvfs_mut()
+            .ok_or(Status::NotSupported)?
+            .inject_corrupt_inner(path)
+    })
 }
 
 pub fn wear_stats() -> KResult<FsWearStats> {
-    let guard = ZIRVFS.lock();
-    let vol = guard.as_ref().ok_or(Status::NotSupported)?;
-    let (_, _, _, pending_trim) = vol.alloc.counts();
-    Ok(vol.wear.stats(pending_trim))
+    with_vfs(|vfs| {
+        Ok(vfs
+            .active_zirvfs()
+            .ok_or(Status::NotSupported)?
+            .wear_stats_snapshot())
+    })
 }
 
 pub fn io_stats() -> KResult<FsIoStats> {
-    let guard = ZIRVFS.lock();
-    let vol = guard.as_ref().ok_or(Status::NotSupported)?;
-    Ok(vol.io.stats(
-        vol.media_profile,
-        vol.alloc.outer_allocs,
-        vol.alloc.mid_allocs,
-        vol.alloc.inner_allocs,
-    ))
+    with_vfs(|vfs| {
+        Ok(vfs
+            .active_zirvfs()
+            .ok_or(Status::NotSupported)?
+            .io_stats_snapshot())
+    })
 }
 
 pub fn set_media_profile(profile: FsMediaProfile) -> KResult<()> {
-    let mut guard = ZIRVFS.lock();
-    let vol = guard.as_mut().ok_or(Status::NotSupported)?;
-    vol.media_profile = profile;
-    vol.flush_txg_and_uberblock()?;
-    Ok(())
+    with_vfs_mut(|vfs| {
+        let vol = vfs.active_zirvfs_mut().ok_or(Status::NotSupported)?;
+        if vol.is_readonly() {
+            return Err(Status::ReadOnly);
+        }
+        vol.media_profile = profile;
+        vol.flush_txg_and_uberblock()?;
+        Ok(())
+    })
 }
 
 pub fn set_redundancy(redundancy: FsRedundancy) -> KResult<()> {
-    let mut guard = ZIRVFS.lock();
-    let vol = guard.as_mut().ok_or(Status::NotSupported)?;
-    vol.redundancy = redundancy;
-    vol.flush_txg_and_uberblock()?;
-    Ok(())
+    with_vfs_mut(|vfs| {
+        let vol = vfs.active_zirvfs_mut().ok_or(Status::NotSupported)?;
+        if vol.is_readonly() {
+            return Err(Status::ReadOnly);
+        }
+        vol.redundancy = redundancy;
+        vol.flush_txg_and_uberblock()?;
+        Ok(())
+    })
 }
 
 pub fn sync() -> KResult<u64> {
-    let mut guard = ZIRVFS.lock();
-    let vol = guard.as_mut().ok_or(Status::NotSupported)?;
-    vol.flush_txg_and_uberblock()
+    with_vfs_mut(|vfs| {
+        let mut last_txg = 0u64;
+        for dm in &mut vfs.data_mounts {
+            match &mut dm.fs {
+                MountedFs::ZirvFs(v) => {
+                    if !v.is_readonly() && !v.is_locked() {
+                        last_txg = v.flush_txg_and_uberblock()?;
+                    }
+                }
+                MountedFs::ExFat(v) => {
+                    let _ = storage::flush_disk(v.disk_idx);
+                }
+            }
+        }
+        Ok(last_txg)
+    })
 }
 
-/// Mount a newly formatted ZirvFS volume on `disk_idx` with explicit label, redundancy & media profile.
-pub fn mount_formatted(
-    disk_idx: usize,
-    label: &str,
-    redundancy: FsRedundancy,
-    profile: FsMediaProfile,
-) -> KResult<u64> {
-    // Flush previous mounted volume cleanly before switching
-    {
-        let mut guard = ZIRVFS.lock();
-        if let Some(prev) = guard.as_mut() {
-            let _ = prev.flush_txg_and_uberblock();
+pub fn unlock_volume(passphrase: &[u8]) -> KResult<()> {
+    with_vfs_mut(|vfs| {
+        vfs.active_zirvfs_mut()
+            .ok_or(Status::NotSupported)?
+            .unlock(passphrase)
+    })
+}
+
+pub fn lock_volume() -> KResult<()> {
+    with_vfs_mut(|vfs| vfs.active_zirvfs_mut().ok_or(Status::NotSupported)?.lock())
+}
+
+pub fn set_file_flags(path: &str, flags: u8) -> KResult<()> {
+    with_vfs_mut(|vfs| {
+        let trimmed = path.trim();
+        if trimmed.starts_with('/') {
+            if let Some((idx, sub)) = vfs.find_mount_for_path(trimmed.trim_end_matches('/')) {
+                return match &mut vfs.data_mounts[idx].fs {
+                    MountedFs::ZirvFs(v) => v.set_file_flags(&sub, flags),
+                    MountedFs::ExFat(_) => Err(Status::NotSupported),
+                };
+            }
+            return Err(Status::ReadOnly);
+        }
+        vfs.active_zirvfs_mut()
+            .ok_or(Status::NotSupported)?
+            .set_file_flags(trimmed, flags)
+    })
+}
+
+/// Mount a newly formatted ZirvFS v2.0 volume cleanly into the VFS mount table.
+pub fn attach_zirvfs_mount(mountpoint: String, vol: ZirvFsVolume) -> KResult<u64> {
+    let txg = vol.txg;
+    with_vfs_mut(|vfs| {
+        if let Some(didx) = vol.backend.disk_index() {
+            vfs.unmount_disk_if_mounted(didx);
+        }
+        vfs.insert_or_replace_mount(mountpoint, MountedFs::ZirvFs(vol), true);
+        Ok(txg)
+    })
+}
+
+/// Auto-detect **ZirvFS v2.0** or **Microsoft exFAT** on `disk_idx` (whole disk or GPT partition 1)
+/// and mount it at `mountpoint` (defaulting to `/mnt/<disk_name>` if empty).
+/// Returns `1` if ZirvFS, `2` if exFAT.
+pub fn mount_at(disk_idx: usize, custom_mp: &str, read_only: bool) -> KResult<u64> {
+    let (disk_name, sectors, media_kind, _) =
+        storage::disk_summary(disk_idx).ok_or(Status::NotFound)?;
+
+    let mp = if custom_mp.trim().is_empty() {
+        format!("/mnt/{}", disk_name)
+    } else {
+        let c = custom_mp.trim().trim_end_matches('/');
+        if c.starts_with("/mnt/") && c.len() > 5 {
+            String::from(c)
+        } else {
+            return Err(Status::InvalidArg);
+        }
+    };
+
+    if !read_only {
+        let _ = storage::set_disk_writable(disk_idx, true);
+    }
+
+    // 1. Try whole-disk ZirvFS v2.0 / v1.0
+    let raw_blocks = (sectors / SECTORS_PER_BLOCK).min(16384);
+    let backend0 = BlockBackend::DiskSlice {
+        disk_idx,
+        base_lba: 0,
+    };
+    if raw_blocks >= 16 && Uberblock::probe_highest_backend(backend0, raw_blocks).is_some() {
+        let vol = ZirvFsVolume::mount_existing(backend0, disk_name, raw_blocks, media_kind, read_only)?;
+        let _ = with_vfs_mut(|vfs| {
+            vfs.unmount_disk_if_mounted(disk_idx);
+            vfs.insert_or_replace_mount(mp, MountedFs::ZirvFs(vol), true);
+            Ok(())
+        })?;
+        security::audit(security::SEV_OK, security::CAT_VFS, "Mounted persistent ZirvFS volume");
+        return Ok(1);
+    }
+
+    // 2. Try whole-disk Microsoft exFAT
+    if let Ok(exvol) = ExFatVolume::mount(disk_idx, disk_name.clone(), 0, read_only) {
+        let _ = with_vfs_mut(|vfs| {
+            vfs.unmount_disk_if_mounted(disk_idx);
+            vfs.insert_or_replace_mount(mp, MountedFs::ExFat(exvol), false);
+            Ok(())
+        })?;
+        security::audit(security::SEV_OK, security::CAT_VFS, "Mounted native exFAT volume");
+        return Ok(2);
+    }
+
+    // 3. Try first non-ESP GPT partition for ZirvFS or exFAT
+    if let Ok(parts) = tools::list_partitions(disk_idx, 8) {
+        for p in parts {
+            if p.kind == 2 || p.sectors < 256 {
+                continue;
+            }
+            let p_blocks = (p.sectors / SECTORS_PER_BLOCK).min(16384);
+            let pb = BlockBackend::DiskSlice {
+                disk_idx,
+                base_lba: p.start_lba,
+            };
+            if p_blocks >= 16 && Uberblock::probe_highest_backend(pb, p_blocks).is_some() {
+                let vol = ZirvFsVolume::mount_existing(
+                    pb,
+                    format!("{}:p{}", disk_name, p.index),
+                    p_blocks,
+                    media_kind,
+                    read_only,
+                )?;
+                let _ = with_vfs_mut(|vfs| {
+                    vfs.unmount_disk_if_mounted(disk_idx);
+                    vfs.insert_or_replace_mount(mp, MountedFs::ZirvFs(vol), true);
+                    Ok(())
+                })?;
+                return Ok(1);
+            }
+            if let Ok(exvol) =
+                ExFatVolume::mount(disk_idx, format!("{}:p{}", disk_name, p.index), p.start_lba, read_only)
+            {
+                let _ = with_vfs_mut(|vfs| {
+                    vfs.unmount_disk_if_mounted(disk_idx);
+                    vfs.insert_or_replace_mount(mp, MountedFs::ExFat(exvol), false);
+                    Ok(())
+                })?;
+                return Ok(2);
+            }
         }
     }
 
-    let vol = ZirvFsVolume::mount_or_format_with(
-        disk_idx,
-        Some(label),
-        Some(redundancy),
-        Some(profile),
-    )?;
-    let txg = vol.txg;
-    *ZIRVFS.lock() = Some(vol);
-    Ok(txg)
+    Err(Status::NotFound)
 }
 
-/// Mount an existing ZirvFS volume (verifying its 4-way Uberblock ring) from `disk_idx`.
+/// Mount an existing ZirvFS or exFAT disk at its default `/mnt/<disk>` mountpoint.
 pub fn mount_disk(disk_idx: usize) -> KResult<u64> {
-    let (_, sectors, _, _) = storage::disk_summary(disk_idx).ok_or(Status::NotFound)?;
-    let total_blocks = (sectors / SECTORS_PER_BLOCK).min(16384);
-    let (ub, _) = Uberblock::probe_highest(disk_idx, total_blocks).ok_or(Status::NotFound)?;
-
-    storage::set_disk_writable(disk_idx, true)?;
-    let lbl = core::str::from_utf8(&ub.volume_label)
-        .unwrap_or("ZirvFS-Vol")
-        .trim_end_matches('\0');
-    let red = FsRedundancy::from_u64(ub.redundancy as u64).unwrap_or(FsRedundancy::Mirror2);
-    let prof = FsMediaProfile::from_u64(ub.media_profile as u64).unwrap_or(FsMediaProfile::Hybrid);
-    mount_formatted(disk_idx, lbl, red, prof)
+    let kind = mount_at(disk_idx, "", false)?;
+    if kind == 1 {
+        Ok(info().txg)
+    } else {
+        Ok(0)
+    }
 }
 
-/// Flush pending TXG & Uberblock ring and cleanly unmount the active ZirvFS volume.
-pub fn unmount() -> KResult<()> {
-    let mut guard = ZIRVFS.lock();
-    if let Some(vol) = guard.as_mut() {
-        let _ = vol.flush_txg_and_uberblock();
-        *guard = None;
-        Ok(())
-    } else {
-        Err(Status::NotFound)
+/// Unmount a specific `/mnt/<name>` mountpoint (flushing ZirvFS TXG/Uberblock or exFAT sectors cleanly).
+pub fn unmount_path(mp: &str) -> KResult<()> {
+    let norm = mp.trim().trim_end_matches('/');
+    if norm == "/" || norm == "/tmp" || norm == "/run" {
+        return Err(Status::AccessDenied);
     }
+    with_vfs_mut(|vfs| {
+        let pos = vfs
+            .data_mounts
+            .iter()
+            .position(|m| m.mountpoint == norm)
+            .ok_or(Status::NotFound)?;
+        match &mut vfs.data_mounts[pos].fs {
+            MountedFs::ZirvFs(v) => {
+                if !v.is_readonly() && !v.is_locked() {
+                    let _ = v.flush_txg_and_uberblock();
+                }
+            }
+            MountedFs::ExFat(v) => {
+                let _ = storage::flush_disk(v.disk_idx);
+            }
+        }
+        vfs.data_mounts.remove(pos);
+        if let Some(active) = vfs.active_zirvfs_idx {
+            if active == pos {
+                vfs.active_zirvfs_idx = vfs
+                    .data_mounts
+                    .iter()
+                    .position(|m| matches!(m.fs, MountedFs::ZirvFs(_)));
+            } else if active > pos {
+                vfs.active_zirvfs_idx = Some(active - 1);
+            }
+        }
+        Ok(())
+    })
+}
+
+/// Unmount the currently active ZirvFS mount cleanly.
+pub fn unmount() -> KResult<()> {
+    let mp = with_vfs(|vfs| {
+        let idx = vfs.active_zirvfs_idx.ok_or(Status::NotFound)?;
+        Ok(vfs.data_mounts[idx].mountpoint.clone())
+    })?;
+    unmount_path(&mp)
+}
+
+pub fn unmount_disk_if_mounted(disk_idx: usize) {
+    let _ = with_vfs_mut(|vfs| {
+        vfs.unmount_disk_if_mounted(disk_idx);
+        Ok(())
+    });
 }

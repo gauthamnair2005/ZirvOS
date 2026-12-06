@@ -69,14 +69,14 @@ flowchart LR
 
 | Binary | Target | Subsystem | Release Size |
 | :--- | :--- | :--- | ---: |
-| `BOOTX64.EFI` | `x86_64-unknown-uefi` | Pure-Rust UEFI Bootloader (64 TiB 1G/2M Paging) | **10.5 KiB** |
-| `ZIRVIUM.ELF` | `x86_64-unknown-none` | Zirvium Hybrid Kernel · ZirvNet v1.0 · Drivers | **655.0 KiB** |
+| `BOOTX64.EFI` | `x86_64-unknown-uefi` | Pure-Rust UEFI Bootloader (64 TiB 1G/2M Paging) | **11.5 KiB** |
+| `ZIRVIUM.ELF` | `x86_64-unknown-none` | Zirvium Hybrid Kernel · ZirvNet v1.0 · Drivers | **846.3 KiB** |
 | `INIT.ELF` | `x86_64-unknown-none` | Ring-3 Capability & IPC Bootstrap Verifier | **29.4 KiB** |
-| `ZIRVSHELL.ELF` | `x86_64-unknown-none` | Standalone Non-POSIX Structured Pipe Shell | **228.3 KiB** |
-| `ZIRVUI.ELF` | `x86_64-unknown-none` | ZirvUI Desktop · ZirvFlux · Zirv3D v2.0 · Games | **941.5 KiB** |
-| **Total OS** | **5 Binaries (`v0.5.0`)** | **`98` `.rs` files · `42,569` LOC · `0` external crates** | **1.82 MiB** |
+| `ZIRVSHELL.ELF` | `x86_64-unknown-none` | Standalone Non-POSIX Structured Pipe Shell | **244.7 KiB** |
+| `ZIRVUI.ELF` | `x86_64-unknown-none` | ZirvUI Desktop · ZirvFlux · Zirv3D v2.0 · Games | **961.9 KiB** |
+| **Total OS** | **5 Binaries (`v0.6.0`)** | **`106` `.rs` files · `50,207` LOC · `0` external crates** | **2.04 MiB** |
 
-> ⚡ **Latest Automated Build:** [`v0.5.0`](https://github.com/gauthamnair2005/ZirvOS/releases/tag/v0.5.0) · Commit `a046801` · Synced `2026-12-03` · [Download UEFI Disk Image & ESP Zip](https://github.com/gauthamnair2005/ZirvOS/releases/latest)
+> ⚡ **Latest Automated Build:** [`v0.6.0`](https://github.com/gauthamnair2005/ZirvOS/releases/tag/v0.6.0) · Commit `ca70ced` · Synced `2026-12-06` · [Download UEFI Disk Image & ESP Zip](https://github.com/gauthamnair2005/ZirvOS/releases/latest)
 <!-- ZIRVOS:LIVE_TELEMETRY_END -->
 
 ---

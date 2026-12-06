@@ -4,13 +4,14 @@
 use alloc::vec;
 use alloc::vec::Vec;
 use super::checksum::crc32_ieee;
-use super::superblock::Uberblock;
+use super::exfat::{self, EXFAT_OEM_NAME};
+use super::superblock::{BlockBackend, Uberblock};
 use crate::drivers::storage::{self, StorageMediaKind, BLOCK_SIZE, SECTORS_PER_BLOCK, SECTOR_SIZE};
-use crate::sched;
+use crate::{sched, security};
 use zirvos_abi::status::{KResult, Status};
 use zirvos_abi::{
-    DiskBenchResult, DiskProbeInfo, FormatRequest, FsMediaProfile, FsRedundancy, PartAddRequest,
-    PartitionRecord,
+    DiskBenchResult, DiskProbeInfo, FormatRequest, FormatZirvFsExRequest, FsMediaProfile,
+    FsRedundancy, PartAddRequest, PartitionRecord, FS_VOL_ENCRYPTED, FS_VOL_READONLY,
 };
 
 // Mixed-endian UEFI GPT Type GUIDs
@@ -191,7 +192,18 @@ pub fn probe_disk(disk_idx: usize) -> KResult<DiskProbeInfo> {
     if let Some(ub) = best_ub {
         info.uberblocks_valid = valid_ubs;
         info.txg = ub.txg;
-        info.fs_kind = copy_fixed::<16>("ZirvFS v1.0");
+        let kind_str = if ub.version >= 2 {
+            if (ub.vol_flags & FS_VOL_ENCRYPTED) != 0 {
+                "ZirvFS2[ENC]"
+            } else if (ub.vol_flags & FS_VOL_READONLY) != 0 {
+                "ZirvFS2[RO]"
+            } else {
+                "ZirvFS v2.0"
+            }
+        } else {
+            "ZirvFS v1.0"
+        };
+        info.fs_kind = copy_fixed::<16>(kind_str);
         info.part_table = copy_fixed::<8>("ZFS-UB");
         info.label = ub.volume_label;
         info.uuid_prefix.copy_from_slice(&ub.root_merkle[0..8]);
@@ -214,8 +226,19 @@ pub fn probe_disk(disk_idx: usize) -> KResult<DiskProbeInfo> {
         return Ok(info);
     }
 
-    // 3. Check FAT32 / FAT16 VBR on LBA 0
+    // 3. Check Microsoft exFAT / FAT32 / FAT16 VBR on LBA 0
     if sec0[510] == 0x55 && sec0[511] == 0xAA {
+        if &sec0[3..11] == EXFAT_OEM_NAME {
+            info.part_table = copy_fixed::<8>("VBR");
+            info.fs_kind = copy_fixed::<16>("exFAT");
+            info.uuid_prefix[0..4].copy_from_slice(&sec0[100..104]);
+            if let Ok(exvol) = exfat::ExFatVolume::mount(disk_idx, name.clone(), 0, true) {
+                info.label = copy_fixed::<24>(&exvol.label);
+            } else {
+                info.label = copy_fixed::<24>("EXFAT");
+            }
+            return Ok(info);
+        }
         if &sec0[82..87] == b"FAT32" {
             info.part_table = copy_fixed::<8>("VBR");
             info.fs_kind = copy_fixed::<16>("FAT32");
@@ -259,6 +282,11 @@ fn guard_boot_esp(disk_idx: usize, force: bool) -> KResult<()> {
     }
     let probe = probe_disk(disk_idx)?;
     if probe.is_boot_esp != 0 {
+        security::audit(
+            security::SEV_ALERT,
+            security::CAT_STORAGE,
+            "Boot-ESP Guard blocked destructive format/wipe!",
+        );
         return Err(Status::AccessDenied);
     }
     Ok(())
@@ -269,11 +297,7 @@ pub fn wipe_disk(disk_idx: usize, force: bool) -> KResult<()> {
     guard_boot_esp(disk_idx, force)?;
     let (_, sectors, _, _) = storage::disk_summary(disk_idx).ok_or(Status::NotFound)?;
 
-    // Unmount if this disk is the currently mounted ZirvFS volume
-    let cur = super::info();
-    if cur.mounted != 0 && cur.disk_index == disk_idx as u32 {
-        let _ = super::unmount();
-    }
+    super::unmount_disk_if_mounted(disk_idx);
 
     storage::set_disk_writable(disk_idx, true)?;
     let zero_sec = [0u8; SECTOR_SIZE];
@@ -285,7 +309,6 @@ pub fn wipe_disk(disk_idx: usize, force: bool) -> KResult<()> {
     for lba in tail_start..sectors {
         storage::write_sector(disk_idx, lba, &zero_sec)?;
     }
-    // Also clear inner capped ZirvFS uberblock slots if disk > 64 MiB
     let capped_blocks = (sectors / SECTORS_PER_BLOCK).min(16384);
     if capped_blocks >= 16 {
         let zero_blk = [0u8; BLOCK_SIZE];
@@ -294,32 +317,48 @@ pub fn wipe_disk(disk_idx: usize, force: bool) -> KResult<()> {
         }
     }
     storage::flush_disk(disk_idx)?;
+    security::audit(security::SEV_WARN, security::CAT_STORAGE, "Wiped disk partition/FS headers");
     Ok(())
 }
 
-/// Format `disk_idx` as **ZirvFS v1.0** with custom label, redundancy & media profile,
-/// writing all 4 mirrored Uberblock slots and optionally mounting it live.
-pub fn format_zirvfs(req: &FormatRequest) -> KResult<u64> {
+/// Format `disk_idx` (or GPT partition) as persistent **ZirvFS v2.0** with optional ChaCha20-Poly1305 AEAD encryption.
+pub fn format_zirvfs_ex(req: &FormatZirvFsExRequest) -> KResult<u64> {
     let disk_idx = req.disk_index as usize;
     let force = (req.flags & 0x01) != 0;
     let mount_after = (req.flags & 0x02) != 0;
+    let encrypt = (req.flags & 0x04) != 0;
+    let readonly_seal = (req.flags & 0x08) != 0;
     guard_boot_esp(disk_idx, force)?;
 
-    let (_, sectors, media_kind, _) = storage::disk_summary(disk_idx).ok_or(Status::NotFound)?;
-    let total_blocks = (sectors / SECTORS_PER_BLOCK).min(16384);
+    let (disk_name, sectors, media_kind, _) =
+        storage::disk_summary(disk_idx).ok_or(Status::NotFound)?;
+
+    let (base_lba, slice_sectors, display_name) = if req.part_index > 0 {
+        let parts = list_partitions(disk_idx, 32)?;
+        let part = parts
+            .into_iter()
+            .find(|p| p.index == req.part_index)
+            .ok_or(Status::NotFound)?;
+        (
+            part.start_lba,
+            part.sectors,
+            alloc::format!("{}:p{}", disk_name, part.index),
+        )
+    } else {
+        (0, sectors, disk_name.clone())
+    };
+
+    let total_blocks = (slice_sectors / SECTORS_PER_BLOCK).min(16384);
     if total_blocks < 32 {
         return Err(Status::OutOfMemory);
     }
 
-    let redundancy = FsRedundancy::from_u64(req.redundancy as u64).unwrap_or(FsRedundancy::Mirror2);
-    let profile = if req.media_profile == 255 {
-        match media_kind {
-            StorageMediaKind::HddRotational { .. } => FsMediaProfile::HddRotational,
-            StorageMediaKind::SsdFlash { .. } => FsMediaProfile::SsdFlash,
-            StorageMediaKind::RamVolume => FsMediaProfile::Hybrid,
-        }
+    let redundancy =
+        FsRedundancy::from_u64(req.redundancy as u64).unwrap_or(FsRedundancy::Mirror2);
+    let custom_prof = if req.media_profile == 255 {
+        None
     } else {
-        FsMediaProfile::from_u64(req.media_profile as u64).unwrap_or(FsMediaProfile::Hybrid)
+        FsMediaProfile::from_u64(req.media_profile as u64)
     };
 
     let lbl_str = trim_cstr(&req.label);
@@ -329,43 +368,96 @@ pub fn format_zirvfs(req: &FormatRequest) -> KResult<u64> {
         lbl_str
     };
 
-    // Unmount if formatting the currently active disk
-    let cur = super::info();
-    if cur.mounted != 0 && cur.disk_index == disk_idx as u32 {
-        let _ = super::unmount();
-    }
+    let pass_slice = if encrypt && req.pass_len > 0 {
+        let plen = (req.pass_len as usize).min(req.passphrase.len());
+        Some(&req.passphrase[..plen])
+    } else {
+        None
+    };
 
+    super::unmount_disk_if_mounted(disk_idx);
     storage::set_disk_writable(disk_idx, true)?;
 
-    // Clear old header regions cleanly
-    let zero_blk = [0u8; BLOCK_SIZE];
-    for &b in &Uberblock::slot_blocks(total_blocks) {
-        storage::write_block(disk_idx, b, &zero_blk)?;
-    }
-
-    // Write fresh 4-way mirrored ZIRVFS1 Uberblock ring (all 4 slots valid!)
-    let ub = Uberblock {
-        version: super::superblock::ZIRVFS_FORMAT_VER,
-        txg: 1,
+    let backend = BlockBackend::DiskSlice { disk_idx, base_lba };
+    let vol = super::volume::ZirvFsVolume::format_new(
+        backend,
+        display_name,
         total_blocks,
-        active_commit_id: 0,
-        redundancy: redundancy as u8,
-        media_profile: profile as u8,
-        root_merkle: [0; 32],
-        active_branch: copy_fixed::<24>("main"),
-        volume_label: copy_fixed::<24>(label),
-    };
-    let encoded = ub.encode();
-    for &b in &Uberblock::slot_blocks(total_blocks) {
-        storage::write_block(disk_idx, b, &encoded)?;
-    }
-    storage::flush_disk(disk_idx)?;
+        media_kind,
+        label,
+        redundancy,
+        custom_prof,
+        pass_slice,
+        readonly_seal,
+        true,
+    )?;
+    let txg = vol.txg;
+
+    security::audit(
+        security::SEV_OK,
+        security::CAT_STORAGE,
+        if encrypt {
+            "Formatted ZirvFS v2.0 volume (ChaCha20-Poly1305 AEAD)"
+        } else {
+            "Formatted persistent ZirvFS v2.0 volume"
+        },
+    );
 
     if mount_after {
-        super::mount_formatted(disk_idx, label, redundancy, profile)
+        let custom_mp = trim_cstr(&req.mountpoint);
+        let mp = if custom_mp.starts_with("/mnt/") && custom_mp.len() > 5 {
+            alloc::string::String::from(custom_mp)
+        } else if req.part_index > 0 {
+            alloc::format!("/mnt/{}p{}", disk_name, req.part_index)
+        } else {
+            alloc::format!("/mnt/{}", disk_name)
+        };
+        super::attach_zirvfs_mount(mp, vol)
     } else {
-        Ok(1)
+        Ok(txg)
     }
+}
+
+/// Format `disk_idx` as persistent **ZirvFS v2.0** (backwards-compatible `FormatRequest` entrypoint).
+pub fn format_zirvfs(req: &FormatRequest) -> KResult<u64> {
+    let ex = FormatZirvFsExRequest {
+        disk_index: req.disk_index,
+        part_index: 0,
+        redundancy: req.redundancy,
+        media_profile: req.media_profile,
+        flags: req.flags,
+        pass_len: 0,
+        label: req.label,
+        passphrase: [0; 64],
+        mountpoint: [0; 24],
+    };
+    format_zirvfs_ex(&ex)
+}
+
+/// Format `disk_idx` as a spec-compliant **Microsoft exFAT** volume and optionally mount it under `/mnt/<disk>`.
+pub fn format_exfat(req: &FormatRequest) -> KResult<u64> {
+    let disk_idx = req.disk_index as usize;
+    let force = (req.flags & 0x01) != 0;
+    let mount_after = (req.flags & 0x02) != 0;
+    guard_boot_esp(disk_idx, force)?;
+
+    let (_, sectors, _, _) = storage::disk_summary(disk_idx).ok_or(Status::NotFound)?;
+    if sectors < 256 {
+        return Err(Status::OutOfMemory);
+    }
+
+    super::unmount_disk_if_mounted(disk_idx);
+    let lbl = trim_cstr(&req.label);
+    let clusters = exfat::format_exfat(disk_idx, 0, sectors, lbl)?;
+    security::audit(
+        security::SEV_OK,
+        security::CAT_STORAGE,
+        "Formatted native Microsoft exFAT volume",
+    );
+    if mount_after {
+        let _ = super::mount_at(disk_idx, "", false);
+    }
+    Ok(clusters)
 }
 
 /// Format `disk_idx` as a spec-compliant **FAT32** filesystem (VBR + Backup VBR + FSInfo + FAT1/FAT2 + Root Label).
@@ -379,10 +471,7 @@ pub fn format_fat32(req: &FormatRequest) -> KResult<u64> {
         return Err(Status::OutOfMemory);
     }
 
-    let cur = super::info();
-    if cur.mounted != 0 && cur.disk_index == disk_idx as u32 {
-        let _ = super::unmount();
-    }
+    super::unmount_disk_if_mounted(disk_idx);
 
     storage::set_disk_writable(disk_idx, true)?;
 
@@ -558,10 +647,7 @@ pub fn part_init_gpt(disk_idx: usize, force: bool) -> KResult<()> {
         return Err(Status::OutOfMemory);
     }
 
-    let cur = super::info();
-    if cur.mounted != 0 && cur.disk_index == disk_idx as u32 {
-        let _ = super::unmount();
-    }
+    super::unmount_disk_if_mounted(disk_idx);
 
     storage::set_disk_writable(disk_idx, true)?;
 

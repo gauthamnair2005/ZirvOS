@@ -3,8 +3,15 @@
 /// Magic signature `"ZIRVBOOT"` (`0x544F_4F42_5652_495A`).
 pub const BOOT_INFO_MAGIC: u64 = 0x544F_4F42_5652_495A;
 
-/// Current boot protocol revision.
-pub const BOOT_INFO_VERSION: u32 = 3;
+/// Current boot protocol revision (v4: Sealed Read-Only ZirvFS RootFS ISO boot).
+pub const BOOT_INFO_VERSION: u32 = 4;
+
+/// Boot flag: `\boot\rootfs.zirvfs` read-only ZirvFS root image was loaded.
+pub const BOOT_FLAG_ISO_ROOTFS: u32 = 1 << 0;
+/// Boot flag: `\boot\rootfs.sha256` expected SHA-256 Merkle root was supplied for boot verification.
+pub const BOOT_FLAG_MERKLE_PROVIDED: u32 = 1 << 1;
+/// Boot flag: Fallback legacy `\EFI\ZIRVOS\*.ELF` layout was used.
+pub const BOOT_FLAG_LEGACY_ESP: u32 = 1 << 2;
 
 /// Physical memory region classification normalized from UEFI memory map.
 #[repr(u32)]
@@ -63,7 +70,7 @@ pub struct ImageSliceInfo {
 pub struct BootInfo {
     pub magic: u64,
     pub version: u32,
-    pub _pad: u32,
+    pub boot_flags: u32,
     pub hhdm_offset: u64,
     pub pml4_phys: u64,
     pub rsdp_phys: u64,
@@ -71,10 +78,14 @@ pub struct BootInfo {
     pub memory_map_phys: u64,
     pub memory_map_len: u64,
     pub framebuffer: FramebufferInfo,
-    /// Ring-3 bootstrap verification service (`INIT.ELF`).
+    /// Ring-3 bootstrap verification service (`INIT.ELF`, fallback if not in `rootfs.zirvfs`).
     pub init_image: ImageSliceInfo,
-    /// Ring-3 fallback standalone terminal (`ZIRVSHELL.ELF`).
+    /// Ring-3 fallback standalone terminal (`ZIRVSHELL.ELF`, fallback if not in `rootfs.zirvfs`).
     pub shell_image: ImageSliceInfo,
-    /// Ring-3 default desktop environment & compositor (`ZIRVUI.ELF`).
+    /// Ring-3 default desktop environment & compositor (`ZIRVUI.ELF`, fallback if not in `rootfs.zirvfs`).
     pub ui_image: ImageSliceInfo,
+    /// Sealed Read-Only ZirvFS v2.0 root filesystem image (`\boot\rootfs.zirvfs`).
+    pub rootfs_image: ImageSliceInfo,
+    /// Expected SHA-256 Merkle root of `rootfs.zirvfs` loaded from `\boot\rootfs.sha256` (when `BOOT_FLAG_MERKLE_PROVIDED`).
+    pub rootfs_expected_merkle: [u8; 32],
 }

@@ -10,8 +10,8 @@
 
 use alloc::vec;
 use alloc::vec::Vec;
+use super::superblock::BlockBackend;
 use super::wear::WearEngine;
-use crate::drivers::storage;
 use zirvos_abi::status::{KResult, Status};
 use zirvos_abi::FsMediaProfile;
 
@@ -22,6 +22,7 @@ pub enum BlockState {
     Data,
     Mirror,
     Parity,
+    Metadata,
     PendingTrim,
 }
 
@@ -200,6 +201,50 @@ impl CowAllocator {
         }
     }
 
+    /// Allocate `count` contiguous free blocks (used for CoW `ZIRVMET1` metadata checkpoints).
+    pub fn alloc_contiguous(&mut self, count: usize, kind: BlockState) -> KResult<u64> {
+        if count == 0 {
+            return Err(Status::InvalidArg);
+        }
+        let end_usable = self.total_blocks.saturating_sub(2);
+        if end_usable <= 2 || count > end_usable - 2 {
+            return Err(Status::OutOfMemory);
+        }
+        // Scan OuterHot -> Mid -> Inner for a contiguous free run
+        let mut run_start = 2usize;
+        let mut run_len = 0usize;
+        for idx in 2..end_usable {
+            if self.states[idx] == BlockState::Free {
+                if run_len == 0 {
+                    run_start = idx;
+                }
+                run_len += 1;
+                if run_len == count {
+                    for b in run_start..run_start + count {
+                        self.claim(b, kind);
+                    }
+                    return Ok(run_start as u64);
+                }
+            } else {
+                run_len = 0;
+            }
+        }
+        Err(Status::OutOfMemory)
+    }
+
+    /// Reconstruct block state & refcount directly from an on-disk `ZIRVMET1` checkpoint on mount.
+    pub fn mark_allocated(&mut self, blk: u64, kind: BlockState) {
+        let idx = blk as usize;
+        if idx >= 2 && idx < self.total_blocks.saturating_sub(2) {
+            if self.states[idx] == BlockState::Free {
+                self.states[idx] = kind;
+                self.refcounts[idx] = 1;
+            } else if !matches!(self.states[idx], BlockState::ReservedSuperblock) {
+                self.refcounts[idx] = self.refcounts[idx].saturating_add(1);
+            }
+        }
+    }
+
     /// Decrement CoW refcount; moves unreferenced blocks to `PendingTrim` until TXG commits.
     pub fn dec_ref(&mut self, blk: u64) {
         let i = blk as usize;
@@ -214,11 +259,11 @@ impl CowAllocator {
     }
 
     /// Reclaim all `PendingTrim` blocks via hardware/RAM discard and return reclaimed count.
-    pub fn flush_trim_queue(&mut self, disk_idx: usize, wear: &mut WearEngine) -> u32 {
+    pub fn flush_trim_queue(&mut self, backend: BlockBackend, wear: &mut WearEngine) -> u32 {
         let mut reclaimed = 0u32;
         for idx in 2..self.total_blocks.saturating_sub(2) {
             if self.states[idx] == BlockState::PendingTrim {
-                let _ = storage::discard_block(disk_idx, idx as u64);
+                let _ = backend.discard_block(idx as u64);
                 self.states[idx] = BlockState::Free;
                 reclaimed += 1;
             }
@@ -241,7 +286,7 @@ impl CowAllocator {
                     free += 1;
                     pending_trim += 1;
                 }
-                BlockState::ReservedSuperblock => used += 1,
+                BlockState::ReservedSuperblock | BlockState::Metadata => used += 1,
                 BlockState::Data | BlockState::Mirror | BlockState::Parity => {
                     used += 1;
                     if self.refcounts[i] > 1 {

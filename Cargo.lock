@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "zirv-3d"
-version = "0.3.0"
+version = "0.6.0"
 dependencies = [
  "zirv-flux",
  "zirv-shell",
@@ -13,7 +13,7 @@ dependencies = [
 
 [[package]]
 name = "zirv-flux"
-version = "0.3.0"
+version = "0.6.0"
 dependencies = [
  "zirv-shell",
  "zirvos-abi",
@@ -21,14 +21,14 @@ dependencies = [
 
 [[package]]
 name = "zirv-shell"
-version = "0.3.0"
+version = "0.6.0"
 dependencies = [
  "zirvos-abi",
 ]
 
 [[package]]
 name = "zirv-ui"
-version = "0.3.0"
+version = "0.6.0"
 dependencies = [
  "zirv-3d",
  "zirv-flux",
@@ -38,25 +38,25 @@ dependencies = [
 
 [[package]]
 name = "zirvos-abi"
-version = "0.3.0"
+version = "0.6.0"
 
 [[package]]
 name = "zirvos-boot"
-version = "0.3.0"
+version = "0.6.0"
 dependencies = [
  "zirvos-abi",
 ]
 
 [[package]]
 name = "zirvos-init"
-version = "0.3.0"
+version = "0.6.0"
 dependencies = [
  "zirvos-abi",
 ]
 
 [[package]]
 name = "zirvos-kernel"
-version = "0.3.0"
+version = "0.6.0"
 dependencies = [
  "zirvos-abi",
 ]

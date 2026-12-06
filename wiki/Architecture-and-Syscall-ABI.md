@@ -8,14 +8,14 @@ This standalone architecture manual documents the **x86_64 UEFI boot handoff**, 
 
 | Crate | Artifact | Privilege | Responsibilities |
 | :--- | :---: | :---: | :--- |
-| `crates/zirvos-abi` | `lib` | Shared | `#[repr(C)]` BootInfo, `Handle`, `Rights`, `Status`, `Syscall`, `FsOp`, `NetOp`, `GpuOp` |
-| `crates/zirvos-boot` | `BOOTX64.EFI` | UEFI Ring-0 | PE32+ bootloader, `1 GiB`/`2 MiB` 64 TiB HHDM setup, GOP &amp; ACPI discovery, ELF loading |
-| `crates/zirvos-kernel` | `ZIRVIUM.ELF` | Ring-0 | Frame allocator, 63 TiB heap, SMP, 250 Hz LAPIC, CSpace, ZirvFS v1.0, ZirvNet v1.0, PCIe drivers |
-| `crates/zirvos-init` | `INIT.ELF` | Ring-3 | Boot-time self-test verifying channels, rights attenuation, VMOs, and pipes |
-| `crates/zirv-shell` | `ZIRVSHELL.ELF` + `lib` | Ring-3 | Non-POSIX structured command interpreter &amp; Ring-3 `sys` syscall wrappers |
+| `crates/zirvos-abi` | `lib` | Shared | `#[repr(C)]` BootInfo, `Handle`, `Rights`, `Status`, `Syscall`, `FsOp`, `NetOp`, `GpuOp`, `SecurityOp` |
+| `crates/zirvos-boot` | `BOOTX64.EFI` | UEFI Ring-0 | PE32+ bootloader, `1 GiB`/`2 MiB` 64 TiB HHDM setup, GOP &amp; ACPI discovery, `\boot\zirvium.elf` + `\boot\rootfs.zirvfs` + SHA-256 Merkle seal loader |
+| `crates/zirvos-kernel` | `ZIRVIUM.ELF` | Ring-0 | Frame allocator, 61 TiB heap, UC MMIO arena, SMP, xAPIC-UC/x2APIC, 250 Hz LAPIC, SMAP/SMEP/UMIP, ZirvFS v2.0 + exFAT + tmpfs, ZirvNet v1.0, USB xHCI + Intel I2C-HID + PCIe drivers |
+| `crates/zirvos-init` | `INIT.ELF` | Ring-3 | Boot-time self-test verifying channels, rights attenuation, VMOs, and pipes (loaded from `/bin/init.elf`) |
+| `crates/zirv-shell` | `ZIRVSHELL.ELF` + `lib` | Ring-3 | Non-POSIX structured command interpreter &amp; Ring-3 `sys` syscall wrappers (loaded from `/bin/zirvshell.elf`) |
 | `crates/zirv-flux` | `lib` | Ring-3 | VMO-backed ARGB32 compositor, Executive Light/Dark theme engine, dirty-rect blitter |
 | `crates/zirv-3d` | `lib` | Ring-3 | Inline-ASM SSE2 PBR rasterizer, 16×16 Hi-Z, mipmapped texture atlas, HDR Bloom, Auto-DRS |
-| `crates/zirv-ui` | `ZIRVUI.ELF` | Ring-3 | Default workstation desktop, window manager, Files (ZirvFS), Task Manager, Settings, Apps |
+| `crates/zirv-ui` | `ZIRVUI.ELF` | Ring-3 | Default workstation desktop, window manager, Files (ZirvFS), Task Manager, Settings, Apps (loaded from `/bin/zirvui.elf`) |
 
 ---
 
@@ -25,28 +25,34 @@ This standalone architecture manual documents the **x86_64 UEFI boot handoff**, 
 0xFFFF_FFFF_FFFF_FFFF ┐
                       │  ZIRVIUM.ELF Higher-Half Kernel (-2 GiB, .text RX / .rodata R / .data RW)
 0xFFFF_FFFF_8000_0000 ┘
-0xFFFF_C000_0000_0000 ── 63 TiB On-Demand Dynamic Kernel Heap Arena
+0xFFFF_FE00_0000_0000 ── Dedicated PAT Write-Combining (WC) GPU Linear VRAM Alias (PML4[508])
+0xFFFF_FD00_0000_0000 ── Dedicated Uncacheable (UC: PCD|PWT|NX) Hardware MMIO Arena (PML4[506])
+0xFFFF_C000_0000_0000 ── 61 TiB On-Demand Dynamic Kernel Heap Arena (PML4[384..506])
 0xFFFF_8000_0000_0000 ── 64 TiB Higher-Half Direct Map (HHDM, 1 GiB PDPE1GB / 2 MiB huge pages)
       ...                Non-Canonical Hole
 0x0000_7FFF_FFFF_0000 ── USER_ADDR_MAX (Strict Ring-3 syscall validation ceiling)
-0x0000_0000_0040_0000 ── Ring-3 ELF User VMA (INIT.ELF / ZIRVUI.ELF / ZIRVSHELL.ELF)
+0x0000_0000_0040_0000 ── Ring-3 ELF User VMA (/bin/init.elf, /bin/zirvui.elf, /bin/zirvshell.elf)
 0x0000_0000_0000_0000 ── Unmapped Null Guard Page
 ```
 
 ### UEFI Boot Protocol (`crates/zirvos-boot` → `zirvos-kernel`)
-1. `BOOTX64.EFI` locates UEFI GOP framebuffer (`width`, `height`, `stride`, pixel format) and ACPI RSDP pointer.
-2. Reads `EFI\ZIRVOS\ZIRVIUM.ELF`, `INIT.ELF`, `ZIRVUI.ELF`, and `ZIRVSHELL.ELF` from the ESP into physical frames.
+1. `BOOTX64.EFI` locates the UEFI GOP framebuffer (`width`, `height`, `stride`, pixel format) and ACPI RSDP pointer.
+2. Reads `\boot\zirvium.elf`, `\boot\rootfs.zirvfs` (Read-Only ZirvFS v2.0 root image containing `/bin/*.elf`, `/etc/*`, `/usr/share/*`), and `\boot\rootfs.sha256` (Merkle seal) from the boot ISO/ESP into physical frames (with automatic fallback to legacy `EFI\ZIRVOS\*.ELF`).
 3. Builds 4-level page tables mapping all physical RAM at `HHDM_BASE` (`0xFFFF_8000_0000_0000`) using `1 GiB` huge pages where `CPUID.80000001H:EDX.Page1GB` is set (falling back to `2 MiB`).
 4. Calls `ExitBootServices()`, loads the new CR3, enables `EFER.NXE`, and jumps to higher-half `_start(boot_info_ptr)` passing a validated `BootInfo` (`BOOT_INFO_MAGIC`).
 
 ---
 
-## 3. Multi-Core SMP & 250 Hz Preemptive Scheduler
+## 3. Multi-Core SMP, APIC/x2APIC & Bare-Metal Hardware Drivers
 
-- **ACPI MADT Discovery:** Parses Local APIC entries and I/O APIC descriptors in `crates/zirvos-kernel/src/arch/smp.rs`.
-- **Pure-Rust AP Trampoline:** Copies a compact 16-bit real-mode → 32-bit protected-mode → 64-bit long-mode trampoline below 1 MiB and wakes every Application Processor via `INIT-SIPI-SIPI`.
-- **Per-CPU State (`percpu.rs`):** Each core receives its own `GDT`, `TSS` (`IST1` = `#DF`, `IST2` = `#NMI`), kernel syscall stack, and `GS_BASE` pointer for `SWAPGS`.
-- **LAPIC Preemption:** Calibrates the Local APIC timer against PIT/TSC and fires ticks at **250 Hz (`4 ms` quantum)** across online cores.
+- **ACPI MADT Discovery (`apic.rs`):** Parses Local APIC (Type 0), Local x2APIC (Type 9), primary IOAPIC (`gsi_base == 0`, Type 1), 64-bit LAPIC overrides (Type 5), and ISA Interrupt Source Overrides (Type 2: GSI remap, polarity, trigger mode). Maps LAPIC and IOAPIC strictly Uncacheable via `mm::map_mmio_uc()`, clears `LAPIC_TPR = 0`, and transparently supports both **xAPIC-UC** and **x2APIC MSR (`0x800..0x83F`)** modes.
+- **Pure-Rust AP Trampoline (`smp.rs`):** Copies a compact 16-bit real-mode → 32-bit protected-mode → 64-bit long-mode trampoline at `0x8000` (with `<4 GiB` PML4 copy for >4 GiB RAM systems) and wakes every Application Processor via `INIT-SIPI-SIPI`.
+- **Per-CPU State & 250 Hz Preemption:** Dedicated TSS `IST1` (`#DF`) and `IST2` (`#NMI`), 64 KiB per-thread Ring-0 stacks, `SWAPGS`, `CR4.SMEP`, `CR4.SMAP` + `STAC`/`CLAC`, `CR4.UMIP`, and a rising-edge PIT Ch.2 calibrated **250 Hz (`4 ms`)** Local APIC timer.
+- **Unified Bare-Metal Input Stack:**
+  - **PS/2 8042 (`keyboard.rs`, `mouse.rs`):** Port 1 clock enable, `0xF4` scanning, hardware `0xED` Caps/Num/Scroll Lock LEDs, non-destructive Port 2 ACK probe, pre-`sti` drain, and hybrid 8042 polling fallback.
+  - **USB 3.x xHCI + HID Boot (`xhci.rs`):** PCI `0x0C:0x03:0x30`, `USBLEGSUP` UEFI-to-OS BIOS handoff, 32/64-byte contexts (`CSZ`), Intel Scratchpad buffers, composite keyboard+mouse dongles, and USB `SET_REPORT` LED sync.
+  - **Intel LPSS DesignWare I2C-HID (`i2c_hid.rs`):** PCI `8086` `0x0C:0x80`, PCI D0 wake, LPSS reset release, DesignWare `0x4457_0140` signature validation, and HID-over-I2C v1.0 Precision Touchpad polling.
+  - **16550 UART Auto-Probe (`serial.rs`):** Scratch-register (`COM1 + 7`) hardware probe cleanly disables COM1 polling on laptops without a physical serial port.
 
 ---
 
@@ -86,7 +92,8 @@ Every Ring-3 task owns an isolated `HandleTable` (CSpace). Kernel objects belong
 | `93..=94` | `AudioInfo`, `AudioOp` | Audio | Intel HDA 48 kHz stereo mixer volume, mute, tone &amp; chime |
 | `95` | `PowerControl` | Power | Clean ACPI Shutdown &amp; Reboot |
 | `96` | `GpuOp` | Zirv3D | VirtIO-GPU / 3D command submission, fences &amp; 2D DMA blits |
-| `97` | `FsOp` | ZirvFS | All 30 ZirvFS CoW, VCS, scrub, wear, I/O, GPT, FAT32 &amp; format ops (`0..=29`) |
+| `97` | `FsOp` | ZirvFS / VFS | All 38 ZirvFS v2.0 CoW, VCS, AEAD encryption, WORM ACL, scrub, exFAT, GPT, FAT32 &amp; multi-mount VFS ops (`0..=37`) |
+| `98` | `SecurityOp` | Security | Ring-0 security telemetry (`SMAP`/`SMEP`/`UMIP`/AEAD/RootFS Merkle), Audit Ring log, live RootFS re-verify &amp; DRBG CSPRNG (`0..=3`) |
 
 ---
 

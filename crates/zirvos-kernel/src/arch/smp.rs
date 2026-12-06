@@ -32,7 +32,8 @@ struct ApMailbox {
 static CPUS_DETECTED: AtomicU32 = AtomicU32::new(1);
 static CPUS_ONLINE: AtomicU32 = AtomicU32::new(1);
 static AP_FEATURES_READY: AtomicBool = AtomicBool::new(false);
-static mut AP_FEATURES: (bool, bool, bool, bool, bool) = (false, false, false, false, false);
+static mut AP_FEATURES: (bool, bool, bool, bool, bool, bool, bool) =
+    (false, false, false, false, false, false, false);
 
 // 16-bit Real Mode -> 32-bit Protected Mode -> 64-bit Long Mode AP trampoline.
 // Copied verbatim to physical 0x8000; uses AT&T syntax locally for exact 16/32-bit far jumps.
@@ -127,8 +128,8 @@ extern "C" fn ap_rust_entry(_cpu_idx: u64) -> ! {
         write_cr3(kernel_pml4_phys());
     }
     if AP_FEATURES_READY.load(Ordering::Acquire) {
-        let (fxsr, smep, nx, syscall, pat) = unsafe { AP_FEATURES };
-        enable_cpu_controls(fxsr, smep, nx, syscall, pat);
+        let (fxsr, smep, smap, umip, nx, syscall, pat) = unsafe { AP_FEATURES };
+        enable_cpu_controls(fxsr, smep, smap, umip, nx, syscall, pat);
     }
 
     // 2. Load shared 64-bit kernel GDT & IDT and enable this core's Local APIC
@@ -165,6 +166,8 @@ pub fn init(bsp_lapic_id: u32, cpu_lapic_ids: &[u32], features: &CpuFeatures) ->
         AP_FEATURES = (
             features.has_fxsr,
             features.has_smep,
+            features.has_smap,
+            features.has_umip,
             features.has_nx,
             features.has_syscall,
             features.has_pat,

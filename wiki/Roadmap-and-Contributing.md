@@ -11,10 +11,15 @@ Every pull request must preserve ZirvOS's foundational guarantees:
 
 ---
 
-## Upcoming Roadmap (`v0.6+`)
+## Completed in `v0.6.0`
+- **Ring-0 Security Hardening:** `CR4.SMAP` + `STAC`/`CLAC` TOCTOU-free usercopy, `CR4.UMIP`, `RDRAND`/`RDSEED`/`RDTSC` SHA-256 CTR-DRBG entropy pool, Ring-0 Audit Ring (`sec status|audit|verify|random`), and Merkle-sealed Read-Only RootFS verification.
+- **ZirvFS v2.0 & Multi-Mount VFS:** True on-disk `ZIRVMET1` metadata persistence, RFC 8439 ChaCha20-Poly1305 AEAD encryption + PBKDF2-HMAC-SHA256 KDF, WORM `IMMUTABLE` ACLs, native Microsoft `exFAT` driver & formatter, volatile RAM `tmpfs` (`/tmp`, `/run`), and bootable El Torito UEFI OS ISO (`zirvos.iso`).
+- **Bare-Metal Laptop Hardware Bring-Up:** Dedicated UC MMIO arena (`MMIO_UC_BASE`), transparent `xAPIC-UC` / `x2APIC` MSR + MADT Type-2 ISO routing, hardened PS/2 8042 with hardware Caps Lock LED + hybrid polling, pure-Rust USB 3.x xHCI + HID Boot keyboard/mouse, Intel LPSS DesignWare I2C-HID Precision Touchpad, and 16550 UART presence auto-probe.
 
-- **Security Hardening:** `CR4.SMAP` + `STAC`/`CLAC` usercopy guards, KASLR &amp; Ring-3 PIE ASLR, UEFI Secure Boot signing, and SLSA release provenance.
-- **ZirvFS v2:** Pure-Rust authenticated at-rest volume encryption (`XChaCha20-Poly1305`), multi-disk RAID pools, and direct GPT partition-offset mounting.
+## Upcoming Roadmap (`v0.7+`)
+
+- **Memory & Boot Hardening:** KASLR &amp; Ring-3 PIE ASLR, UEFI Secure Boot signing, and SLSA release provenance.
+- **ZirvFS v3 & Storage:** Multi-disk RAID pools, NVMe 1.4 PCIe driver, and USB Mass Storage (BOT/UAS).
 - **ZirvNet v2:** Pure-Rust TLS 1.3 (`X25519` + `ChaCha20-Poly1305` + `SHA-256`), HTTPS client, DNS-over-HTTPS/TLS, and IPv6 support.
 - **Driver Isolation:** Migrate non-critical drivers (NIC, Audio, Storage) into Ring-3 capability domains using `Rights::HARDWARE`.
 

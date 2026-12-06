@@ -44,45 +44,43 @@ zirv> fs log | head 5
 
 ---
 
-## 3. Disk, Partitioning & Volume Format Commands
+## 3. Unified VFS, Disk, Partitioning & Volume Format Commands
 
-All disk commands accept either numeric indices (`0`, `1`, `2`) or names (`ramblk0`, `sata0`, `sata1`, `/dev/sata1`).
+All disk commands accept either numeric indices (`0`, `1`, `2`), names (`ramblk0`, `sata0`, `sata1`), or GPT partition specifiers (`sata0:p1`). Top-level VFS commands (`ls`, `cat`, `write`, `mkdir`, `rm`) route transparently across `/` (Sealed Read-Only ZirvFS), `/tmp` &amp; `/run` (RAM `tmpfs`), and `/mnt/*` (Persistent ZirvFS v2.0 or Microsoft exFAT).
 
 | Command | Usage &amp; Options |
 | :--- | :--- |
-| **`lsblk`** | `lsblk` — Lists block devices, sizes, media type, RO/RW state, detected FS, mountpoint, labels, and GPT/MBR partitions |
-| **`blkid`** | `blkid [disk]` — Probes on-disk superblocks (ZirvFS 4-slot Uberblock count &amp; TXG, UEFI-ESP, FAT32/FAT16, GPT, MBR, Raw) |
-| **`df`** | `df` — Displays mounted `zirvfs://` capacity, usage, CoW shared blocks, redundancy, and wear health |
-| **`mkfs.zirvfs`** | `mkfs.zirvfs <disk> [label] [none\|mirror\|parity] [auto\|ssd\|hdd] [--no-mount] [--force]` |
+| **`ls` / `cat` / `write` / `mkdir` / `rm`** | `ls [/path]` · `cat <path>` · `write <path> <text>` · `mkdir <path>` · `rm <path>` across `/`, `/tmp`, `/run`, `/mnt/*` |
+| **`lsblk`** | `lsblk` — Lists block devices, sizes, media type, RO/RW state, detected FS (`ZirvFS v2.0`, `ZirvFS2[ENC]`, `exFAT`, `FAT32`, `GPT`), mountpoint, labels, and partitions |
+| **`blkid`** | `blkid [disk]` — Probes on-disk superblocks (ZirvFS v2 4-slot Uberblock count &amp; TXG, exFAT VBR, UEFI-ESP, FAT32/FAT16, GPT, MBR, Raw) |
+| **`df`** | `df` — Displays ALL mounted filesystems (`/`, `/tmp`, `/run`, `/mnt/*`) with capacity, used/avail KiB, and security flags (`ro,sealed,verified`, `aead(open/locked)`) |
+| **`mkfs.zirvfs`** | `mkfs.zirvfs <disk[:pN]> [label] [mirror2\|parity\|single] [hdd\|ssd\|hybrid] [--encrypt <pass>] [--ro] [--mount /mnt/name] [--nomount] [--force]` |
+| **`mkfs.exfat`** | `mkfs.exfat <disk> [label] [--nomount] [--force]` — Formats volume as spec-compliant Microsoft **exFAT** (Main+Backup VBR, Boot Checksum, Allocation Bitmap, Up-Case Table) |
 | **`mkfs.fat32`** / **`mkfs.vfat`** | `mkfs.fat32 <disk> [label] [--force]` — Formats volume with FAT32 VBR, FSInfo, Backup VBR, dual FATs, and root label |
-| **`format`** / **`mkfs`** | `format <disk> <zirvfs\|fat32> ...` — Unified formatter dispatching to `mkfs.zirvfs` or `mkfs.fat32` |
+| **`format`** / **`mkfs`** | `format <disk> <zirvfs\|exfat\|fat32\|wipe> ...` — Unified formatter |
 | **`part`** / **`fdisk`** / **`gdisk`** | `part init <disk> [--force]` · `part list <disk>` · `part add <disk> <zirvfs\|efi\|fat32\|linux> <MiB\|all> [name]` |
-| **`mount`** | `mount <disk> [mirror\|parity\|none] [auto\|ssd\|hdd]` — Live-mounts a ZirvFS volume at `zirvfs://` |
-| **`umount`** / **`unmount`** | `umount` — Flushes and unmounts the active ZirvFS volume |
+| **`mount`** | `mount` (list all mounts) · `mount <disk> [/mnt/name] [--ro]` — Auto-detects &amp; mounts ZirvFS v2.0 or Microsoft exFAT |
+| **`umount`** / **`unmount`** | `umount [/mnt/name]` — Flushes pending writes/Uberblocks and safely unmounts |
 | **`fsck`** / **`fsck.zirvfs`** | `fsck` — Validates the 4-way Uberblock ring and performs a full CRC32C/SHA-256 self-healing scrub |
-| **`wipefs`** | `wipefs <disk> [--full] [--force]` — Clears filesystem/partition signatures (or full disk zero-wipe with `--full`) |
-| **`disk`** | `disk` (list) · `disk probe <disk>` · `disk bench <disk>` (4 KiB seq read MiB/s &amp; IOPS) · `disk wipe <disk>` |
+| **`wipefs`** | `wipefs <disk> [--force]` — Clears filesystem/partition signatures and Uberblocks |
+| **`disk`** | `disk` (list) · `disk probe <disk>` · `disk bench <disk>` (4 KiB seq read MiB/s &amp; IOPS) |
 
 ---
 
-## 4. ZirvFS Namespace, VCS, Integrity & Scheduler Commands
+## 4. ZirvFS v2.0 VCS, Encryption, WORM ACL & Security (`sec`) Commands
 
 | Command | Description |
 | :--- | :--- |
-| `fs info` | Mounted volume summary, capacity, redundancy, optimizer, active branch/commit, TXG, Merkle root |
-| `fs ls` | Lists files &amp; directories with version counts, byte sizes, redundancy, and SHA-256 prefixes |
-| `fs write <path> <text...>` | Creates or updates file via CoW, appending a new immutable version (`v1, v2, ...`) |
-| `fs cat <path>` | Reads file with transparent CRC32C verification and auto-healing |
-| `fs rm <path>` / `fs mkdir <dir>` | Removes file (enqueuing SSD TRIM reclaim) or creates directory |
-| `fs history <path>` | Prints complete immutable version chain (`version`, `size`, `txg`, `sha256`) for `<path>` |
-| `fs rollback <path> <ver>` | Non-destructively restores `<path>` to historical version `<ver>` via CoW |
-| `fs commit <msg...>` | Captures an O(1) refcounted whole-FS snapshot with SHA-256 Merkle root |
-| `fs log` / `fs branches` | Lists commit history or active CoW branches |
-| `fs branch <name>` / `fs checkout <target>` | Creates a branch or atomically switches the filesystem to `<branch\|commit_id>` |
-| `fs scrub` / `fs corrupt <path>` | Runs full integrity scrub or injects simulated bit-rot to verify self-healing |
-| `fs wear` / `fs io` | Displays SSD erase-group wear histogram/WAF/TRIM or HDD C-LOOK seek-savings/cache/zone telemetry |
-| `fs mode <hdd\|ssd\|hybrid>` | Switches live media I/O optimizer profile |
-| `fs redundancy <single\|mirror\|parity>` | Switches live redundancy policy for subsequent writes |
+| `fs info` / `fs ls` / `fs cat` / `fs write` / `fs rm` / `fs mkdir` | Inspect volume flags (`PERSIST`, `AEAD`, `RO`), browse with ACL flags (`ries`), and CoW-write files |
+| `fs lock` / `fs unlock <pass>` | Volatile-zeroize 256-bit AEAD master key and lock volume, or unlock via PBKDF2-HMAC-SHA256 verification |
+| `fs protect <path> <ro\|immutable\|rw>` | Set per-file `READ_ONLY` or permanent `IMMUTABLE` (WORM) protection |
+| `fs versions <path>` / `fs rollback <path> <ver>` | Inspect per-file immutable version history or perform O(1) CoW rollback |
+| `fs commit <msg>` / `fs log` / `fs branch` / `fs checkout` | Persistent CoW snapshots (`ZIRVMET1`), branches &amp; time-travel |
+| `fs scrub` / `fs corrupt <path>` / `fs wear` / `fs io` / `fs sync` | Bit-rot healing scrub, fault-injection, SSD wear &amp; HDD C-LOOK telemetry |
+| `sec status` | Displays CPU HW controls (`SMEP`, `SMAP`, `NXE`, `UMIP`, `RDRAND`, `RDSEED`), AEAD crypto status, Sealed `/` RootFS Merkle hash, Boot-ESP guard &amp; violation counts |
+| `sec audit` | Prints structured Ring-0 security audit log (`BOOT`, `CPU-HW`, `CRYPTO`, `STORAGE`, `VFS`, `CAP`) |
+| `sec verify` | Live re-verification of RFC 8439 ChaCha20-Poly1305 AEAD vectors and Sealed `/` RootFS SHA-256 Merkle root |
+| `sec random [bytes]` | Outputs cryptographically mixed bytes from the kernel `RDRAND`/`RDSEED`/`RDTSC` SHA-256 DRBG entropy pool |
 
 ---
 

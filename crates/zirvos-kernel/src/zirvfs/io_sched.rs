@@ -1,14 +1,9 @@
 //! HDD-Optimized I/O Scheduler (C-LOOK Elevator + CoW Extent Coalescing + Adaptive Read-Ahead)
-//! for **ZirvFS v1.0**.
-//!
-//! - **C-LOOK Circular Elevator Queue:** Batches dirty CoW writes during a Transaction Group
-//!   and sorts them in ascending LBA order from the current head position to minimize platter seeks.
-//! - **Sequential Extent Coalescing:** Merges adjacent block writes into contiguous sequential runs.
-//! - **64-Slot 4 KiB Block Cache + Adaptive Sequential Read-Ahead:** Detects linear strides and
-//!   prefetches upcoming blocks to cut HDD read latency dramatically.
+//! for **ZirvFS v2.0**.
 
 use alloc::vec::Vec;
-use crate::drivers::storage::{self, BLOCK_SIZE, SECTORS_PER_BLOCK};
+use super::superblock::BlockBackend;
+use crate::drivers::storage::{BLOCK_SIZE, SECTORS_PER_BLOCK};
 use zirvos_abi::status::KResult;
 use zirvos_abi::{FsIoStats, FsMediaProfile};
 
@@ -135,10 +130,8 @@ impl IoScheduler {
         }
     }
 
-    /// Queue a 4 KiB CoW block write into the TXG elevator buffer.
     pub fn queue_write(&mut self, block: u64, data: [u8; BLOCK_SIZE]) {
         self.cache_insert(block, &data, false);
-        // Coalesce overwrites to the same queued block before flush
         for pw in &mut self.pending_writes {
             if pw.block == block {
                 pw.data = data;
@@ -148,17 +141,15 @@ impl IoScheduler {
         self.pending_writes.push(PendingWrite { block, data });
     }
 
-    /// Dispatch all queued writes using C-LOOK elevator sorting (HDD/Hybrid) or direct dispatch (SSD).
     pub fn flush_writes(
         &mut self,
-        disk_idx: usize,
+        backend: BlockBackend,
         profile: FsMediaProfile,
     ) -> KResult<usize> {
         if self.pending_writes.is_empty() {
             return Ok(0);
         }
 
-        // Measure raw unoptimized FIFO seek distance before scheduling
         let mut fifo_head = self.head_lba;
         for pw in &self.pending_writes {
             let lba = pw.block * SECTORS_PER_BLOCK;
@@ -166,7 +157,6 @@ impl IoScheduler {
             fifo_head = lba + SECTORS_PER_BLOCK;
         }
 
-        // C-LOOK Circular Elevator sort on HDD & Hybrid profiles
         let use_clook = matches!(profile, FsMediaProfile::HddRotational | FsMediaProfile::Hybrid);
         if use_clook && self.pending_writes.len() > 1 {
             let cur_blk = self.head_lba / SECTORS_PER_BLOCK;
@@ -205,24 +195,22 @@ impl IoScheduler {
             }
             prev_blk = Some(pw.block);
 
-            storage::write_block(disk_idx, pw.block, &pw.data)?;
+            backend.write_block(pw.block, &pw.data)?;
             self.dispatched_writes += 1;
         }
 
-        storage::flush_disk(disk_idx)?;
+        backend.flush()?;
         Ok(count)
     }
 
-    /// Read a 4 KiB block with read-cache, pending-write forwarding, and HDD sequential read-ahead.
     pub fn read_block(
         &mut self,
-        disk_idx: usize,
+        backend: BlockBackend,
         block: u64,
         total_blocks: u64,
         profile: FsMediaProfile,
         bypass_cache: bool,
     ) -> KResult<[u8; BLOCK_SIZE]> {
-        // Check pending unflushed TXG writes first
         if !bypass_cache {
             for pw in &self.pending_writes {
                 if pw.block == block {
@@ -243,17 +231,17 @@ impl IoScheduler {
         self.head_lba = lba + SECTORS_PER_BLOCK;
 
         let mut buf = [0u8; BLOCK_SIZE];
-        storage::read_block(disk_idx, block, &mut buf)?;
+        backend.read_block(block, &mut buf)?;
         self.dispatched_reads += 1;
         if !bypass_cache {
             self.cache_insert(block, &buf, false);
         }
 
-        // Adaptive Sequential Read-Ahead on HDD / Hybrid when linear stride detected
         let sequential_stride = self.last_read_block.map(|p| block == p + 1).unwrap_or(false);
         self.last_read_block = Some(block);
         if !bypass_cache
             && sequential_stride
+            && !backend.is_memory_ro()
             && matches!(profile, FsMediaProfile::HddRotational | FsMediaProfile::Hybrid)
         {
             for step in 1..=READAHEAD_BLOCKS {
@@ -264,7 +252,7 @@ impl IoScheduler {
                 let already = self.cache.iter().any(|s| s.valid && s.block == next_blk);
                 if !already {
                     let mut pf = [0u8; BLOCK_SIZE];
-                    if storage::read_block(disk_idx, next_blk, &mut pf).is_ok() {
+                    if backend.read_block(next_blk, &mut pf).is_ok() {
                         self.cache_insert(next_blk, &pf, true);
                         self.readahead_prefetches = self.readahead_prefetches.saturating_add(1);
                         self.dispatched_reads += 1;
@@ -277,18 +265,16 @@ impl IoScheduler {
         Ok(buf)
     }
 
-    /// Fault-injection helper: directly flips bits on disk bypassing ZirvFS checksums & invalidates cache.
-    pub fn inject_raw_bitrot(&mut self, disk_idx: usize, block: u64) -> KResult<u64> {
+    pub fn inject_raw_bitrot(&mut self, backend: BlockBackend, block: u64) -> KResult<u64> {
         self.invalidate_block(block);
         let mut raw = [0u8; BLOCK_SIZE];
-        storage::read_block(disk_idx, block, &mut raw)?;
-        // Corrupt multiple bytes to simulate a real media bad sector / silent bit-rot event
+        backend.read_block(block, &mut raw)?;
         raw[0] ^= 0xFF;
         raw[17] ^= 0xA5;
         raw[64] ^= 0x5A;
-        storage::write_block(disk_idx, block, &raw)?;
-        storage::flush_disk(disk_idx)?;
-        Ok(block * SECTORS_PER_BLOCK)
+        backend.write_block(block, &raw)?;
+        backend.flush()?;
+        Ok(backend.base_lba() + block * SECTORS_PER_BLOCK)
     }
 
     pub fn stats(

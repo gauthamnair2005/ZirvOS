@@ -14,7 +14,10 @@ use core::ffi::c_void;
 use core::panic::PanicInfo;
 use paging::{BootMapper, PTE_NO_EXECUTE, PTE_WRITABLE};
 use uefi::*;
-use zirvos_abi::boot::{BOOT_INFO_MAGIC, BOOT_INFO_VERSION};
+use zirvos_abi::boot::{
+    BOOT_FLAG_ISO_ROOTFS, BOOT_FLAG_LEGACY_ESP, BOOT_FLAG_MERKLE_PROVIDED, BOOT_INFO_MAGIC,
+    BOOT_INFO_VERSION,
+};
 use zirvos_abi::elf::{Elf64, PF_W, PF_X, PT_LOAD};
 use zirvos_abi::{
     align_down, align_up, BootInfo, FramebufferInfo, ImageSliceInfo, MemoryKind, MemoryRegion,
@@ -260,6 +263,34 @@ fn classify_uefi_memory(ty: u32) -> MemoryKind {
     }
 }
 
+fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn parse_merkle_file(phys: u64, size: usize) -> Option<[u8; 32]> {
+    let raw = unsafe { core::slice::from_raw_parts(phys as *const u8, size) };
+    if size == 32 {
+        let mut out = [0u8; 32];
+        out.copy_from_slice(raw);
+        return Some(out);
+    }
+    if size >= 64 {
+        let mut out = [0u8; 32];
+        for i in 0..32 {
+            let hi = hex_nibble(raw[i * 2])?;
+            let lo = hex_nibble(raw[i * 2 + 1])?;
+            out[i] = (hi << 4) | lo;
+        }
+        return Some(out);
+    }
+    None
+}
+
 #[no_mangle]
 pub extern "efiapi" fn efi_main(image_handle: Handle, system_table: *mut SystemTable) -> Status {
     let st = unsafe { &*system_table };
@@ -268,8 +299,8 @@ pub extern "efiapi" fn efi_main(image_handle: Handle, system_table: *mut SystemT
 
     (bs.set_watchdog_timer)(0, 0, 0, core::ptr::null());
 
-    print_ascii(con_out, "ZirvOS UEFI Bootloader v0.2\n");
-    print_ascii(con_out, "[boot] Locating ESP volume...\n");
+    print_ascii(con_out, "ZirvOS UEFI Boot Manager v0.6 (ISO/ZirvFS-RO)\n");
+    print_ascii(con_out, "[boot] Locating boot volume...\n");
 
     let mut loaded_img_ptr: *mut c_void = core::ptr::null_mut();
     if (bs.handle_protocol)(image_handle, &LOADED_IMAGE_PROTOCOL_GUID, &mut loaded_img_ptr)
@@ -293,27 +324,45 @@ pub extern "efiapi" fn efi_main(image_handle: Handle, system_table: *mut SystemT
     let sfs = sfs_ptr as *mut SimpleFileSystemProtocol;
     let mut root: *mut FileProtocol = core::ptr::null_mut();
     if unsafe { ((*sfs).open_volume)(sfs, &mut root) } != EFI_SUCCESS {
-        print_ascii(con_out, "[boot] ERROR: Failed to open ESP volume\n");
+        print_ascii(con_out, "[boot] ERROR: Failed to open boot volume\n");
         halt_loop();
     }
 
-    // 1. Load Zirvium kernel ELF
-    print_ascii(con_out, "[boot] Loading \\EFI\\ZIRVOS\\ZIRVIUM.ELF...\n");
+    // 1. Load Zirvium kernel ELF (prefer Linux/Windows-style \boot\zirvium.elf, fallback to legacy ESP)
     let (kernel_file_phys, kernel_file_size) =
-        match read_esp_file(bs, root, "\\EFI\\ZIRVOS\\ZIRVIUM.ELF") {
-            Ok(v) => v,
-            Err(e) => {
-                print_ascii(con_out, "[boot] ERROR loading Zirvium kernel: ");
-                print_ascii(con_out, e);
-                print_ascii(con_out, "\n");
-                halt_loop();
+        match read_esp_file(bs, root, "\\boot\\zirvium.elf") {
+            Ok(v) => {
+                print_ascii(con_out, "[boot] Loaded \\boot\\zirvium.elf\n");
+                v
             }
+            Err(_) => match read_esp_file(bs, root, "\\EFI\\ZIRVOS\\ZIRVIUM.ELF") {
+                Ok(v) => {
+                    print_ascii(con_out, "[boot] Loaded legacy \\EFI\\ZIRVOS\\ZIRVIUM.ELF\n");
+                    v
+                }
+                Err(e) => {
+                    print_ascii(con_out, "[boot] ERROR loading Zirvium kernel: ");
+                    print_ascii(con_out, e);
+                    print_ascii(con_out, "\n");
+                    halt_loop();
+                }
+            },
         };
 
-    // 2. Load Ring-3 bootstrap verifier (INIT.ELF)
-    let init_image = match read_esp_file(bs, root, "\\EFI\\ZIRVOS\\INIT.ELF") {
+    // 2. Load Sealed Read-Only ZirvFS v2.0 RootFS Image (\boot\rootfs.zirvfs) + Merkle seal
+    let mut boot_flags: u32 = 0;
+    let mut rootfs_expected_merkle = [0u8; 32];
+    let rootfs_image = match read_esp_file(bs, root, "\\boot\\rootfs.zirvfs") {
         Ok((phys, size)) => {
-            print_ascii(con_out, "[boot] Loaded \\EFI\\ZIRVOS\\INIT.ELF\n");
+            print_ascii(con_out, "[boot] Loaded \\boot\\rootfs.zirvfs (ZirvFS-RO Root Image)\n");
+            boot_flags |= BOOT_FLAG_ISO_ROOTFS;
+            if let Ok((mphys, msize)) = read_esp_file(bs, root, "\\boot\\rootfs.sha256") {
+                if let Some(m) = parse_merkle_file(mphys, msize) {
+                    rootfs_expected_merkle = m;
+                    boot_flags |= BOOT_FLAG_MERKLE_PROVIDED;
+                    print_ascii(con_out, "[boot] Loaded \\boot\\rootfs.sha256 Merkle seal\n");
+                }
+            }
             ImageSliceInfo {
                 phys_base: phys,
                 size: size as u64,
@@ -322,31 +371,46 @@ pub extern "efiapi" fn efi_main(image_handle: Handle, system_table: *mut SystemT
         Err(_) => ImageSliceInfo::default(),
     };
 
-    // 3. Load Ring-3 ZirvUI default desktop environment (ZIRVUI.ELF)
-    let ui_image = match read_esp_file(bs, root, "\\EFI\\ZIRVOS\\ZIRVUI.ELF") {
-        Ok((phys, size)) => {
-            print_ascii(con_out, "[boot] Loaded \\EFI\\ZIRVOS\\ZIRVUI.ELF (ZirvUI Desktop)\n");
-            ImageSliceInfo {
-                phys_base: phys,
-                size: size as u64,
+    // 3. Only load loose legacy Ring-3 ELFs if \boot\rootfs.zirvfs is absent
+    let (init_image, ui_image, shell_image) = if rootfs_image.size == 0 {
+        boot_flags |= BOOT_FLAG_LEGACY_ESP;
+        let init_img = match read_esp_file(bs, root, "\\EFI\\ZIRVOS\\INIT.ELF") {
+            Ok((phys, size)) => {
+                print_ascii(con_out, "[boot] Loaded legacy \\EFI\\ZIRVOS\\INIT.ELF\n");
+                ImageSliceInfo {
+                    phys_base: phys,
+                    size: size as u64,
+                }
             }
-        }
-        Err(_) => {
-            print_ascii(con_out, "[boot] Note: ZIRVUI.ELF not found; fallback to terminal\n");
-            ImageSliceInfo::default()
-        }
-    };
-
-    // 4. Load Ring-3 fallback standalone ZirvShell (ZIRVSHELL.ELF)
-    let shell_image = match read_esp_file(bs, root, "\\EFI\\ZIRVOS\\ZIRVSHELL.ELF") {
-        Ok((phys, size)) => {
-            print_ascii(con_out, "[boot] Loaded \\EFI\\ZIRVOS\\ZIRVSHELL.ELF (ZirvShell)\n");
-            ImageSliceInfo {
-                phys_base: phys,
-                size: size as u64,
+            Err(_) => ImageSliceInfo::default(),
+        };
+        let ui_img = match read_esp_file(bs, root, "\\EFI\\ZIRVOS\\ZIRVUI.ELF") {
+            Ok((phys, size)) => {
+                print_ascii(con_out, "[boot] Loaded legacy \\EFI\\ZIRVOS\\ZIRVUI.ELF\n");
+                ImageSliceInfo {
+                    phys_base: phys,
+                    size: size as u64,
+                }
             }
-        }
-        Err(_) => ImageSliceInfo::default(),
+            Err(_) => ImageSliceInfo::default(),
+        };
+        let shell_img = match read_esp_file(bs, root, "\\EFI\\ZIRVOS\\ZIRVSHELL.ELF") {
+            Ok((phys, size)) => {
+                print_ascii(con_out, "[boot] Loaded legacy \\EFI\\ZIRVOS\\ZIRVSHELL.ELF\n");
+                ImageSliceInfo {
+                    phys_base: phys,
+                    size: size as u64,
+                }
+            }
+            Err(_) => ImageSliceInfo::default(),
+        };
+        (init_img, ui_img, shell_img)
+    } else {
+        (
+            ImageSliceInfo::default(),
+            ImageSliceInfo::default(),
+            ImageSliceInfo::default(),
+        )
     };
 
     unsafe { ((*root).close)(root) };
@@ -442,6 +506,12 @@ pub extern "efiapi" fn efi_main(image_handle: Handle, system_table: *mut SystemT
             map_limit = fb_end;
         }
     }
+    if rootfs_image.phys_base != 0 {
+        let rf_end = align_up(rootfs_image.phys_base + rootfs_image.size, 2 * 1024 * 1024);
+        if rf_end > map_limit {
+            map_limit = rf_end;
+        }
+    }
 
     let use_1g = cpu_supports_1g_pages();
 
@@ -532,7 +602,7 @@ pub extern "efiapi" fn efi_main(image_handle: Handle, system_table: *mut SystemT
         *boot_info = BootInfo {
             magic: BOOT_INFO_MAGIC,
             version: BOOT_INFO_VERSION,
-            _pad: 0,
+            boot_flags,
             hhdm_offset: HHDM_BASE,
             pml4_phys,
             rsdp_phys,
@@ -543,6 +613,8 @@ pub extern "efiapi" fn efi_main(image_handle: Handle, system_table: *mut SystemT
             init_image,
             shell_image,
             ui_image,
+            rootfs_image,
+            rootfs_expected_merkle,
         };
     }
 

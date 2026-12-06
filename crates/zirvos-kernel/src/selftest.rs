@@ -151,5 +151,28 @@ pub fn run_all() {
         store::delete("selftest/probe").expect("store delete");
     }
     crate::kprintln!("  [PASS] store::ObjStore (non-POSIX typed object repository)");
-    crate::kprintln!("[selftest] All 7 Zirvium kernel subsystem tests PASSED!");
+
+    // 8. Pure-Rust RFC 8439 ChaCha20-Poly1305 AEAD & RFC 4231 HMAC-SHA256 self-test
+    assert!(
+        crate::zirvfs::crypto::selftest_crypto(),
+        "RFC 8439 ChaCha20-Poly1305 / HMAC-SHA256 self-test failed"
+    );
+    crate::kprintln!("  [PASS] crypto::AEAD (RFC 8439 ChaCha20-Poly1305 + HMAC-SHA256 vectors)");
+
+    // 9. Unified VFS RAM tmpfs (/tmp) & Read-Only RootFS enforcement
+    {
+        crate::zirvfs::write_file("/tmp/_selftest.tmp", b"tmpfs-ram-ok").expect("tmpfs write");
+        assert_eq!(
+            crate::zirvfs::read_file("/tmp/_selftest.tmp").expect("tmpfs read"),
+            b"tmpfs-ram-ok"
+        );
+        crate::zirvfs::delete_file("/tmp/_selftest.tmp").expect("tmpfs delete");
+        // Sealed `/` rootfs must reject writes with Status::ReadOnly
+        assert_eq!(
+            crate::zirvfs::write_file("/etc/_forbidden", b"no").err(),
+            Some(Status::ReadOnly)
+        );
+    }
+    crate::kprintln!("  [PASS] zirvfs::VFS (RAM /tmp tmpfs R/W + sealed / Read-Only guard)");
+    crate::kprintln!("[selftest] All 9 Zirvium kernel & security self-tests PASSED!");
 }

@@ -148,8 +148,10 @@ impl HdaController {
             return None;
         }
         pci::enable_bus_master(dev.bus, dev.slot, dev.func);
-        mm::ensure_mmio_mapped(bar0, 16 * 1024);
-        let mmio = phys_to_virt(bar0);
+        let mmio = mm::map_mmio_uc(bar0, 16 * 1024).unwrap_or_else(|| {
+            mm::ensure_mmio_mapped(bar0, 16 * 1024);
+            phys_to_virt(bar0)
+        });
 
         let bdl_phys = frame::alloc_frame()?;
         let pcm_phys = frame::alloc_contiguous(DMA_PCM_PAGES)?;

@@ -127,6 +127,22 @@ pub enum FsOp {
     PartAdd = 28,
     /// Run a live sequential 4 KiB block read benchmark on disk `a1` (`a2 = *mut DiskBenchResult`).
     DiskBench = 29,
+    /// Format a block device as native Microsoft **exFAT** (`a1 = *const FormatRequest`) -> `rdx = total_clusters`.
+    FormatExfat = 30,
+    /// List all mounted VFS filesystems (`/`, `/tmp`, `/run`, `/mnt/*`) (`a1 = *mut MountRecord`, `a2 = max`) -> `rdx = count`.
+    MountList = 31,
+    /// Mount block device `a1` (auto-detecting ZirvFS v2 or exFAT) at mountpoint (`a2 = mp_ptr`, `a3 = mp_len`, `a4 = flags`) -> `rdx = fs_kind_code`.
+    MountAt = 32,
+    /// Unmount a VFS mountpoint (`a1 = mp_ptr`, `a2 = mp_len`).
+    UnmountPath = 33,
+    /// Unlock an AEAD-encrypted ZirvFS volume (`a1 = pass_ptr`, `a2 = pass_len`).
+    UnlockVolume = 34,
+    /// Zeroize volume encryption key in RAM and lock active encrypted ZirvFS volume.
+    LockVolume = 35,
+    /// Set per-file ACL / WORM flags (`a1 = path_ptr`, `a2 = path_len`, `a3 = acl_flags`).
+    SetFileFlags = 36,
+    /// Format a block device or GPT partition as **ZirvFS v2.0** with optional AEAD encryption (`a1 = *const FormatZirvFsExRequest`) -> `rdx = txg`.
+    FormatZirvFsEx = 37,
 }
 
 impl FsOp {
@@ -162,10 +178,32 @@ impl FsOp {
             27 => Some(Self::PartList),
             28 => Some(Self::PartAdd),
             29 => Some(Self::DiskBench),
+            30 => Some(Self::FormatExfat),
+            31 => Some(Self::MountList),
+            32 => Some(Self::MountAt),
+            33 => Some(Self::UnmountPath),
+            34 => Some(Self::UnlockVolume),
+            35 => Some(Self::LockVolume),
+            36 => Some(Self::SetFileFlags),
+            37 => Some(Self::FormatZirvFsEx),
             _ => None,
         }
     }
 }
+
+/// ZirvFS v2.0 volume security & persistence flags.
+pub const FS_VOL_READONLY: u32 = 1 << 0;
+pub const FS_VOL_ENCRYPTED: u32 = 1 << 1;
+pub const FS_VOL_LOCKED: u32 = 1 << 2;
+pub const FS_VOL_SEALED: u32 = 1 << 3;
+pub const FS_VOL_PERSISTENT: u32 = 1 << 4;
+pub const FS_VOL_VERIFIED: u32 = 1 << 5;
+
+/// Per-file ACL / WORM security flags stored in `FsEntryRecord::acl_flags`.
+pub const FILE_FLAG_READONLY: u8 = 1 << 0;
+pub const FILE_FLAG_IMMUTABLE: u8 = 1 << 1;
+pub const FILE_FLAG_ENCRYPTED: u8 = 1 << 2;
+pub const FILE_FLAG_SYSTEM_SEALED: u8 = 1 << 3;
 
 /// Overall ZirvFS volume summary returned by `FsOp::Info`.
 #[repr(C)]
@@ -195,6 +233,9 @@ pub struct FsInfo {
     pub active_branch: [u8; 24],
     pub volume_label: [u8; 24],
     pub backing_disk: [u8; 24],
+    pub vol_flags: u32,
+    pub format_ver: u16,
+    pub _pad2: u16,
 }
 
 impl Default for FsInfo {
@@ -224,6 +265,9 @@ impl Default for FsInfo {
             active_branch: [0; 24],
             volume_label: [0; 24],
             backing_disk: [0; 24],
+            vol_flags: 0,
+            format_ver: 2,
+            _pad2: 0,
         }
     }
 }
@@ -235,7 +279,9 @@ pub struct FsEntryRecord {
     pub name: [u8; 48],
     pub is_dir: u8,
     pub redundancy: u8,
-    pub _pad: [u8; 2],
+    /// Security ACL / WORM flags (`FILE_FLAG_*`).
+    pub acl_flags: u8,
+    pub _pad: u8,
     pub version_count: u32,
     pub latest_ver: u32,
     pub size_bytes: u32,
@@ -250,7 +296,8 @@ impl Default for FsEntryRecord {
             name: [0; 48],
             is_dir: 0,
             redundancy: 1,
-            _pad: [0; 2],
+            acl_flags: 0,
+            _pad: 0,
             version_count: 0,
             latest_ver: 0,
             size_bytes: 0,
@@ -535,4 +582,76 @@ pub struct DiskBenchResult {
     pub kib_per_sec: u64,
     pub iops: u32,
     pub _pad: u32,
+}
+
+/// Active VFS mountpoint summary returned by `FsOp::MountList`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct MountRecord {
+    pub mountpoint: [u8; 24],
+    /// e.g. `"zirvfs-ro"`, `"tmpfs"`, `"zirvfs"`, `"exfat"`.
+    pub fs_type: [u8; 16],
+    /// e.g. `"iso-rootfs"`, `"ram"`, `"sata0"`, `"ramblk0"`.
+    pub device: [u8; 16],
+    pub label: [u8; 24],
+    pub disk_index: u32,
+    /// Bitmask of `FS_VOL_*` flags (`READONLY`, `ENCRYPTED`, `LOCKED`, `SEALED`, `PERSISTENT`, `VERIFIED`).
+    pub flags: u32,
+    pub total_bytes: u64,
+    pub used_bytes: u64,
+    pub free_bytes: u64,
+    pub file_count: u32,
+    pub _pad: u32,
+}
+
+impl Default for MountRecord {
+    fn default() -> Self {
+        Self {
+            mountpoint: [0; 24],
+            fs_type: [0; 16],
+            device: [0; 16],
+            label: [0; 24],
+            disk_index: 0,
+            flags: 0,
+            total_bytes: 0,
+            used_bytes: 0,
+            free_bytes: 0,
+            file_count: 0,
+            _pad: 0,
+        }
+    }
+}
+
+/// Extended parameters for `FsOp::FormatZirvFsEx` (supports AEAD encryption, GPT partition offset, and custom mountpoint).
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct FormatZirvFsExRequest {
+    pub disk_index: u32,
+    /// `0` = format entire raw disk; `1..=128` = format GPT partition `#part_index`.
+    pub part_index: u32,
+    pub redundancy: u8,
+    /// `0` = HDD, `1` = SSD, `2` = Hybrid, `255` = Auto.
+    pub media_profile: u8,
+    /// Bit 0 = Force (Boot-ESP override), Bit 1 = Mount after format, Bit 2 = Enable ChaCha20-Poly1305 AEAD, Bit 3 = Read-only seal.
+    pub flags: u8,
+    pub pass_len: u8,
+    pub label: [u8; 24],
+    pub passphrase: [u8; 64],
+    pub mountpoint: [u8; 24],
+}
+
+impl Default for FormatZirvFsExRequest {
+    fn default() -> Self {
+        Self {
+            disk_index: 0,
+            part_index: 0,
+            redundancy: FsRedundancy::Mirror2 as u8,
+            media_profile: 255,
+            flags: 0x02,
+            pass_len: 0,
+            label: [0; 24],
+            passphrase: [0; 64],
+            mountpoint: [0; 24],
+        }
+    }
 }

@@ -368,6 +368,8 @@ extern "C" fn zirvos_trap_dispatch(frame: &mut TrapFrame) {
             };
 
             if from_user {
+                crate::drivers::console::set_ui_takeover(false);
+                crate::drivers::console::set_splash_mode(false);
                 crate::kprintln!(
                     "\n[fault] User task fault: {} (vec={}, err={:#x}, rip={:#018x}, cr2={:#018x})",
                     exception_name(frame.vector),
@@ -378,6 +380,8 @@ extern "C" fn zirvos_trap_dispatch(frame: &mut TrapFrame) {
                 );
                 crate::sched::exit_current_thread(-128 - (frame.vector as i64));
             } else {
+                crate::drivers::console::set_ui_takeover(false);
+                crate::drivers::console::set_splash_mode(false);
                 crate::kprintln!(
                     "\n================ KERNEL EXCEPTION ================\n\
                      Exception : {} (vector {}, err={:#x})\n\

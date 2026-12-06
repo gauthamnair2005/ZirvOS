@@ -2,6 +2,7 @@
 param(
     [switch]$Release,
     [switch]$RunQemu,
+    [switch]$BootEsp,
     [switch]$SyncReadme,
     [string]$Ram = "8G",
     [int]$Smp = 8,
@@ -66,20 +67,13 @@ try {
     $env:RUSTFLAGS = "-C relocation-model=static -C link-arg=-T$UiLinker"
     Invoke-CargoBuild -Pkg "zirv-ui" -Target "x86_64-unknown-none"
 
-    # Stage UEFI EFI System Partition (ESP) directory tree
+    # Stage minimal Linux/Windows-style UEFI ESP + Sealed Read-Only ZirvFS v2.0 RootFS + Bootable OS ISO
+    & (Join-Path $RepoRoot "scripts\make-rootfs-iso.ps1") -ProfileDir $ProfileDir
+
     $EspDir = Join-Path $RepoRoot "build\esp"
-    $BootDir = Join-Path $EspDir "EFI\BOOT"
-    $ZirvDir = Join-Path $EspDir "EFI\ZIRVOS"
-    New-Item -ItemType Directory -Force -Path $BootDir, $ZirvDir | Out-Null
-
-    Copy-Item "target\x86_64-unknown-uefi\$ProfileDir\zirvos-boot.efi"  (Join-Path $BootDir "BOOTX64.EFI")    -Force
-    Copy-Item "target\x86_64-unknown-none\$ProfileDir\zirvium"          (Join-Path $ZirvDir "ZIRVIUM.ELF")    -Force
-    Copy-Item "target\x86_64-unknown-none\$ProfileDir\zirvos-init"      (Join-Path $ZirvDir "INIT.ELF")       -Force
-    Copy-Item "target\x86_64-unknown-none\$ProfileDir\zirv-shell"       (Join-Path $ZirvDir "ZIRVSHELL.ELF")  -Force
-    Copy-Item "target\x86_64-unknown-none\$ProfileDir\zirv-ui"          (Join-Path $ZirvDir "ZIRVUI.ELF")     -Force
-
+    $IsoPath = Join-Path $RepoRoot "build\dist\zirvos.iso"
     Write-Host ""
-    Write-Host "ZirvOS ESP image staged cleanly at: $EspDir" -ForegroundColor Green
+    Write-Host "ZirvOS ESP staged at: $EspDir | Bootable OS ISO: $IsoPath" -ForegroundColor Green
     Get-ChildItem -Recurse $EspDir -File | Format-Table Name, Length, FullName -AutoSize
 
     if ($SyncReadme) {
@@ -139,10 +133,10 @@ try {
 
         if ($useWhpx) {
             $accelArg = "whpx,kernel-irqchip=off"
-            $cpuArg = "qemu64,+smep,+pdpe1gb"
+            $cpuArg = "qemu64,+smep,+smap,+rdrand,+pdpe1gb"
         } else {
             $accelArg = "tcg,thread=multi,tb-size=512"
-            $cpuArg = "qemu64,+smep,+pdpe1gb"
+            $cpuArg = "qemu64,+smep,+smap,+rdrand,+pdpe1gb"
         }
 
         $gpuArgs = switch ($Gpu) {
@@ -151,7 +145,14 @@ try {
             default { @("-vga", "std", "-global", "VGA.vgamem_mb=$VramMb") }
         }
 
-        Write-Host "==> Booting ZirvOS (Zirvium Kernel + ZirvFlux + Zirv3D v2.0, GPU=$Gpu, Accel=$accelArg, RAM=$Ram, ${VramMb} MiB VRAM, CPUs=$Smp) in QEMU..." -ForegroundColor Cyan
+        $bootDriveArgs = if ($BootEsp) {
+            @("-drive", "format=raw,file=fat:rw:$EspDir")
+        } else {
+            @("-cdrom", $IsoPath)
+        }
+        $bootLabel = if ($BootEsp) { "ESP ($EspDir)" } else { "ISO ($IsoPath)" }
+
+        Write-Host "==> Booting ZirvOS from $bootLabel (ZirvFS v2.0 RO + RAM tmpfs + exFAT/ZirvFS, GPU=$Gpu, Accel=$accelArg, RAM=$Ram, CPUs=$Smp)..." -ForegroundColor Cyan
         $qemuArgs = @(
             "-machine", "q35",
             "-accel", $accelArg,
@@ -165,9 +166,8 @@ try {
             "-device", "hda-duplex",
             "-device", "virtio-tablet-pci",
             "-serial", "stdio",
-            "-drive", "if=pflash,format=raw,readonly=on,file=$OvmfCode",
-            "-drive", "format=raw,file=fat:rw:$EspDir"
-        )
+            "-drive", "if=pflash,format=raw,readonly=on,file=$OvmfCode"
+        ) + $bootDriveArgs
         & $qemuExe @qemuArgs
     }
 }

@@ -1498,13 +1498,13 @@ impl Desktop {
                     return HoverTarget::TaskbarTab(i);
                 }
             }
-            if px >= sw - 270 && px < sw - 230 {
+            if px >= sw - 294 && px < sw - 254 {
                 return HoverTarget::TaskbarAudio;
             }
-            if px >= sw - 224 && px < sw - 184 {
+            if px >= sw - 248 && px < sw - 208 {
                 return HoverTarget::TaskbarNet;
             }
-            if px >= sw - 178 && px < sw - 50 {
+            if px >= sw - 202 && px < sw - 50 {
                 return HoverTarget::TaskbarClock;
             }
             if px >= sw - 44 && px < sw - 10 {
@@ -2240,7 +2240,7 @@ impl Desktop {
                 }
                 self.audio_flyout = false;
                 damage = damage.union(fr.expand(8));
-                if py >= tb_y + 7 && py < tb_y + 43 && px >= sw - 270 && px < sw - 230 {
+                if py >= tb_y + 7 && py < tb_y + 43 && px >= sw - 294 && px < sw - 254 {
                     return MouseAction::Damage(damage.union(tb_rect));
                 }
             }
@@ -2965,15 +2965,15 @@ impl Desktop {
             self.draw_taskbar_tab(comp, drag_win, drag_left, tb_y, false, true);
         }
 
-        // System tray: Audio + Network + Clock + Power
+        // System tray: Audio + Network + Live Clock (with seconds heartbeat) + Power
         let au_hov = self.hover == HoverTarget::TaskbarAudio;
         if au_hov || self.audio_flyout {
-            comp.fill_rounded_rect(sw - 270, tb_y + 8, 40, 34, pal.btn_base, 185);
+            comp.fill_rounded_rect(sw - 294, tb_y + 8, 40, 34, pal.btn_base, 185);
         }
         let muted = tel.audio.muted != 0 || tel.audio.present == 0;
         draw_speaker_glyph(
             comp,
-            sw - 261,
+            sw - 285,
             tb_y + 16,
             if muted { pal.text_muted } else { pal.text_primary },
             muted,
@@ -2983,24 +2983,24 @@ impl Desktop {
         let net_online = tel.net.present != 0 && tel.net.link_up != 0 && tel.net.ip != [0; 4];
         let net_hov = self.hover == HoverTarget::TaskbarNet;
         if net_hov || (self.windows[3].is_visible() && self.settings_tab == SettingsTab::Network) {
-            comp.fill_rounded_rect(sw - 224, tb_y + 8, 40, 34, pal.btn_base, 185);
+            comp.fill_rounded_rect(sw - 248, tb_y + 8, 40, 34, pal.btn_base, 185);
         }
-        comp.draw_icon_18(IconId::Network, sw - 213, tb_y + 16, if net_online { pal.text_primary } else { pal.text_muted });
+        comp.draw_icon_18(IconId::Network, sw - 237, tb_y + 16, if net_online { pal.text_primary } else { pal.text_muted });
 
         let clk_hov = self.hover == HoverTarget::TaskbarClock;
         if clk_hov || self.windows[6].is_visible() {
-            comp.fill_rounded_rect(sw - 178, tb_y + 8, 128, 34, pal.btn_base, 185);
+            comp.fill_rounded_rect(sw - 202, tb_y + 8, 152, 34, pal.btn_base, 185);
         }
         let mut tray = [0u8; 32];
         let mut tw = BufWriter::new(&mut tray);
         let _ = write!(
             tw,
-            "{:02}:{:02} | {:02}/{:02}",
-            tel.rtc.hour, tel.rtc.minute, tel.rtc.month, tel.rtc.day
+            "{:02}:{:02}:{:02} | {:02}/{:02}",
+            tel.rtc.hour, tel.rtc.minute, tel.rtc.second, tel.rtc.month, tel.rtc.day
         );
         if let Ok(ts) = core::str::from_utf8(tw.as_bytes()) {
             let text_w = font_ui_15().measure_str(ts);
-            comp.draw_ui(sw - 178 + (128 - text_w) / 2, tb_y + 16, ts, pal.text_primary);
+            comp.draw_ui(sw - 202 + (152 - text_w) / 2, tb_y + 16, ts, pal.text_primary);
         }
 
         let pwr_hover = self.hover == HoverTarget::TaskbarPower;
@@ -3641,7 +3641,7 @@ pub extern "sysv64" fn _start(_arg: u64) -> ! {
     desktop.load_persisted();
 
     sys::write_str("\n==================================================================\n");
-    sys::write_str("  ZirvUI v0.3 + ZirvFlux Userspace Graphics Driver Online\n");
+    sys::write_str("  ZirvUI v0.6 + ZirvFlux Userspace Graphics Driver Online\n");
     if tel.gpu.transparency_supported != 0 {
         sys::write_str("  Transparent Theme: ACTIVE (Hardware Supported, Low-Resource Blur)\n");
     } else {
@@ -3707,6 +3707,16 @@ pub extern "sysv64" fn _start(_arg: u64) -> ! {
                     ThemeMode::Light => ThemeMode::Dark,
                 };
                 damage = DirtyRect::full(sw, sh);
+            } else if ev.code == KeyCode::Char
+                && (ev.modifiers & KeyEvent::MOD_ALT) != 0
+                && (ev.ascii == b't' || ev.ascii == b'T')
+            {
+                let pf = desktop.focused;
+                desktop.raise_window(0);
+                damage = damage
+                    .union(desktop.windows[pf].bounds_with_shadow())
+                    .union(desktop.windows[0].bounds_with_shadow())
+                    .union(tb_rect);
             } else if ev.code == KeyCode::Char
                 && (ev.modifiers & KeyEvent::MOD_ALT) != 0
                 && (ev.ascii == b'g' || ev.ascii == b'G')

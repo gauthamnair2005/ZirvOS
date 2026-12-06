@@ -2,7 +2,7 @@
 (() => {
   const REPO = "gauthamnair2005/ZirvOS";
   const FALLBACK_MANIFEST = {
-    version: "v0.4.0",
+    version: "v0.6.0",
     commit: "f3ff27f",
     total_bytes: 1909696,
     binaries: {
@@ -153,7 +153,7 @@
 
     const responses = {
       help: [
-        "ZirvShell v0.4 — Non-POSIX Structured Pipe Shell",
+        "ZirvShell v0.6 — Non-POSIX Structured Pipe Shell",
         "Disk & FS : lsblk | blkid | df | fsck | fs info | fs wear | fs io",
         "Network   : net info | ping <host> | dns <host> | http <host>",
         "System    : sys info | dev list | clear",
@@ -374,7 +374,7 @@
     const mib = (total / 1048576).toFixed(2);
     const setText = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
     setText("stat-footprint", `${mib} MiB`);
-    setText("fp-total-badge", `${mib} MiB · ${m.version || "v0.4.0"}`);
+    setText("fp-total-badge", `${mib} MiB · ${m.version || "v0.6.0"}`);
     if (m.codebase) {
       setText("stat-loc", Number(m.codebase.loc).toLocaleString());
       setText("stat-files", `Pure Rust LOC · ${m.codebase.rs_files} files`);

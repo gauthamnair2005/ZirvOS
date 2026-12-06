@@ -480,6 +480,9 @@ fn wait_vga_vsync() {
         return;
     }
     unsafe {
+        if inb(0x3DA) == 0xFF {
+            return; // No legacy VGA status port on pure UEFI / Intel iGPU hardware
+        }
         // Wait for current retrace to end, then wait for start of next vertical blank (bounded)
         let mut g = 0u32;
         while (inb(0x3DA) & 0x08) != 0 && g < 100_000 {

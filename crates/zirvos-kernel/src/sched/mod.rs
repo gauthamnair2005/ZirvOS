@@ -26,7 +26,7 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use zirvos_abi::status::{KResult, Status};
 use zirvos_abi::{Handle, TaskInfo};
 
-const KERNEL_STACK_SIZE: usize = 16 * 1024;
+const KERNEL_STACK_SIZE: usize = 64 * 1024;
 const DEFAULT_TIMESLICE_TICKS: u32 = 5; // 50 ms at 100 Hz
 
 static MONOTONIC_NS: AtomicU64 = AtomicU64::new(0);

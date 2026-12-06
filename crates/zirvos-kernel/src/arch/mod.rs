@@ -30,6 +30,9 @@ pub const MSR_IA32_PAT: u32 = 0x0000_0277;
 static HAS_FXSR: AtomicBool = AtomicBool::new(false);
 static HAS_SSE2: AtomicBool = AtomicBool::new(false);
 static HAS_PAT_WC: AtomicBool = AtomicBool::new(false);
+static SMAP_ACTIVE: AtomicBool = AtomicBool::new(false);
+static HAS_RDRAND: AtomicBool = AtomicBool::new(false);
+static HAS_RDSEED: AtomicBool = AtomicBool::new(false);
 
 #[inline]
 pub fn has_fxsr() -> bool {
@@ -44,6 +47,75 @@ pub fn has_sse2() -> bool {
 #[inline]
 pub fn has_pat_wc() -> bool {
     HAS_PAT_WC.load(Ordering::Relaxed)
+}
+
+#[inline]
+pub fn smap_enabled() -> bool {
+    SMAP_ACTIVE.load(Ordering::Relaxed)
+}
+
+/// Temporarily allow Ring-0 supervisor accesses to user-mode pages when `CR4.SMAP` is active.
+#[inline(always)]
+pub unsafe fn smap_stac() {
+    if SMAP_ACTIVE.load(Ordering::Relaxed) {
+        asm!("stac", options(nomem, nostack));
+    }
+}
+
+/// Immediately revoke Ring-0 supervisor accesses to user-mode pages when `CR4.SMAP` is active.
+#[inline(always)]
+pub unsafe fn smap_clac() {
+    if SMAP_ACTIVE.load(Ordering::Relaxed) {
+        asm!("clac", options(nomem, nostack));
+    }
+}
+
+/// Sample 64 bits of hardware entropy via `RDRAND` if supported by CPU.
+pub fn try_rdrand64() -> Option<u64> {
+    if !HAS_RDRAND.load(Ordering::Relaxed) {
+        return None;
+    }
+    for _ in 0..8 {
+        let val: u64;
+        let ok: u8;
+        unsafe {
+            asm!(
+                "rdrand {val}",
+                "setc {ok}",
+                val = out(reg) val,
+                ok = out(reg_byte) ok,
+                options(nomem, nostack)
+            );
+        }
+        if ok != 0 {
+            return Some(val);
+        }
+    }
+    None
+}
+
+/// Sample 64 bits of hardware seed entropy via `RDSEED` if supported by CPU.
+pub fn try_rdseed64() -> Option<u64> {
+    if !HAS_RDSEED.load(Ordering::Relaxed) {
+        return None;
+    }
+    for _ in 0..8 {
+        let val: u64;
+        let ok: u8;
+        unsafe {
+            asm!(
+                "rdseed {val}",
+                "setc {ok}",
+                val = out(reg) val,
+                ok = out(reg_byte) ok,
+                options(nomem, nostack)
+            );
+        }
+        if ok != 0 {
+            return Some(val);
+        }
+    }
+    None
 }
 
 /// Read a 64-bit Model-Specific Register.
@@ -180,6 +252,9 @@ pub struct CpuFeatures {
     pub has_x2apic: bool,
     pub has_smep: bool,
     pub has_smap: bool,
+    pub has_umip: bool,
+    pub has_rdrand: bool,
+    pub has_rdseed: bool,
     pub has_nx: bool,
     pub has_syscall: bool,
     pub has_fxsr: bool,
@@ -210,7 +285,7 @@ fn cpuid(leaf: u32, subleaf: u32) -> (u32, u32, u32, u32) {
 }
 
 /// Detect CPU features and enable modern x86_64 execution & security controls
-/// (Write Protect, NXE, SSE/FXSR for userland, SMEP if supported).
+/// (Write Protect, NXE, SSE/FXSR for userland, SMEP, SMAP, UMIP if supported).
 pub fn init_cpu_features() -> CpuFeatures {
     let (_, b0, c0, d0) = cpuid(0, 0);
     let mut vendor = [0u8; 12];
@@ -224,13 +299,19 @@ pub fn init_cpu_features() -> CpuFeatures {
     let has_fxsr = (d1 & (1 << 24)) != 0;
     let has_sse2 = (d1 & (1 << 26)) != 0;
     let has_x2apic = (c1 & (1 << 21)) != 0;
+    let has_rdrand = (c1 & (1 << 30)) != 0;
 
     let (max_leaf, _, _, _) = cpuid(0, 0);
-    let (has_smep, has_smap) = if max_leaf >= 7 {
-        let (_, b7, _, _) = cpuid(7, 0);
-        ((b7 & (1 << 7)) != 0, (b7 & (1 << 20)) != 0)
+    let (has_smep, has_smap, has_rdseed, has_umip) = if max_leaf >= 7 {
+        let (_, b7, c7, _) = cpuid(7, 0);
+        (
+            (b7 & (1 << 7)) != 0,
+            (b7 & (1 << 20)) != 0,
+            (b7 & (1 << 18)) != 0,
+            (c7 & (1 << 2)) != 0,
+        )
     } else {
-        (false, false)
+        (false, false, false, false)
     };
 
     let (max_ext, _, _, _) = cpuid(0x8000_0000, 0);
@@ -262,14 +343,20 @@ pub fn init_cpu_features() -> CpuFeatures {
     HAS_FXSR.store(has_fxsr, Ordering::Relaxed);
     HAS_SSE2.store(has_fxsr && has_sse2, Ordering::Relaxed);
     HAS_PAT_WC.store(has_pat, Ordering::Relaxed);
+    HAS_RDRAND.store(has_rdrand, Ordering::Relaxed);
+    HAS_RDSEED.store(has_rdseed, Ordering::Relaxed);
+    SMAP_ACTIVE.store(has_smap, Ordering::Relaxed);
 
-    enable_cpu_controls(has_fxsr, has_smep, has_nx, has_syscall, has_pat);
+    enable_cpu_controls(has_fxsr, has_smep, has_smap, has_umip, has_nx, has_syscall, has_pat);
 
     CpuFeatures {
         has_apic,
         has_x2apic,
         has_smep,
         has_smap,
+        has_umip,
+        has_rdrand,
+        has_rdseed,
         has_nx,
         has_syscall,
         has_fxsr,
@@ -287,6 +374,8 @@ pub fn init_cpu_features() -> CpuFeatures {
 pub fn enable_cpu_controls(
     has_fxsr: bool,
     has_smep: bool,
+    has_smap: bool,
+    has_umip: bool,
     has_nx: bool,
     has_syscall: bool,
     has_pat: bool,
@@ -299,17 +388,27 @@ pub fn enable_cpu_controls(
         cr0 &= !((1 << 2) | (1 << 3));
         asm!("mov cr0, {}", in(reg) cr0, options(nostack));
 
-        // CR4: enable OSFXSR (bit 9), OSXMMEXCPT (bit 10), PGE (bit 7), SMEP (bit 20)
+        // CR4: enable OSFXSR (bit 9), OSXMMEXCPT (bit 10), PGE (bit 7),
+        //      UMIP (bit 11), SMEP (bit 20), SMAP (bit 21)
         let mut cr4: u64;
         asm!("mov {}, cr4", out(reg) cr4, options(nomem, nostack));
         if has_fxsr {
             cr4 |= (1 << 9) | (1 << 10);
         }
         cr4 |= 1 << 7;
+        if has_umip {
+            cr4 |= 1 << 11;
+        }
         if has_smep {
             cr4 |= 1 << 20;
         }
+        if has_smap {
+            cr4 |= 1 << 21;
+        }
         asm!("mov cr4, {}", in(reg) cr4, options(nostack));
+        if has_smap {
+            asm!("clac", options(nomem, nostack));
+        }
 
         // EFER: NXE (bit 11) + SCE (bit 0)
         let mut efer = rdmsr(MSR_EFER);

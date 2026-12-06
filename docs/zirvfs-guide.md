@@ -1,28 +1,50 @@
-# ZirvFS v1.0 — Copy-on-Write Filesystem, Version Control & Disk Administration Manual
+# ZirvFS v2.0, Native exFAT, RAM tmpfs & Unified Multi-Mount VFS Manual
 
-**ZirvFS v1.0** (`crates/zirvos-kernel/src/zirvfs/`) is ZirvOS's pure-Rust, zero-dependency, Copy-on-Write (CoW) filesystem engineered from scratch with built-in version control, self-healing redundancy, SSD/Flash wear leveling, HDD seek optimization, and native disk formatting/partitioning utilities.
+**ZirvFS v2.0** (`crates/zirvos-kernel/src/zirvfs/`) is ZirvOS's pure-Rust, zero-dependency, **truly on-disk persistent** Copy-on-Write (CoW) filesystem with built-in version control, **RFC 8439 ChaCha20-Poly1305 AEAD volume encryption**, sealed read-only ISO root verification, per-file WORM immutability, self-healing redundancy, SSD/HDD tuning, and a unified Linux/Windows-style VFS mount table supporting **RAM `tmpfs`** and native **Microsoft exFAT** drives.
 
 ---
 
-## 1. On-Disk Layout & Atomic 4-Way Uberblock Ring
+## 1. Unified Multi-Mount VFS Architecture (`zirvfs/mod.rs`)
 
-ZirvFS operates on **4,096-byte (4 KiB) logical blocks** mapped over any kernel `BlockDevice` (16 MiB live `ramblk0` or physical AHCI SATA disks `sata0..sataN`).
+ZirvOS boots with a clean, immutable OS root paired with volatile RAM workspaces and persistent user data drives:
+
+| Mountpoint | Filesystem | Backing Media | Mode &amp; Security | Purpose |
+| :--- | :--- | :--- | :--- | :--- |
+| **`/`** | `zirvfs-ro` | `\boot\rootfs.zirvfs` (OS ISO) | `ro,sealed,verified` | Sealed Read-Only OS Root (`/bin/*.elf`, `/etc/*`, `/usr/share/*`), SHA-256 Merkle verified at boot |
+| **`/tmp`** | `tmpfs` | Kernel RAM (16 MiB quota) | `rw` (zero disk wear) | Volatile temporary files and scratch buffers |
+| **`/run`** | `tmpfs` | Kernel RAM (4 MiB quota) | `rw` (zero disk wear) | Boot &amp; runtime system state (`/run/boot.info`) |
+| **`/mnt/<drive>`** | `zirvfs` or `exfat` | AHCI SATA / GPT partition / `ramblk0` | `rw` (`aead` optional) | Persistent user storage auto-discovered at boot or mounted on demand |
+
+---
+
+## 2. ZirvFS v2.0 On-Disk Persistence & 4-Way Uberblock Ring (`superblock.rs`, `persist.rs`)
+
+ZirvFS v2.0 persists **all directories, files, per-file ACL/WORM flags, immutable version chains, CoW extents, branches, and commits** to disk inside SHA-256-verified **`ZIRVMET1`** CoW metadata checkpoints anchored by the 4-way mirrored 256-byte v2 Uberblock ring (`0`, `1`, `N-2`, `N-1`). Volumes can be formatted on either whole raw disks (`sata0`) or individual UEFI GPT partitions (`sata0:p1`).
 
 ```text
-Block 0          : Uberblock Slot 0 (Outer Zone, Primary A, CRC32C)
-Block 1          : Uberblock Slot 1 (Outer Zone, Primary B, CRC32C)
-Block 2 .. K-1   : Outer Platter Zone  (Hot Data Extents, High Sequential MB/s)
-Block K .. M-1   : Mid Platter Zone    (Mirror2 Ditto Replicas & Metadata)
+Block 0          : Uberblock v2 Slot 0 (Outer Zone, CRC32C v1+v2, ZIRVMET1 pointer & KDF salt/tag)
+Block 1          : Uberblock v2 Slot 1 (Outer Zone, CRC32C)
+Block 2 .. K-1   : Outer Platter Zone  (Hot Data Extents + CoW ZIRVMET1 Metadata Checkpoints)
+Block K .. M-1   : Mid Platter Zone    (Mirror2 Ditto Replicas)
 Block M .. N-3   : Inner Platter Zone  (3+1 XOR Parity Stripes & Cold Archive)
-Block N-2        : Uberblock Slot 2 (Inner Zone, Mirror A, CRC32C)
-Block N-1        : Uberblock Slot 3 (Inner Zone, Mirror B, CRC32C)
+Block N-2        : Uberblock v2 Slot 2 (Inner Zone, Mirror A, CRC32C)
+Block N-1        : Uberblock v2 Slot 3 (Inner Zone, Mirror B, CRC32C)
 ```
 
-### Atomic Commit Protocol (`superblock.rs`)
-- Magic header: `ZIRVFS1\0` (`8` bytes).
-- Every transaction increments the monotonic **Transaction Group (`txg`)** counter.
-- Data blocks are **never overwritten in place** (strict Copy-on-Write). New data and replica/parity blocks are written to fresh allocated blocks, checksummed with Castagnoli **CRC32C** (`0x82F63B78`), and only then is the next rotating Uberblock slot (`txg % 4`) committed with the new `root_merkle` **SHA-256** digest.
-- On mount or `fsck`, ZirvFS scans all 4 Uberblock slots, discards any slot with an invalid magic or CRC32C, and activates the highest valid `txg`.
+### Pure-Rust ChaCha20-Poly1305 AEAD Encryption & WORM Immutability (`crypto.rs`, `volume.rs`)
+- **Key Derivation:** Passphrases passed to `mkfs.zirvfs ... --encrypt <pass>` derive a 256-bit volume key via **RFC 8018 PBKDF2-HMAC-SHA256** (`2048` iterations) with a 128-bit random salt sampled from the kernel `RDRAND`/`RDSEED`/`RDTSC` SHA-256 DRBG pool.
+- **2-Layer Protection:** Every 4 KiB block is sealed with **RFC 8439 ChaCha20-Poly1305 AEAD** using unique `(txg, block_id)` nonces and path/extent AAD **before** CRC32C + Mirror2 / 3+1 XOR Parity — allowing physical bit-rot healing without weakening cryptographic authentication.
+- **Zeroize-on-Lock:** Running `fs lock` flushes dirty blocks and volatile-zeroizes the master key in RAM; locked volumes reject reads/writes with `Status::Locked` until `fs unlock <pass>` verifies the Uberblock's `key_check_tag`.
+- **Per-File WORM Protection:** `fs protect <path> immutable` sets `FILE_FLAG_IMMUTABLE`, rejecting overwrites, rollbacks, and deletions (`Status::ReadOnly`).
+
+---
+
+## 3. Native Pure-Rust Microsoft exFAT Driver & Formatter (`exfat.rs`)
+
+ZirvOS includes a spec-compliant pure-Rust **Microsoft exFAT** formatter (`mkfs.exfat`) and read/write filesystem driver so drives can be exchanged seamlessly with Windows, Linux, and macOS:
+- Writes Main Boot Region (LBA `0..11`) and Backup Boot Region (LBA `12..23`) with Microsoft's spec-exact rolling Boot Checksum (LBA `11` &amp; `23`), FAT, Allocation Bitmap (`0x81`), Up-Case Table (`0x82`), and UTF-16LE Volume Label (`0x83`).
+- Supports full `ls`, `cat`, `write`, `mkdir`, and `rm` with exact `0x85`/`0xC0`/`0xC1` UTF-16LE directory entry sets, entry-set checksums, and cluster bitmap/FAT management.
+- Automatically detected by `lsblk`, `blkid`, boot auto-discovery, and `mount <disk> [/mnt/name]`.
 
 ---
 
@@ -111,3 +133,4 @@ All tools accept either numeric disk indices (`0`, `1`, `2`) or device names (`r
 | `7..=12` | `Commit`, `Log`, `Branches`, `CreateBranch`, `Checkout`, `FileHistory`, `Rollback` | Native VCS snapshots, branches &amp; file version rollback |
 | `14..=19` | `Scrub`, `InjectCorrupt`, `WearStats`, `IoStats`, `SetProfile`, `SetRedundancy` | Integrity scrub, wear leveling &amp; I/O scheduler tuning |
 | `20..=29` | `ProbeDisk`, `FormatZirvFs`, `FormatFat32`, `WipeDisk`, `MountDisk`, `Unmount`, `PartInitGpt`, `PartList`, `PartAdd`, `DiskBench` | General disk probe, formatting, UEFI GPT, mount &amp; benchmarking |
+| `30..=37` | `FormatExfat`, `MountList`, `MountAt`, `UnmountPath`, `UnlockVolume`, `LockVolume`, `SetFileFlags`, `FormatZirvFsEx` | Microsoft exFAT format, multi-mount VFS, ChaCha20-Poly1305 AEAD lock/unlock, WORM ACL flags &amp; encrypted/GPT-partition ZirvFS v2.0 format |

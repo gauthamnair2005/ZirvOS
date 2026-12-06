@@ -1246,3 +1246,157 @@ pub fn fs_disk_bench(disk_idx: usize) -> KResult<zirvos_abi::DiskBenchResult> {
     ))?;
     Ok(res)
 }
+
+pub fn fs_format_exfat(req: &zirvos_abi::FormatRequest) -> KResult<u64> {
+    to_result(raw_syscall6(
+        Syscall::FsOp,
+        zirvos_abi::FsOp::FormatExfat as u64,
+        req as *const zirvos_abi::FormatRequest as u64,
+        0,
+        0,
+        0,
+        0,
+    ))
+}
+
+pub fn fs_format_zirvfs_ex(req: &zirvos_abi::FormatZirvFsExRequest) -> KResult<u64> {
+    to_result(raw_syscall6(
+        Syscall::FsOp,
+        zirvos_abi::FsOp::FormatZirvFsEx as u64,
+        req as *const zirvos_abi::FormatZirvFsExRequest as u64,
+        0,
+        0,
+        0,
+        0,
+    ))
+}
+
+pub fn fs_mount_list(out: &mut [zirvos_abi::MountRecord]) -> KResult<usize> {
+    let n = to_result(raw_syscall6(
+        Syscall::FsOp,
+        zirvos_abi::FsOp::MountList as u64,
+        out.as_mut_ptr() as u64,
+        out.len() as u64,
+        0,
+        0,
+        0,
+    ))?;
+    Ok(n as usize)
+}
+
+pub fn fs_mount_at(disk_idx: usize, mountpoint: &str, read_only: bool) -> KResult<u64> {
+    to_result(raw_syscall6(
+        Syscall::FsOp,
+        zirvos_abi::FsOp::MountAt as u64,
+        disk_idx as u64,
+        mountpoint.as_ptr() as u64,
+        mountpoint.len() as u64,
+        if read_only { 1 } else { 0 },
+        0,
+    ))
+}
+
+pub fn fs_unmount_path(mountpoint: &str) -> KResult<()> {
+    to_result(raw_syscall6(
+        Syscall::FsOp,
+        zirvos_abi::FsOp::UnmountPath as u64,
+        mountpoint.as_ptr() as u64,
+        mountpoint.len() as u64,
+        0,
+        0,
+        0,
+    ))?;
+    Ok(())
+}
+
+pub fn fs_unlock(passphrase: &str) -> KResult<()> {
+    to_result(raw_syscall6(
+        Syscall::FsOp,
+        zirvos_abi::FsOp::UnlockVolume as u64,
+        passphrase.as_ptr() as u64,
+        passphrase.len() as u64,
+        0,
+        0,
+        0,
+    ))?;
+    Ok(())
+}
+
+pub fn fs_lock() -> KResult<()> {
+    to_result(raw_syscall6(
+        Syscall::FsOp,
+        zirvos_abi::FsOp::LockVolume as u64,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ))?;
+    Ok(())
+}
+
+pub fn fs_set_flags(path: &str, flags: u8) -> KResult<()> {
+    to_result(raw_syscall6(
+        Syscall::FsOp,
+        zirvos_abi::FsOp::SetFileFlags as u64,
+        path.as_ptr() as u64,
+        path.len() as u64,
+        flags as u64,
+        0,
+        0,
+    ))?;
+    Ok(())
+}
+
+pub fn sec_status() -> KResult<zirvos_abi::SecurityStatus> {
+    let mut st = zirvos_abi::SecurityStatus::default();
+    to_result(raw_syscall6(
+        Syscall::SecurityOp,
+        zirvos_abi::SecurityOp::Status as u64,
+        &mut st as *mut zirvos_abi::SecurityStatus as u64,
+        0,
+        0,
+        0,
+        0,
+    ))?;
+    Ok(st)
+}
+
+pub fn sec_audit_log(out: &mut [zirvos_abi::AuditRecord]) -> KResult<usize> {
+    let n = to_result(raw_syscall6(
+        Syscall::SecurityOp,
+        zirvos_abi::SecurityOp::AuditLog as u64,
+        out.as_mut_ptr() as u64,
+        out.len() as u64,
+        0,
+        0,
+        0,
+    ))?;
+    Ok(n as usize)
+}
+
+pub fn sec_verify() -> KResult<bool> {
+    let ok = to_result(raw_syscall6(
+        Syscall::SecurityOp,
+        zirvos_abi::SecurityOp::VerifyRoot as u64,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ))?;
+    Ok(ok != 0)
+}
+
+pub fn sec_entropy(dst: &mut [u8]) -> KResult<usize> {
+    let n = to_result(raw_syscall6(
+        Syscall::SecurityOp,
+        zirvos_abi::SecurityOp::GetEntropy as u64,
+        dst.as_mut_ptr() as u64,
+        dst.len() as u64,
+        0,
+        0,
+        0,
+    ))?;
+    Ok(n as usize)
+}

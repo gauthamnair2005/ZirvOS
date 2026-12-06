@@ -92,10 +92,10 @@ if ($ManifestPath -and (Test-Path $ManifestPath)) {
 } elseif (Test-Path (Join-Path $espDir "EFI\BOOT\BOOTX64.EFI")) {
     $paths = @{
         "BOOTX64.EFI"   = Join-Path $espDir "EFI\BOOT\BOOTX64.EFI"
-        "ZIRVIUM.ELF"   = Join-Path $espDir "EFI\ZIRVOS\ZIRVIUM.ELF"
-        "INIT.ELF"      = Join-Path $espDir "EFI\ZIRVOS\INIT.ELF"
-        "ZIRVSHELL.ELF" = Join-Path $espDir "EFI\ZIRVOS\ZIRVSHELL.ELF"
-        "ZIRVUI.ELF"    = Join-Path $espDir "EFI\ZIRVOS\ZIRVUI.ELF"
+        "ZIRVIUM.ELF"   = Join-Path $espDir "boot\zirvium.elf"
+        "INIT.ELF"      = Join-Path $RepoRoot "target\x86_64-unknown-none\release\zirvos-init"
+        "ZIRVSHELL.ELF" = Join-Path $RepoRoot "target\x86_64-unknown-none\release\zirv-shell"
+        "ZIRVUI.ELF"    = Join-Path $RepoRoot "target\x86_64-unknown-none\release\zirv-ui"
     }
     foreach ($k in @($binMap.Keys)) {
         if (Test-Path $paths[$k]) {

@@ -20,26 +20,24 @@ This guide walks through downloading prebuilt UEFI images, building all 5 pure-R
 
 ---
 
-## 2. Option A: Boot a Prebuilt GitHub Release
+## 2. Option A: Boot the Prebuilt UEFI OS ISO (Linux/Windows Style)
 
-1. Download `zirvos-<version>-uefi.img.gz` and `SHA256SUMS.txt` from [GitHub Releases](https://github.com/gauthamnair2005/ZirvOS/releases/latest).
+ZirvOS ships a real **El Torito UEFI Bootable ISO (`zirvos-<version>.iso`)** with a slim `EFI/BOOT/BOOTX64.EFI` loader, `\boot\zirvium.elf`, and a SHA-256 Merkle-sealed Read-Only **ZirvFS v2.0** root image (`\boot\rootfs.zirvfs`) mounted at `/`, paired with RAM `tmpfs` at `/tmp` &amp; `/run` and auto-mounted persistent `ZirvFS`/`exFAT` data drives under `/mnt/*`.
+
+1. Download `zirvos-<version>.iso` (or `zirvos-<version>-uefi.img.gz`) and `SHA256SUMS.txt` from [GitHub Releases](https://github.com/gauthamnair2005/ZirvOS/releases/latest).
 2. Verify the SHA-256 checksum:
    ```bash
    sha256sum -c SHA256SUMS.txt
    ```
-3. Decompress the 64 MiB FAT32 UEFI disk image:
+3. Launch the bootable OS ISO directly in QEMU:
    ```bash
-   gunzip zirvos-v0.5.0-uefi.img.gz
-   ```
-4. Launch in QEMU:
-   ```bash
-   qemu-system-x86_64 -machine q35 -cpu qemu64,+smep,+pdpe1gb -smp 4 -m 4G \
+   qemu-system-x86_64 -machine q35 -cpu qemu64,+smep,+smap,+rdrand,+pdpe1gb -smp 4 -m 4G \
      -vga std -global VGA.vgamem_mb=128 \
      -netdev user,id=net0 -device e1000e,netdev=net0 \
      -device intel-hda -device hda-duplex -device virtio-tablet-pci \
      -serial stdio \
      -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE.fd \
-     -drive format=raw,file=zirvos-v0.5.0-uefi.img
+     -cdrom zirvos-v0.6.0.iso
    ```
 
 ---
@@ -52,17 +50,14 @@ This guide walks through downloading prebuilt UEFI images, building all 5 pure-R
 git clone https://github.com/gauthamnair2005/ZirvOS.git
 cd ZirvOS
 
-# Build all 5 release targets and stage build\esp\
+# Build all 5 release targets, pack boot\rootfs.zirvfs, and create build\dist\zirvos.iso
 .\scripts\build.ps1 -Release
 
-# Build & launch interactively in QEMU (auto-detects WHPX or multi-threaded TCG)
+# Build & boot build\dist\zirvos.iso interactively in QEMU (auto-detects WHPX or TCG)
 .\scripts\build.ps1 -Release -RunQemu -Ram 4G -Smp 4 -VramMb 128
 
-# Optional: VirtIO-GPU 1.0 display driver
+# Optional: VirtIO-GPU 1.0 display driver or legacy ESP directory boot (-BootEsp)
 .\scripts\build.ps1 -Release -RunQemu -Gpu virtio -Ram 4G -Smp 4
-
-# Optional: Sync README telemetry & build-manifest.json locally
-.\scripts\build.ps1 -Release -SyncReadme
 ```
 
 ### Linux / macOS (Bash)
@@ -72,35 +67,40 @@ cd ZirvOS
 
 rustup target add x86_64-unknown-uefi x86_64-unknown-none
 ./scripts/build-ci.sh dev release
-gunzip -c build/dist/zirvos-dev-uefi.img.gz > build/zirvos.img
+# Bootable UEFI OS ISO ready at: build/dist/zirvos.iso
 ```
 
 ---
 
-## 4. Attaching a Real Virtual AHCI SATA Disk for ZirvFS Formatting
+## 4. Attaching Persistent ZirvFS v2.0 (Encrypted) & Microsoft exFAT SATA Disks
 
-To experiment with `part`, `mkfs.zirvfs`, `mkfs.fat32`, `mount`, `fsck`, and `disk bench` on a real AHCI SATA drive (`sata1`) without touching the protected Boot ESP (`sata0`):
+To attach real AHCI SATA drives alongside the bootable OS ISO (`zirvos.iso`):
 
 ```bash
-# 1. Create a blank 64 MiB raw disk image
-dd if=/dev/zero of=data_disk.img bs=1M count=64
+# 1. Create two blank 64 MiB raw disk images
+dd if=/dev/zero of=zirvfs_vault.img bs=1M count=64
+dd if=/dev/zero of=exfat_share.img bs=1M count=64
 
-# 2. Append these flags to your qemu-system-x86_64 command:
-  -drive id=zirvsata,if=none,format=raw,file=data_disk.img \
-  -device ide-hd,drive=zirvsata,bus=ide.1
+# 2. Append AHCI SATA drives to your qemu-system-x86_64 -cdrom zirvos.iso command:
+  -device ahci,id=ahci0 \
+  -drive id=disk0,if=none,format=raw,file=zirvfs_vault.img -device ide-hd,drive=disk0,bus=ahci0.0 \
+  -drive id=disk1,if=none,format=raw,file=exfat_share.img  -device ide-hd,drive=disk1,bus=ahci0.1
 ```
 
-Once booted into **ZirvUI** (or **ZirvShell**), open **Terminal** and run:
+Once booted into **ZirvUI**, open **Terminal** and run:
 ```text
-zirv> lsblk
-zirv> part init sata1
-zirv> part add sata1 zirvfs 32 corpdata
-zirv> mkfs.zirvfs sata1 satavault parity hdd
-zirv> fs write memo.txt Hello from AHCI SATA ZirvFS
-zirv> fs corrupt memo.txt
-zirv> fsck
-zirv> fs cat memo.txt
+zirv> mount                                             # Inspect / (RO), /tmp, /run, /mnt/*
+zirv> cat /etc/os-release                               # Read from sealed RO ZirvFS root
+zirv> write /tmp/scratch.txt Hello RAM tmpfs            # Zero-wear volatile RAM storage
+zirv> mkfs.zirvfs sata0 corpdata parity hdd --encrypt mysecret
+zirv> write /mnt/sata0/secret.txt Encrypted_Data
+zirv> fs commit "First encrypted snapshot"
+zirv> fs protect secret.txt immutable                   # WORM protection
+zirv> mkfs.exfat sata1 EXFATDRV                         # Cross-platform Microsoft exFAT
+zirv> write /mnt/sata1/readme.txt Shared_with_Windows_and_Linux
+zirv> sec status                                        # Inspect SMAP, SMEP, AEAD & RootFS Merkle
 ```
+On the next cold reboot, ZirvOS automatically discovers and mounts `/mnt/sata0` (locked until `fs unlock mysecret`) and `/mnt/sata1` (`exfat`)!
 
 ---
 
@@ -110,10 +110,15 @@ zirv> fs cat memo.txt
 
 ```bash
 # Linux (replace /dev/sdX with your USB drive)
-gunzip -c zirvos-v0.5.0-uefi.img.gz | sudo dd of=/dev/sdX bs=4M status=progress conv=fsync
+gunzip -c zirvos-v0.6.0-uefi.img.gz | sudo dd of=/dev/sdX bs=4M status=progress conv=fsync
 ```
 
-Alternatively, format any USB flash drive as **FAT32** and extract `zirvos-<version>-esp.zip` directly to the root of the drive so `EFI/BOOT/BOOTX64.EFI` and `EFI/ZIRVOS/*.ELF` exist at the top level.
+Alternatively, flash `zirvos-v0.6.0.iso` (El Torito UEFI ISO) with Rufus/Ventoy/BalenaEtcher, or format any USB flash drive as **FAT32** and extract `zirvos-v0.6.0-esp.zip` directly to the root of the drive so `EFI/BOOT/BOOTX64.EFI`, `boot/zirvium.elf`, `boot/rootfs.zirvfs`, and `boot/rootfs.sha256` exist at the top level.
+
+### Bare-Metal Hardware Driver Coverage (`v0.6.0`)
+- **Interrupts & MMIO (>4 GiB RAM):** Dedicated Uncacheable (`UC`) MMIO arena (`MMIO_UC_BASE`) for LAPIC, IOAPIC, xHCI, Intel LPSS I2C, AHCI, and Intel HDA; transparent **xAPIC-UC + x2APIC MSR** support; MADT `gsi_base == 0` & Type-2 ISO routing.
+- **Keyboards & Pointers:** Hardened **PS/2 8042** (Port 1 clock + `0xF4` scan enable + hardware `0xED` Caps/Num/Scroll Lock LEDs + hybrid polling fallback), pure-Rust **USB 3.x xHCI + USB HID Boot Keyboard & Mouse** (`USBLEGSUP` BIOS handoff, Intel `CSZ=1` 64-byte contexts, Scratchpads, composite dongles), **Intel Serial IO DesignWare I2C + HID-over-I2C Precision Touchpad** (7th–14th Gen Intel laptops), and **VirtIO-Tablet**.
+- **COM1 Serial Auto-Probe:** Hardware 16550 scratch-register detection prevents phantom `0xFF` reads on laptops without a physical serial port.
 
 ---
 
@@ -121,10 +126,14 @@ Alternatively, format any USB flash drive as **FAT32** and extract `zirvos-<vers
 
 | Shortcut / Channel | Action |
 | :--- | :--- |
+| `Alt + T` | Open / focus **ZirvOS Terminal** directly from the desktop |
 | `Alt + L` | Instantly toggle **Executive Light Mode** and **Executive Dark Mode** |
+| `Alt + G` | Open / focus **Games** suite |
+| `Esc` | Toggle the **Start Menu** (or close open context menus / flyouts) |
+| Taskbar Clock (`HH:MM:SS`) | Live 1-second hardware RTC + scheduler heartbeat indicator |
 | Right-click Desktop / Taskbar | Open context menu (Sort icons, Toggle theme, Pin/Unpin, Settings) |
 | Drag Taskbar Tab | Reorder open or pinned applications on the taskbar |
-| `-serial stdio` (COM1 `0x3F8`) | Streams complete Ring-0 kernel boot, SMP, PCIe, AHCI, ZirvFS, and ZirvNet diagnostics |
+| `-serial stdio` (COM1 `0x3F8`) | Streams complete Ring-0 kernel boot, SMP, PCIe, AHCI, ZirvFS, and ZirvNet diagnostics (auto-skipped on laptops without COM1) |
 
 ---
 
@@ -132,8 +141,9 @@ Alternatively, format any USB flash drive as **FAT32** and extract `zirvos-<vers
 
 | Symptom | Cause &amp; Fix |
 | :--- | :--- |
-| QEMU hangs at UEFI shell (`Shell>`) | Ensure OVMF code image matches x86_64 and `EFI/BOOT/BOOTX64.EFI` exists inside the ESP drive. |
-| Mouse cursor drifts or hits edge | Pass `-device virtio-tablet-pci` so ZirvOS uses seamless absolute coordinates instead of relative PS/2 deltas. |
+| QEMU hangs at UEFI shell (`Shell>`) | Ensure OVMF code image matches x86_64 and `EFI/BOOT/BOOTX64.EFI` exists inside the ISO/ESP drive. |
+| Mouse cursor drifts or hits edge in QEMU | Pass `-device virtio-tablet-pci` (or `-device qemu-xhci -device usb-kbd -device usb-mouse`) for seamless pointer input. |
+| Bare-metal laptop touchpad unresponsive | Modern Intel laptops connect touchpads via LPSS I2C (`intel-i2c-hid`). Press `Alt + T` (or plug in any USB mouse via `xhci-usb-hid`) and run `pci` / `drivers` to verify your controller PCI ID. |
 | No network in ZirvShell (`net info`) | Attach `-netdev user,id=net0 -device e1000e,netdev=net0` (or `virtio-net-pci` / `rtl8139`) and run `net dhcp`. |
 | `format sata0 ...` returns Access Denied | `sata0` is the live UEFI Boot ESP protected by `guard_boot_esp()`. Attach a secondary disk (`sata1`) or explicitly pass `--force`. |
 | Slow emulation on software TCG | Add `-accel tcg,thread=multi,tb-size=512` (Linux/macOS) or `-accel whpx,kernel-irqchip=off` (Windows) / `-enable-kvm` (Linux). |

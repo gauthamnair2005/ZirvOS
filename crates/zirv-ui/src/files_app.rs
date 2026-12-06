@@ -68,6 +68,9 @@ impl FilesApp {
                 active_branch: [0; 24],
                 volume_label: [0; 24],
                 backing_disk: [0; 24],
+                vol_flags: 0,
+                format_ver: 2,
+                _pad2: 0,
             },
             wear: FsWearStats {
                 total_blocks: 0,
@@ -118,7 +121,8 @@ impl FilesApp {
                 name: [0; 48],
                 is_dir: 0,
                 redundancy: 1,
-                _pad: [0; 2],
+                acl_flags: 0,
+                _pad: 0,
                 version_count: 0,
                 latest_ver: 0,
                 size_bytes: 0,
@@ -567,14 +571,25 @@ impl FilesApp {
             comp.draw_ui(tx + (108 - tw) / 2, y + 6, lbl, tc);
         }
 
-        // Right-aligned live ZirvFS summary pill
-        let mut hbuf = [0u8; 80];
+        // Right-aligned live ZirvFS v2.0 summary pill
+        let mut hbuf = [0u8; 96];
         let mut hw = BufWriter::new(&mut hbuf);
+        let sec_badge = if (self.info.vol_flags & zirvos_abi::FS_VOL_LOCKED) != 0 {
+            " | LOCKED"
+        } else if (self.info.vol_flags & zirvos_abi::FS_VOL_ENCRYPTED) != 0 {
+            " | AEAD"
+        } else if (self.info.vol_flags & zirvos_abi::FS_VOL_READONLY) != 0 {
+            " | RO"
+        } else {
+            ""
+        };
         let _ = write!(
             hw,
-            "Branch: {} | TXG {} | Healed: {}",
+            "v{} | {} | TXG {}{} | Healed: {}",
+            self.info.format_ver,
             cstr_trim(&self.info.active_branch),
             self.info.txg,
+            sec_badge,
             self.info.blocks_healed
         );
         let hdr_str = core::str::from_utf8(hw.as_bytes()).unwrap_or("");

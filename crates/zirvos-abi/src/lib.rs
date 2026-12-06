@@ -15,20 +15,25 @@ pub mod syscall;
 
 pub use boot::{
     BootInfo, FramebufferInfo, ImageSliceInfo, MemoryKind, MemoryRegion, PixelFormat,
+    BOOT_FLAG_ISO_ROOTFS, BOOT_FLAG_LEGACY_ESP, BOOT_FLAG_MERKLE_PROVIDED,
 };
 pub use fs::{
-    DiskBenchResult, DiskProbeInfo, FormatRequest, FsBranchRecord, FsCommitRecord, FsEntryRecord,
-    FsInfo, FsIoStats, FsMediaProfile, FsOp, FsRedundancy, FsScrubResult, FsVersionRecord,
-    FsWearStats, PartAddRequest, PartitionRecord,
+    DiskBenchResult, DiskProbeInfo, FormatRequest, FormatZirvFsExRequest, FsBranchRecord,
+    FsCommitRecord, FsEntryRecord, FsInfo, FsIoStats, FsMediaProfile, FsOp, FsRedundancy,
+    FsScrubResult, FsVersionRecord, FsWearStats, MountRecord, PartAddRequest, PartitionRecord,
+    FILE_FLAG_ENCRYPTED, FILE_FLAG_IMMUTABLE, FILE_FLAG_READONLY, FILE_FLAG_SYSTEM_SEALED,
+    FS_VOL_ENCRYPTED, FS_VOL_LOCKED, FS_VOL_PERSISTENT, FS_VOL_READONLY, FS_VOL_SEALED,
+    FS_VOL_VERIFIED,
 };
 pub use rights::{Handle, Rights};
 pub use status::Status;
 pub use syscall::{
-    ArpEntryRecord, AudioInfo, AudioOp, ChannelMessageInfo, DeviceRecord, DiskRecord, DisplayMode,
-    DnsCacheRecord, DnsResult, DriverRecord, GpuAccelFlags, GpuCaps, GpuInfo, GpuOp,
+    ArpEntryRecord, AuditRecord, AudioInfo, AudioOp, ChannelMessageInfo, DeviceRecord, DiskRecord,
+    DisplayMode, DnsCacheRecord, DnsResult, DriverRecord, GpuAccelFlags, GpuCaps, GpuInfo, GpuOp,
     HttpGetRequest, KeyCode, KeyEvent, MouseState, NetInfo, NetOp, ObjectType, PingResult,
-    PortPacket, PowerAction, RouteRecord, RtcTime, Signals, StaticNetConfig, StoreEntryInfo,
-    StoreOp, Syscall, SysInfo, TaskInfo, TaskRecord, TcpProbeResult, VmoMapFlags,
+    PortPacket, PowerAction, RouteRecord, RtcTime, SecurityOp, SecurityStatus, Signals,
+    StaticNetConfig, StoreEntryInfo, StoreOp, Syscall, SysInfo, TaskInfo, TaskRecord,
+    TcpProbeResult, VmoMapFlags,
 };
 
 /// Standard 4 KiB page size on x86_64.

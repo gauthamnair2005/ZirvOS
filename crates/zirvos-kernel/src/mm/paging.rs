@@ -125,6 +125,17 @@ impl AddressSpace {
         Ok(&mut *(phys_to_virt(new_phys) as *mut PageTable))
     }
 
+    /// Pre-allocate the top-level PDPT page for the PML4 slot covering `vaddr` so that
+    /// future user address spaces inherit the shared kernel upper-half slot permanently.
+    pub fn ensure_pml4_slot(&mut self, vaddr: u64) -> KResult<()> {
+        let p4_idx = ((vaddr >> 39) & 0x1FF) as usize;
+        unsafe {
+            let p4 = &mut *(phys_to_virt(self.pml4_phys) as *mut PageTable);
+            let _ = Self::get_or_create_table(p4, p4_idx, false)?;
+        }
+        Ok(())
+    }
+
     /// Map a 4 KiB page `vaddr -> paddr` with `flags`.
     pub fn map_4k(&mut self, vaddr: u64, paddr: u64, flags: PageFlags) -> KResult<()> {
         let p4_idx = ((vaddr >> 39) & 0x1FF) as usize;

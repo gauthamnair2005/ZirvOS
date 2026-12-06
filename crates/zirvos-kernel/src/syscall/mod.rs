@@ -1,10 +1,11 @@
 //! Fast x86_64 `SYSCALL`/`SYSRET` ABI and Non-POSIX Zirvium Capability Dispatcher.
 
+use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 use crate::arch::apic::TICK_HZ;
 use crate::arch::gdt::KERNEL_CS;
-use crate::arch::{rdmsr, wrmsr, MSR_EFER, MSR_FMASK, MSR_LSTAR, MSR_STAR};
+use crate::arch::{rdmsr, smap_clac, smap_stac, wrmsr, MSR_EFER, MSR_FMASK, MSR_LSTAR, MSR_STAR};
 use crate::drivers;
 use crate::mm;
 use crate::object::channel::ChannelEndpoint;
@@ -14,6 +15,7 @@ use crate::object::timer::Timer;
 use crate::object::vmo::Vmo;
 use crate::object::KObject;
 use crate::sched;
+use crate::security;
 use crate::store;
 use crate::zirvfs;
 use crate::zirvnet;
@@ -129,40 +131,62 @@ fn validate_user_range(ptr: u64, len: usize) -> KResult<()> {
     Ok(())
 }
 
-unsafe fn user_slice<'a>(ptr: u64, len: usize) -> KResult<&'a [u8]> {
+/// SMAP-safe copy from Ring-3 user memory into a kernel-owned `Vec<u8>` (prevents TOCTOU & SMAP #PF).
+unsafe fn copy_from_user_vec(ptr: u64, len: usize) -> KResult<Vec<u8>> {
     validate_user_range(ptr, len)?;
     if len == 0 {
-        return Ok(&[]);
+        return Ok(Vec::new());
     }
-    Ok(core::slice::from_raw_parts(ptr as *const u8, len))
+    let mut out = vec![0u8; len];
+    smap_stac();
+    core::ptr::copy_nonoverlapping(ptr as *const u8, out.as_mut_ptr(), len);
+    smap_clac();
+    Ok(out)
 }
 
-unsafe fn user_slice_mut<'a>(ptr: u64, len: usize) -> KResult<&'a mut [u8]> {
-    validate_user_range(ptr, len)?;
-    if len == 0 {
-        return Ok(&mut []);
+/// SMAP-safe copy of a UTF-8 string from Ring-3 user memory into a kernel-owned `String`.
+unsafe fn copy_from_user_str(ptr: u64, len: usize) -> KResult<String> {
+    let bytes = copy_from_user_vec(ptr, len)?;
+    String::from_utf8(bytes).map_err(|_| Status::InvalidArg)
+}
+
+/// SMAP-safe copy from a kernel buffer into Ring-3 user memory.
+unsafe fn copy_to_user(ptr: u64, src: &[u8]) -> KResult<()> {
+    validate_user_range(ptr, src.len())?;
+    if src.is_empty() {
+        return Ok(());
     }
-    Ok(core::slice::from_raw_parts_mut(ptr as *mut u8, len))
+    smap_stac();
+    core::ptr::copy_nonoverlapping(src.as_ptr(), ptr as *mut u8, src.len());
+    smap_clac();
+    Ok(())
 }
 
 unsafe fn write_user_struct<T: Copy>(ptr: u64, value: T) -> KResult<()> {
     validate_user_range(ptr, core::mem::size_of::<T>())?;
+    smap_stac();
     core::ptr::write_unaligned(ptr as *mut T, value);
+    smap_clac();
     Ok(())
 }
 
 unsafe fn read_user_struct<T: Copy>(ptr: u64) -> KResult<T> {
     validate_user_range(ptr, core::mem::size_of::<T>())?;
-    Ok(core::ptr::read_unaligned(ptr as *const T))
+    smap_stac();
+    let val = core::ptr::read_unaligned(ptr as *const T);
+    smap_clac();
+    Ok(val)
 }
 
 unsafe fn write_user_array<T: Copy>(ptr: u64, items: &[T]) -> KResult<usize> {
     let total_bytes = items.len() * core::mem::size_of::<T>();
     validate_user_range(ptr, total_bytes)?;
     let dst = ptr as *mut T;
+    smap_stac();
     for (i, item) in items.iter().enumerate() {
         core::ptr::write_unaligned(dst.add(i), *item);
     }
+    smap_clac();
     Ok(items.len())
 }
 
@@ -192,6 +216,13 @@ extern "C" fn zirvos_syscall_dispatch(frame: &mut SyscallFrame) {
             frame.rdx = val;
         }
         Err(status) => {
+            if matches!(status, Status::RightsViolation) {
+                security::audit(
+                    security::SEV_WARN,
+                    security::CAT_CAP,
+                    "Capability RightsViolation denied by kernel handle table",
+                );
+            }
             frame.rax = status.as_i64() as u64;
             frame.rdx = 0;
         }
@@ -212,11 +243,11 @@ fn dispatch(
     match syscall {
         Syscall::DebugWrite => {
             let len = (a1 as usize).min(4096);
-            let bytes = unsafe { user_slice(a0, len)? };
-            if let Ok(s) = core::str::from_utf8(bytes) {
+            let bytes = unsafe { copy_from_user_vec(a0, len)? };
+            if let Ok(s) = core::str::from_utf8(&bytes) {
                 crate::kprint!("{}", s);
             } else {
-                for &b in bytes {
+                for &b in &bytes {
                     drivers::serial::write_byte(b);
                 }
             }
@@ -288,9 +319,9 @@ fn dispatch(
                 return Err(Status::InvalidArg);
             }
 
-            let bytes = unsafe { user_slice(a1, bytes_len)? }.to_vec();
+            let bytes = unsafe { copy_from_user_vec(a1, bytes_len)? };
             let raw_handles: Vec<Handle> = if handles_len > 0 {
-                let raw_bytes = unsafe { user_slice(a3, handles_len * 4)? };
+                let raw_bytes = unsafe { copy_from_user_vec(a3, handles_len * 4)? };
                 let mut v = Vec::with_capacity(handles_len);
                 for chunk in raw_bytes.chunks_exact(4) {
                     let h = Handle::from_raw(u32::from_le_bytes([
@@ -342,8 +373,7 @@ fn dispatch(
             })??;
 
             let msg = channel.recv(bytes_cap, handles_cap)?;
-            let out_bytes = unsafe { user_slice_mut(a1, msg.bytes.len())? };
-            out_bytes.copy_from_slice(&msg.bytes);
+            unsafe { copy_to_user(a1, &msg.bytes)? };
 
             let received_handles = if !msg.handles.is_empty() {
                 sched::with_current_task(|task| -> KResult<Vec<u32>> {
@@ -358,10 +388,11 @@ fn dispatch(
             };
 
             if !received_handles.is_empty() {
-                let dst = unsafe { user_slice_mut(a3, received_handles.len() * 4)? };
-                for (i, raw_h) in received_handles.iter().enumerate() {
-                    dst[i * 4..(i + 1) * 4].copy_from_slice(&raw_h.to_le_bytes());
+                let mut hbytes = Vec::with_capacity(received_handles.len() * 4);
+                for raw_h in &received_handles {
+                    hbytes.extend_from_slice(&raw_h.to_le_bytes());
                 }
+                unsafe { copy_to_user(a3, &hbytes)? };
             }
 
             if a5 != 0 {
@@ -396,8 +427,7 @@ fn dispatch(
             })??;
             let mut kbuf = vec![0u8; len];
             let n = vmo.read(offset, &mut kbuf)?;
-            let dst = unsafe { user_slice_mut(a2, n)? };
-            dst.copy_from_slice(&kbuf[..n]);
+            unsafe { copy_to_user(a2, &kbuf[..n])? };
             Ok(n as u64)
         }
 
@@ -405,7 +435,7 @@ fn dispatch(
             let vmo_h = Handle::from_raw(a0 as u32);
             let offset = a1;
             let len = (a3 as usize).min(1024 * 1024);
-            let src = unsafe { user_slice(a2, len)? }.to_vec();
+            let src = unsafe { copy_from_user_vec(a2, len)? };
             let vmo = sched::with_current_task(|task| -> KResult<_> {
                 Ok(task
                     .handles
@@ -553,7 +583,7 @@ fn dispatch(
         Syscall::PipeWrite => {
             let h = Handle::from_raw(a0 as u32);
             let len = (a2 as usize).min(64 * 1024);
-            let src = unsafe { user_slice(a1, len)? }.to_vec();
+            let src = unsafe { copy_from_user_vec(a1, len)? };
             let pipe = sched::with_current_task(|task| -> KResult<_> {
                 Ok(task
                     .handles
@@ -579,8 +609,7 @@ fn dispatch(
             })??;
             let mut kbuf = vec![0u8; cap];
             let n = pipe.read(&mut kbuf)?;
-            let dst = unsafe { user_slice_mut(a1, n)? };
-            dst.copy_from_slice(&kbuf[..n]);
+            unsafe { copy_to_user(a1, &kbuf[..n])? };
             Ok(n as u64)
         }
 
@@ -639,7 +668,7 @@ fn dispatch(
             let info = SysInfo {
                 os_name: copy_fixed::<16>("ZirvOS"),
                 kernel_name: copy_fixed::<16>("Zirvium"),
-                kernel_version: copy_fixed::<16>("0.3.0-x64"),
+                kernel_version: copy_fixed::<16>("0.6.0-x64"),
                 cpu_vendor: copy_fixed::<16>(crate::cpu_vendor_str()),
                 cpu_brand: copy_fixed::<48>(crate::cpu_brand_str()),
                 cpus_detected: crate::arch::smp::cpus_detected(),
@@ -707,8 +736,7 @@ fn dispatch(
             let cap = (a3 as usize).min(drivers::storage::SECTOR_SIZE);
             let mut sector = [0u8; drivers::storage::SECTOR_SIZE];
             drivers::storage::read_sector(disk_idx, lba, &mut sector)?;
-            let dst = unsafe { user_slice_mut(a2, cap)? };
-            dst.copy_from_slice(&sector[..cap]);
+            unsafe { copy_to_user(a2, &sector[..cap])? };
             Ok(cap as u64)
         }
 
@@ -740,26 +768,22 @@ fn dispatch(
                     Ok(n as u64)
                 }
                 StoreOp::Read => {
-                    let name_bytes = unsafe { user_slice(a1, (a2 as usize).min(64))? };
-                    let name = core::str::from_utf8(name_bytes).map_err(|_| Status::InvalidArg)?;
-                    let data = store::read(name)?;
+                    let name = unsafe { copy_from_user_str(a1, (a2 as usize).min(64))? };
+                    let data = store::read(&name)?;
                     let cap = (a4 as usize).min(64 * 1024);
                     let n = data.len().min(cap);
-                    let dst = unsafe { user_slice_mut(a3, n)? };
-                    dst.copy_from_slice(&data[..n]);
+                    unsafe { copy_to_user(a3, &data[..n])? };
                     Ok(n as u64)
                 }
                 StoreOp::Write => {
-                    let name_bytes = unsafe { user_slice(a1, (a2 as usize).min(64))? };
-                    let name = core::str::from_utf8(name_bytes).map_err(|_| Status::InvalidArg)?;
-                    let data = unsafe { user_slice(a3, (a4 as usize).min(64 * 1024))? };
-                    let n = store::write(name, data)?;
+                    let name = unsafe { copy_from_user_str(a1, (a2 as usize).min(64))? };
+                    let data = unsafe { copy_from_user_vec(a3, (a4 as usize).min(64 * 1024))? };
+                    let n = store::write(&name, &data)?;
                     Ok(n as u64)
                 }
                 StoreOp::Delete => {
-                    let name_bytes = unsafe { user_slice(a1, (a2 as usize).min(64))? };
-                    let name = core::str::from_utf8(name_bytes).map_err(|_| Status::InvalidArg)?;
-                    store::delete(name)?;
+                    let name = unsafe { copy_from_user_str(a1, (a2 as usize).min(64))? };
+                    store::delete(&name)?;
                     Ok(0)
                 }
             }
@@ -785,9 +809,8 @@ fn dispatch(
                     Ok(rtt as u64)
                 }
                 zirvos_abi::NetOp::DnsResolve => {
-                    let name_bytes = unsafe { user_slice(a1, (a2 as usize).min(128))? };
-                    let host = core::str::from_utf8(name_bytes).map_err(|_| Status::InvalidArg)?;
-                    let ip = zirvnet::dns_resolve(host)?;
+                    let host = unsafe { copy_from_user_str(a1, (a2 as usize).min(128))? };
+                    let ip = zirvnet::dns_resolve(&host)?;
                     Ok(u32::from_be_bytes(ip) as u64)
                 }
                 zirvos_abi::NetOp::PingEx => {
@@ -799,9 +822,8 @@ fn dispatch(
                     Ok(res.ok as u64)
                 }
                 zirvos_abi::NetOp::DnsResolveEx => {
-                    let name_bytes = unsafe { user_slice(a1, (a2 as usize).min(128))? };
-                    let host = core::str::from_utf8(name_bytes).map_err(|_| Status::InvalidArg)?;
-                    let res = zirvnet::dns_resolve_ex(host)?;
+                    let host = unsafe { copy_from_user_str(a1, (a2 as usize).min(128))? };
+                    let res = zirvnet::dns_resolve_ex(&host)?;
                     unsafe { write_user_struct(a3, res)? };
                     Ok(res.ip_count as u64)
                 }
@@ -810,8 +832,7 @@ fn dispatch(
                     let name = zirvnet::dns_reverse(ip)?;
                     let cap = (a3 as usize).min(128);
                     let n = name.len().min(cap);
-                    let dst = unsafe { user_slice_mut(a2, n)? };
-                    dst.copy_from_slice(&name.as_bytes()[..n]);
+                    unsafe { copy_to_user(a2, &name.as_bytes()[..n])? };
                     Ok(n as u64)
                 }
                 zirvos_abi::NetOp::ArpList => {
@@ -823,8 +844,7 @@ fn dispatch(
                 zirvos_abi::NetOp::ArpResolve => {
                     let ip = (a1 as u32).to_be_bytes();
                     let mac = zirvnet::arp_resolve(ip)?;
-                    let dst = unsafe { user_slice_mut(a2, 6)? };
-                    dst.copy_from_slice(&mac);
+                    unsafe { copy_to_user(a2, &mac)? };
                     Ok(0)
                 }
                 zirvos_abi::NetOp::ArpFlush => {
@@ -866,22 +886,19 @@ fn dispatch(
                 }
                 zirvos_abi::NetOp::HttpGet => {
                     let req: zirvos_abi::HttpGetRequest = unsafe { read_user_struct(a1)? };
-                    let host_b = unsafe { user_slice(req.host_ptr, (req.host_len as usize).min(128))? };
-                    let path_b = unsafe { user_slice(req.path_ptr, (req.path_len as usize).min(256))? };
-                    let host = core::str::from_utf8(host_b).map_err(|_| Status::InvalidArg)?;
-                    let path = core::str::from_utf8(path_b).map_err(|_| Status::InvalidArg)?;
+                    let host = unsafe { copy_from_user_str(req.host_ptr, (req.host_len as usize).min(128))? };
+                    let path = unsafe { copy_from_user_str(req.path_ptr, (req.path_len as usize).min(256))? };
                     let cap = (req.out_cap as usize).min(8192);
                     let data = zirvnet::http_get(
                         req.ip,
                         req.port,
-                        host,
-                        path,
+                        &host,
+                        &path,
                         req.timeout_ms as u32,
                         cap,
                     )?;
                     let n = data.len().min(cap);
-                    let dst = unsafe { user_slice_mut(req.out_ptr, n)? };
-                    dst.copy_from_slice(&data[..n]);
+                    unsafe { copy_to_user(req.out_ptr, &data[..n])? };
                     Ok(n as u64)
                 }
             }
@@ -970,73 +987,66 @@ fn dispatch(
                     Ok(0)
                 }
                 zirvos_abi::FsOp::List => {
-                    let p_len = (a2 as usize).min(64);
+                    let p_len = (a2 as usize).min(96);
                     let prefix = if p_len > 0 {
-                        let pb = unsafe { user_slice(a1, p_len)? };
-                        core::str::from_utf8(pb).map_err(|_| Status::InvalidArg)?
+                        unsafe { copy_from_user_str(a1, p_len)? }
                     } else {
-                        ""
+                        String::new()
                     };
                     let max = (a4 as usize).min(64);
-                    let entries = zirvfs::list(prefix, max)?;
+                    let entries = zirvfs::list(&prefix, max)?;
                     let n = unsafe { write_user_array(a3, &entries)? };
                     Ok(n as u64)
                 }
                 zirvos_abi::FsOp::Read => {
-                    let p_len = (a2 as usize).min(64);
+                    let p_len = (a2 as usize).min(96);
                     if p_len == 0 {
                         return Err(Status::InvalidArg);
                     }
-                    let pb = unsafe { user_slice(a1, p_len)? };
-                    let path = core::str::from_utf8(pb).map_err(|_| Status::InvalidArg)?;
-                    let data = zirvfs::read_file(path)?;
+                    let path = unsafe { copy_from_user_str(a1, p_len)? };
+                    let data = zirvfs::read_file(&path)?;
                     let cap = (a4 as usize).min(256 * 1024);
                     let n = data.len().min(cap);
-                    let dst = unsafe { user_slice_mut(a3, n)? };
-                    dst.copy_from_slice(&data[..n]);
+                    unsafe { copy_to_user(a3, &data[..n])? };
                     Ok(n as u64)
                 }
                 zirvos_abi::FsOp::Write => {
-                    let p_len = (a2 as usize).min(64);
+                    let p_len = (a2 as usize).min(96);
                     if p_len == 0 {
                         return Err(Status::InvalidArg);
                     }
-                    let pb = unsafe { user_slice(a1, p_len)? };
-                    let path = core::str::from_utf8(pb).map_err(|_| Status::InvalidArg)?;
+                    let path = unsafe { copy_from_user_str(a1, p_len)? };
                     let d_len = (a4 as usize).min(256 * 1024);
-                    let data = unsafe { user_slice(a3, d_len)? };
-                    let ver = zirvfs::write_file(path, data)?;
+                    let data = unsafe { copy_from_user_vec(a3, d_len)? };
+                    let ver = zirvfs::write_file(&path, &data)?;
                     Ok(ver as u64)
                 }
                 zirvos_abi::FsOp::Delete => {
-                    let p_len = (a2 as usize).min(64);
+                    let p_len = (a2 as usize).min(96);
                     if p_len == 0 {
                         return Err(Status::InvalidArg);
                     }
-                    let pb = unsafe { user_slice(a1, p_len)? };
-                    let path = core::str::from_utf8(pb).map_err(|_| Status::InvalidArg)?;
-                    zirvfs::delete_file(path)?;
+                    let path = unsafe { copy_from_user_str(a1, p_len)? };
+                    zirvfs::delete_file(&path)?;
                     Ok(0)
                 }
                 zirvos_abi::FsOp::Mkdir => {
-                    let p_len = (a2 as usize).min(64);
+                    let p_len = (a2 as usize).min(96);
                     if p_len == 0 {
                         return Err(Status::InvalidArg);
                     }
-                    let pb = unsafe { user_slice(a1, p_len)? };
-                    let path = core::str::from_utf8(pb).map_err(|_| Status::InvalidArg)?;
-                    zirvfs::mkdir(path)?;
+                    let path = unsafe { copy_from_user_str(a1, p_len)? };
+                    zirvfs::mkdir(&path)?;
                     Ok(0)
                 }
                 zirvos_abi::FsOp::Commit => {
                     let m_len = (a2 as usize).min(128);
                     let msg = if m_len > 0 {
-                        let mb = unsafe { user_slice(a1, m_len)? };
-                        core::str::from_utf8(mb).map_err(|_| Status::InvalidArg)?
+                        unsafe { copy_from_user_str(a1, m_len)? }
                     } else {
-                        ""
+                        String::new()
                     };
-                    let cid = zirvfs::commit(msg)?;
+                    let cid = zirvfs::commit(&msg)?;
                     Ok(cid as u64)
                 }
                 zirvos_abi::FsOp::Log => {
@@ -1050,9 +1060,8 @@ fn dispatch(
                     if n_len == 0 {
                         return Err(Status::InvalidArg);
                     }
-                    let nb = unsafe { user_slice(a1, n_len)? };
-                    let name = core::str::from_utf8(nb).map_err(|_| Status::InvalidArg)?;
-                    zirvfs::create_branch(name)?;
+                    let name = unsafe { copy_from_user_str(a1, n_len)? };
+                    zirvfs::create_branch(&name)?;
                     Ok(0)
                 }
                 zirvos_abi::FsOp::BranchList => {
@@ -1066,31 +1075,28 @@ fn dispatch(
                     if t_len == 0 {
                         return Err(Status::InvalidArg);
                     }
-                    let tb = unsafe { user_slice(a1, t_len)? };
-                    let target = core::str::from_utf8(tb).map_err(|_| Status::InvalidArg)?;
-                    zirvfs::checkout(target)?;
+                    let target = unsafe { copy_from_user_str(a1, t_len)? };
+                    zirvfs::checkout(&target)?;
                     Ok(0)
                 }
                 zirvos_abi::FsOp::FileVersions => {
-                    let p_len = (a2 as usize).min(64);
+                    let p_len = (a2 as usize).min(96);
                     if p_len == 0 {
                         return Err(Status::InvalidArg);
                     }
-                    let pb = unsafe { user_slice(a1, p_len)? };
-                    let path = core::str::from_utf8(pb).map_err(|_| Status::InvalidArg)?;
+                    let path = unsafe { copy_from_user_str(a1, p_len)? };
                     let max = (a4 as usize).min(32);
-                    let vers = zirvfs::file_versions(path, max)?;
+                    let vers = zirvfs::file_versions(&path, max)?;
                     let n = unsafe { write_user_array(a3, &vers)? };
                     Ok(n as u64)
                 }
                 zirvos_abi::FsOp::RollbackFile => {
-                    let p_len = (a2 as usize).min(64);
+                    let p_len = (a2 as usize).min(96);
                     if p_len == 0 {
                         return Err(Status::InvalidArg);
                     }
-                    let pb = unsafe { user_slice(a1, p_len)? };
-                    let path = core::str::from_utf8(pb).map_err(|_| Status::InvalidArg)?;
-                    let new_ver = zirvfs::rollback_file(path, a3 as u32)?;
+                    let path = unsafe { copy_from_user_str(a1, p_len)? };
+                    let new_ver = zirvfs::rollback_file(&path, a3 as u32)?;
                     Ok(new_ver as u64)
                 }
                 zirvos_abi::FsOp::Scrub => {
@@ -1099,13 +1105,12 @@ fn dispatch(
                     Ok(res.blocks_healed as u64)
                 }
                 zirvos_abi::FsOp::InjectCorrupt => {
-                    let p_len = (a2 as usize).min(64);
+                    let p_len = (a2 as usize).min(96);
                     if p_len == 0 {
                         return Err(Status::InvalidArg);
                     }
-                    let pb = unsafe { user_slice(a1, p_len)? };
-                    let path = core::str::from_utf8(pb).map_err(|_| Status::InvalidArg)?;
-                    let lba = zirvfs::inject_corrupt(path)?;
+                    let path = unsafe { copy_from_user_str(a1, p_len)? };
+                    let lba = zirvfs::inject_corrupt(&path)?;
                     Ok(lba)
                 }
                 zirvos_abi::FsOp::WearStats => {
@@ -1178,6 +1183,98 @@ fn dispatch(
                     let res = zirvfs::tools::disk_bench(a1 as usize)?;
                     unsafe { write_user_struct(a2, res)? };
                     Ok(0)
+                }
+                zirvos_abi::FsOp::FormatExfat => {
+                    let req = unsafe { read_user_struct::<zirvos_abi::FormatRequest>(a1)? };
+                    let clusters = zirvfs::tools::format_exfat(&req)?;
+                    Ok(clusters)
+                }
+                zirvos_abi::FsOp::MountList => {
+                    let max = (a2 as usize).min(24);
+                    let mounts = zirvfs::list_mounts(max);
+                    let n = unsafe { write_user_array(a1, &mounts)? };
+                    Ok(n as u64)
+                }
+                zirvos_abi::FsOp::MountAt => {
+                    let mp_len = (a3 as usize).min(48);
+                    let mp = if mp_len > 0 {
+                        unsafe { copy_from_user_str(a2, mp_len)? }
+                    } else {
+                        String::new()
+                    };
+                    let ro = (a4 & 1) != 0;
+                    let kind = zirvfs::mount_at(a1 as usize, &mp, ro)?;
+                    Ok(kind)
+                }
+                zirvos_abi::FsOp::UnmountPath => {
+                    let mp_len = (a2 as usize).min(48);
+                    if mp_len == 0 {
+                        return Err(Status::InvalidArg);
+                    }
+                    let mp = unsafe { copy_from_user_str(a1, mp_len)? };
+                    zirvfs::unmount_path(&mp)?;
+                    Ok(0)
+                }
+                zirvos_abi::FsOp::UnlockVolume => {
+                    let plen = (a2 as usize).min(64);
+                    if plen == 0 {
+                        return Err(Status::InvalidArg);
+                    }
+                    let mut pass = unsafe { copy_from_user_vec(a1, plen)? };
+                    let res = zirvfs::unlock_volume(&pass);
+                    zirvfs::crypto::zeroize(&mut pass);
+                    res?;
+                    Ok(0)
+                }
+                zirvos_abi::FsOp::LockVolume => {
+                    zirvfs::lock_volume()?;
+                    Ok(0)
+                }
+                zirvos_abi::FsOp::SetFileFlags => {
+                    let p_len = (a2 as usize).min(96);
+                    if p_len == 0 {
+                        return Err(Status::InvalidArg);
+                    }
+                    let path = unsafe { copy_from_user_str(a1, p_len)? };
+                    zirvfs::set_file_flags(&path, a3 as u8)?;
+                    Ok(0)
+                }
+                zirvos_abi::FsOp::FormatZirvFsEx => {
+                    let mut req =
+                        unsafe { read_user_struct::<zirvos_abi::FormatZirvFsExRequest>(a1)? };
+                    let res = zirvfs::tools::format_zirvfs_ex(&req);
+                    zirvfs::crypto::zeroize(&mut req.passphrase);
+                    let txg = res?;
+                    Ok(txg)
+                }
+            }
+        }
+
+        Syscall::SecurityOp => {
+            let op = zirvos_abi::SecurityOp::from_u64(a0).ok_or(Status::InvalidArg)?;
+            match op {
+                zirvos_abi::SecurityOp::Status => {
+                    let st = security::status();
+                    unsafe { write_user_struct(a1, st)? };
+                    Ok(0)
+                }
+                zirvos_abi::SecurityOp::AuditLog => {
+                    let max = (a2 as usize).min(64);
+                    let recs = security::audit_log(max);
+                    let n = unsafe { write_user_array(a1, &recs)? };
+                    Ok(n as u64)
+                }
+                zirvos_abi::SecurityOp::VerifyRoot => {
+                    let ok = security::verify_now();
+                    Ok(if ok { 1 } else { 0 })
+                }
+                zirvos_abi::SecurityOp::GetEntropy => {
+                    let len = (a2 as usize).min(256);
+                    let mut buf = vec![0u8; len];
+                    security::random_bytes(&mut buf);
+                    unsafe { copy_to_user(a1, &buf)? };
+                    zirvfs::crypto::zeroize(&mut buf);
+                    Ok(len as u64)
                 }
             }
         }

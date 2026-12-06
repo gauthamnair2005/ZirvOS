@@ -1,16 +1,19 @@
-//! PS/2 8042 Keyboard Driver (Set 1 scancodes + extended arrows/modifiers) &
-//! Unified Console Input Queue (PS/2 IRQ1 + Serial UART RX).
+//! Unified Keyboard Input Driver:
+//! - PS/2 8042 Keyboard (Set 1 scancodes + Hardware `0xED` Caps/Num/Scroll Lock LEDs + Hybrid IRQ1/Polling)
+//! - USB xHCI HID Boot Keyboard (`push_hid_boot_report` — full Usage Page `0x07` decoding)
+//! - COM1 Serial UART RX (ANSI escape arrow sequences)
 //!
-//! Uses a fixed lock-free-allocation ring buffer (zero heap allocations inside IRQ1).
+//! Uses a fixed zero-allocation ring buffer (safe inside IRQ1 and non-blocking polling).
 
 use crate::arch::{inb, outb};
 use crate::drivers::{self, DriverDomain, DriverInfo};
 use crate::sync::IrqSpinLock;
+use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use zirvos_abi::{KeyCode, KeyEvent};
 
-const PS2_DATA: u16 = 0x60;
-const PS2_STATUS: u16 = 0x64;
-const PS2_CMD: u16 = 0x64;
+pub const PS2_DATA: u16 = 0x60;
+pub const PS2_STATUS: u16 = 0x64;
+pub const PS2_CMD: u16 = 0x64;
 
 const RING_CAP: usize = 256;
 
@@ -20,13 +23,29 @@ const EMPTY_KEY: KeyEvent = KeyEvent {
     ascii: 0,
 };
 
+/// Dedicated short-held lock serializing raw I/O port `0x60`/`0x64` accesses between
+/// PS/2 keyboard, PS/2 aux mouse, LED commands, and hybrid polling.
+static PS2_IO_LOCK: IrqSpinLock<()> = IrqSpinLock::new(());
+static PS2_PRESENT: AtomicBool = AtomicBool::new(false);
+static LEDS_DIRTY: AtomicBool = AtomicBool::new(false);
+static LED_MASK: AtomicU8 = AtomicU8::new(0);
+
+#[inline]
+pub fn ps2_present() -> bool {
+    PS2_PRESENT.load(Ordering::Relaxed)
+}
+
 struct KeyboardState {
     shift: bool,
     ctrl: bool,
     alt: bool,
     caps_lock: bool,
+    num_lock: bool,
+    scroll_lock: bool,
     extended: bool,
+    pause_skip: u8,
     serial_esc: u8, // 0 = normal, 1 = saw ESC (0x1B), 2 = saw CSI '['
+    prev_hid_keys: [u8; 6],
     ring: [KeyEvent; RING_CAP],
     head: usize,
     tail: usize,
@@ -40,13 +59,32 @@ impl KeyboardState {
             ctrl: false,
             alt: false,
             caps_lock: false,
+            num_lock: false,
+            scroll_lock: false,
             extended: false,
+            pause_skip: 0,
             serial_esc: 0,
+            prev_hid_keys: [0; 6],
             ring: [EMPTY_KEY; RING_CAP],
             head: 0,
             tail: 0,
             count: 0,
         }
+    }
+
+    fn sync_led_flags(&self) {
+        let mut mask = 0u8;
+        if self.scroll_lock {
+            mask |= 0x01;
+        }
+        if self.num_lock {
+            mask |= 0x02;
+        }
+        if self.caps_lock {
+            mask |= 0x04;
+        }
+        LED_MASK.store(mask, Ordering::Relaxed);
+        LEDS_DIRTY.store(true, Ordering::Release);
     }
 
     fn modifiers(&self) -> u8 {
@@ -82,6 +120,18 @@ impl KeyboardState {
     }
 
     fn decode_scancode(&mut self, sc: u8) {
+        // Ignore PS/2 controller protocol responses (ACK, Resend, BAT OK, Error)
+        if matches!(sc, 0x00 | 0xAA | 0xEE | 0xFA | 0xFE | 0xFF) {
+            return;
+        }
+        if self.pause_skip > 0 {
+            self.pause_skip -= 1;
+            return;
+        }
+        if sc == 0xE1 {
+            self.pause_skip = 2;
+            return;
+        }
         if sc == 0xE0 {
             self.extended = true;
             return;
@@ -128,7 +178,7 @@ impl KeyboardState {
             return;
         }
 
-        // Modifier keys
+        // Modifier & lock keys
         match code {
             0x2A | 0x36 => {
                 self.shift = !released;
@@ -145,6 +195,21 @@ impl KeyboardState {
             0x3A => {
                 if !released {
                     self.caps_lock = !self.caps_lock;
+                    self.sync_led_flags();
+                }
+                return;
+            }
+            0x45 => {
+                if !released {
+                    self.num_lock = !self.num_lock;
+                    self.sync_led_flags();
+                }
+                return;
+            }
+            0x46 => {
+                if !released {
+                    self.scroll_lock = !self.scroll_lock;
+                    self.sync_led_flags();
                 }
                 return;
             }
@@ -171,6 +236,70 @@ impl KeyboardState {
                 }
             }
         }
+    }
+
+    fn decode_hid_boot_report(&mut self, report: &[u8; 8]) {
+        let mod_byte = report[0];
+        let ctrl = (mod_byte & 0x11) != 0;
+        let shift = (mod_byte & 0x22) != 0;
+        let alt = (mod_byte & 0x44) != 0;
+        self.ctrl = ctrl;
+        self.shift = shift;
+        self.alt = alt;
+
+        let mods = self.modifiers();
+        let keys = &report[2..8];
+
+        // Ignore rollover error reports (all 0x01)
+        if keys[0] == 0x01 {
+            return;
+        }
+
+        for &usage in keys {
+            if usage == 0 {
+                continue;
+            }
+            // Emit key-down events only on newly pressed keys (not present in previous report)
+            if self.prev_hid_keys.contains(&usage) {
+                continue;
+            }
+            match usage {
+                0x39 => {
+                    self.caps_lock = !self.caps_lock;
+                    self.sync_led_flags();
+                }
+                0x53 => {
+                    self.num_lock = !self.num_lock;
+                    self.sync_led_flags();
+                }
+                0x47 => {
+                    self.scroll_lock = !self.scroll_lock;
+                    self.sync_led_flags();
+                }
+                0x28 | 0x58 => self.push(KeyEvent { code: KeyCode::Enter, modifiers: mods, ascii: 0 }),
+                0x29 => self.push(KeyEvent { code: KeyCode::Escape, modifiers: mods, ascii: 0 }),
+                0x2A => self.push(KeyEvent { code: KeyCode::Backspace, modifiers: mods, ascii: 0 }),
+                0x2B => self.push(KeyEvent { code: KeyCode::Tab, modifiers: mods, ascii: 0 }),
+                0x4A => self.push(KeyEvent { code: KeyCode::Home, modifiers: mods, ascii: 0 }),
+                0x4C => self.push(KeyEvent { code: KeyCode::Delete, modifiers: mods, ascii: 0 }),
+                0x4D => self.push(KeyEvent { code: KeyCode::End, modifiers: mods, ascii: 0 }),
+                0x4F => self.push(KeyEvent { code: KeyCode::Right, modifiers: mods, ascii: 0 }),
+                0x50 => self.push(KeyEvent { code: KeyCode::Left, modifiers: mods, ascii: 0 }),
+                0x51 => self.push(KeyEvent { code: KeyCode::Down, modifiers: mods, ascii: 0 }),
+                0x52 => self.push(KeyEvent { code: KeyCode::Up, modifiers: mods, ascii: 0 }),
+                _ => {
+                    if let Some(ch) = hid_usage_to_ascii(usage, shift, self.caps_lock) {
+                        self.push(KeyEvent {
+                            code: KeyCode::Char,
+                            modifiers: mods,
+                            ascii: ch,
+                        });
+                    }
+                }
+            }
+        }
+
+        self.prev_hid_keys.copy_from_slice(keys);
     }
 
     fn feed_serial_byte(&mut self, b: u8) {
@@ -279,85 +408,304 @@ fn scancode_to_ascii(code: u8, shift: bool, caps: bool) -> Option<u8> {
     }
 }
 
-static KEYBOARD: IrqSpinLock<KeyboardState> = IrqSpinLock::new(KeyboardState::new());
-
-/// Initialize the 8042 PS/2 keyboard controller (drain stale buffer and enable IRQ1).
-pub fn init() {
-    unsafe {
-        // Drain any pending bytes in the 8042 output buffer
-        for _ in 0..32 {
-            if (inb(PS2_STATUS) & 0x01) != 0 {
-                let _ = inb(PS2_DATA);
-            } else {
-                break;
-            }
-        }
-        // Enable first PS/2 port
-        let _ = wait_input_clear();
-        outb(PS2_CMD, 0xAE);
-        // Read controller configuration byte
-        if wait_input_clear() {
-            outb(PS2_CMD, 0x20);
-            if wait_output_ready() {
-                let mut cfg = inb(PS2_DATA);
-                cfg |= 0x01; // Enable IRQ1
-                cfg |= 0x40; // Enable Set 1 scancode translation
-                if wait_input_clear() {
-                    outb(PS2_CMD, 0x60);
-                    if wait_input_clear() {
-                        outb(PS2_DATA, cfg);
-                    }
-                }
-            }
-        }
+fn hid_usage_to_ascii(usage: u8, shift: bool, caps: bool) -> Option<u8> {
+    if (0x04..=0x1D).contains(&usage) {
+        let lower = b'a' + (usage - 0x04);
+        return Some(if shift ^ caps {
+            lower.to_ascii_uppercase()
+        } else {
+            lower
+        });
     }
-    drivers::register(DriverInfo {
-        name: "ps2-kbd",
-        category: "input",
-        domain: DriverDomain::InKernel,
-        active: true,
-    });
+    let (norm, sh) = match usage {
+        0x1E => (b'1', b'!'),
+        0x1F => (b'2', b'@'),
+        0x20 => (b'3', b'#'),
+        0x21 => (b'4', b'$'),
+        0x22 => (b'5', b'%'),
+        0x23 => (b'6', b'^'),
+        0x24 => (b'7', b'&'),
+        0x25 => (b'8', b'*'),
+        0x26 => (b'9', b'('),
+        0x27 => (b'0', b')'),
+        0x2C => (b' ', b' '),
+        0x2D => (b'-', b'_'),
+        0x2E => (b'=', b'+'),
+        0x2F => (b'[', b'{'),
+        0x30 => (b']', b'}'),
+        0x31 | 0x32 => (b'\\', b'|'),
+        0x33 => (b';', b':'),
+        0x34 => (b'\'', b'"'),
+        0x35 => (b'`', b'~'),
+        0x36 => (b',', b'<'),
+        0x37 => (b'.', b'>'),
+        0x38 => (b'/', b'?'),
+        0x54 => (b'/', b'/'),
+        0x55 => (b'*', b'*'),
+        0x56 => (b'-', b'-'),
+        0x57 => (b'+', b'+'),
+        0x59 => (b'1', b'1'),
+        0x5A => (b'2', b'2'),
+        0x5B => (b'3', b'3'),
+        0x5C => (b'4', b'4'),
+        0x5D => (b'5', b'5'),
+        0x5E => (b'6', b'6'),
+        0x5F => (b'7', b'7'),
+        0x60 => (b'8', b'8'),
+        0x61 => (b'9', b'9'),
+        0x62 => (b'0', b'0'),
+        0x63 => (b'.', b'.'),
+        _ => return None,
+    };
+    Some(if shift { sh } else { norm })
 }
 
+static KEYBOARD: IrqSpinLock<KeyboardState> = IrqSpinLock::new(KeyboardState::new());
+
 unsafe fn wait_input_clear() -> bool {
-    for _ in 0..10_000 {
-        if (inb(PS2_STATUS) & 0x02) == 0 {
+    for _ in 0..20_000 {
+        let st = inb(PS2_STATUS);
+        if st == 0xFF {
+            return false;
+        }
+        if (st & 0x02) == 0 {
             return true;
         }
+        core::hint::spin_loop();
     }
     false
 }
 
 unsafe fn wait_output_ready() -> bool {
-    for _ in 0..10_000 {
-        if (inb(PS2_STATUS) & 0x01) != 0 {
+    for _ in 0..20_000 {
+        let st = inb(PS2_STATUS);
+        if st == 0xFF {
+            return false;
+        }
+        if (st & 0x01) != 0 {
             return true;
         }
+        core::hint::spin_loop();
     }
     false
 }
 
+/// Send a byte directly to the PS/2 Port 1 keyboard and wait briefly for ACK (`0xFA`).
+unsafe fn kbd_send_cmd(byte: u8) -> Option<u8> {
+    if !wait_input_clear() {
+        return None;
+    }
+    outb(PS2_DATA, byte);
+    for _ in 0..30_000 {
+        let st = inb(PS2_STATUS);
+        if st == 0xFF {
+            return None;
+        }
+        if (st & 0x01) != 0 && (st & 0x20) == 0 {
+            return Some(inb(PS2_DATA));
+        }
+        core::hint::spin_loop();
+    }
+    None
+}
+
+/// Drain any stale bytes sitting in the 8042 output buffer (essential right before `sti`
+/// on real hardware so edge-triggered IRQ1/IRQ12 are never wedged by a buffered byte!).
+pub fn drain_ps2() {
+    if !PS2_PRESENT.load(Ordering::Relaxed) {
+        return;
+    }
+    let _guard = PS2_IO_LOCK.lock();
+    unsafe {
+        for _ in 0..64 {
+            let st = inb(PS2_STATUS);
+            if st == 0xFF || (st & 0x01) == 0 {
+                break;
+            }
+            let _ = inb(PS2_DATA);
+        }
+    }
+}
+
+/// Initialize the 8042 PS/2 keyboard controller cleanly for real bare-metal laptops & QEMU.
+pub fn init() {
+    let present = unsafe {
+        let _guard = PS2_IO_LOCK.lock();
+        let initial_st = inb(PS2_STATUS);
+        if initial_st == 0xFF {
+            false
+        } else {
+            // 1. Drain any stale bytes left by UEFI firmware
+            for _ in 0..64 {
+                let st = inb(PS2_STATUS);
+                if st == 0xFF || (st & 0x01) == 0 {
+                    break;
+                }
+                let _ = inb(PS2_DATA);
+            }
+
+            // 2. Enable Port 1 on the 8042 controller
+            if wait_input_clear() {
+                outb(PS2_CMD, 0xAE);
+            }
+
+            // 3. Read & patch 8042 Controller Configuration Byte:
+            //    - Bit 0 = 1: Enable Port 1 IRQ1
+            //    - Bit 4 = 0: ENABLE Port 1 Clock (critical on HP/InsydeH2O UEFI laptops!)
+            //    - Bit 6 = 1: Enable Set 1 scancode translation
+            if wait_input_clear() {
+                outb(PS2_CMD, 0x20);
+                if wait_output_ready() {
+                    let mut cfg = inb(PS2_DATA);
+                    cfg |= 0x01;  // Enable IRQ1
+                    cfg |= 0x40;  // Enable Set 1 translation
+                    cfg &= !0x10; // Clear Port 1 clock disable
+                    if wait_input_clear() {
+                        outb(PS2_CMD, 0x60);
+                        if wait_input_clear() {
+                            outb(PS2_DATA, cfg);
+                        }
+                    }
+                }
+            }
+
+            // 4. Send 0xF4 (Enable Scanning) to Port 1 keyboard so real laptop EC keyboards start sending scancodes
+            let _ = kbd_send_cmd(0xF4);
+
+            // 5. Reset hardware LEDs (Caps/Num/Scroll = off) via 0xED
+            if kbd_send_cmd(0xED) == Some(0xFA) {
+                let _ = kbd_send_cmd(0x00);
+            }
+
+            // 6. Drain any trailing ACK bytes
+            for _ in 0..16 {
+                let st = inb(PS2_STATUS);
+                if st == 0xFF || (st & 0x01) == 0 {
+                    break;
+                }
+                let _ = inb(PS2_DATA);
+            }
+            true
+        }
+    };
+
+    PS2_PRESENT.store(present, Ordering::SeqCst);
+    drivers::register(DriverInfo {
+        name: "ps2-kbd",
+        category: "input",
+        domain: DriverDomain::InKernel,
+        active: present,
+    });
+}
+
+/// Non-blocking hybrid poll of the 8042 output buffer for BOTH keyboard and mouse bytes.
+/// Guarantees PS/2 input works even if an OEM laptop ACPI/IOAPIC drops or masks edge IRQ1/IRQ12,
+/// and prevents the 8042 buffer from ever wedging on a missed interrupt edge.
+pub fn poll_ps2() {
+    if !PS2_PRESENT.load(Ordering::Relaxed) {
+        return;
+    }
+
+    let mut batch = [(false, 0u8); 32];
+    let mut n = 0usize;
+    {
+        let Some(_guard) = PS2_IO_LOCK.try_lock() else {
+            return;
+        };
+        unsafe {
+            while n < batch.len() {
+                let st = inb(PS2_STATUS);
+                if st == 0xFF || (st & 0x01) == 0 {
+                    break;
+                }
+                let is_aux = (st & 0x20) != 0;
+                let byte = inb(PS2_DATA);
+                batch[n] = (is_aux, byte);
+                n += 1;
+            }
+        }
+    }
+
+    if n > 0 {
+        for &(is_aux, byte) in &batch[..n] {
+            if is_aux {
+                crate::drivers::mouse::feed_ps2_byte(byte);
+            } else {
+                KEYBOARD.lock().decode_scancode(byte);
+            }
+        }
+    }
+}
+
+/// Flush pending Caps/Num/Scroll Lock LED changes to PS/2 (`0xED`) and USB HID keyboards.
+/// Safe to invoke from non-IRQ poll paths (`try_read_key`).
+fn flush_hardware_leds() {
+    if !LEDS_DIRTY.swap(false, Ordering::AcqRel) {
+        return;
+    }
+    let mask = LED_MASK.load(Ordering::Relaxed);
+
+    if PS2_PRESENT.load(Ordering::Relaxed) {
+        let mut stray = [(false, 0u8); 16];
+        let mut stray_n = 0usize;
+        {
+            let _guard = PS2_IO_LOCK.lock();
+            unsafe {
+                // Save any unread user bytes before sending 0xED so we never lose a keystroke
+                while stray_n < stray.len() {
+                    let st = inb(PS2_STATUS);
+                    if st == 0xFF || (st & 0x01) == 0 {
+                        break;
+                    }
+                    stray[stray_n] = ((st & 0x20) != 0, inb(PS2_DATA));
+                    stray_n += 1;
+                }
+                if kbd_send_cmd(0xED) == Some(0xFA) {
+                    let _ = kbd_send_cmd(mask & 0x07);
+                }
+            }
+        }
+        for &(is_aux, byte) in &stray[..stray_n] {
+            if is_aux {
+                crate::drivers::mouse::feed_ps2_byte(byte);
+            } else {
+                KEYBOARD.lock().decode_scancode(byte);
+            }
+        }
+    }
+
+    crate::drivers::xhci::set_keyboard_leds(mask);
+}
+
 /// Invoked from IDT vector 33 (IRQ1 — PS/2 Keyboard).
 pub fn handle_irq() {
-    let status = unsafe { inb(PS2_STATUS) };
-    if (status & 0x01) == 0 || (status & 0x20) != 0 {
-        return; // Not a keyboard byte (aux mouse data or empty buffer)
-    }
-    let sc = unsafe { inb(PS2_DATA) };
-    KEYBOARD.lock().decode_scancode(sc);
+    poll_ps2();
 }
 
 /// Invoked from IDT vector 36 (IRQ4 — COM1 Serial RX).
 pub fn handle_serial_irq() {
-    while let Some(b) = crate::drivers::serial::try_read_byte() {
+    for _ in 0..32 {
+        let Some(b) = crate::drivers::serial::try_read_byte() else {
+            break;
+        };
         KEYBOARD.lock().feed_serial_byte(b);
     }
 }
 
-/// Non-blocking poll for the next `KeyEvent` from either PS/2 IRQ1 or COM1 Serial RX.
+/// Inject an 8-byte USB HID Boot Protocol Keyboard report from `drivers::xhci`.
+pub fn push_hid_boot_report(report: &[u8; 8]) {
+    KEYBOARD.lock().decode_hid_boot_report(report);
+}
+
+/// Non-blocking poll for the next `KeyEvent` from PS/2 (IRQ1 + hybrid poll), USB xHCI HID, or COM1 Serial.
 pub fn try_read_key() -> Option<KeyEvent> {
-    // Drain any incoming serial console bytes into the unified key queue.
-    while let Some(b) = crate::drivers::serial::try_read_byte() {
+    poll_ps2();
+    crate::drivers::xhci::poll();
+    flush_hardware_leds();
+    for _ in 0..32 {
+        let Some(b) = crate::drivers::serial::try_read_byte() else {
+            break;
+        };
         KEYBOARD.lock().feed_serial_byte(b);
     }
     KEYBOARD.lock().pop()
@@ -374,4 +722,10 @@ pub fn read_key(blocking: bool) -> Option<KeyEvent> {
         }
         crate::sched::yield_now();
     }
+}
+
+/// Acquire raw 8042 port lock safely for `drivers::mouse::init()` aux probing.
+pub(crate) fn with_ps2_io_lock<R, F: FnOnce() -> R>(f: F) -> R {
+    let _guard = PS2_IO_LOCK.lock();
+    f()
 }

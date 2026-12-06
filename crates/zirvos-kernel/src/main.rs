@@ -11,6 +11,7 @@ mod drivers;
 mod mm;
 mod object;
 mod sched;
+mod security;
 mod selftest;
 mod store;
 mod sync;
@@ -105,15 +106,17 @@ pub extern "sysv64" fn _start(boot_info: &'static BootInfo) -> ! {
 
     // 3. Bring up double-buffered GOP graphical framebuffer & immediately show ZirvOS Bootsplash
     let fb_double_buffered = drivers::console::init(&boot_info.framebuffer);
-    if boot_info.ui_image.phys_base != 0 && boot_info.ui_image.size > 0 {
-        drivers::splash::init("Starting up...");
+    let has_gui_boot = (boot_info.rootfs_image.phys_base != 0 && boot_info.rootfs_image.size > 0)
+        || (boot_info.ui_image.phys_base != 0 && boot_info.ui_image.size > 0);
+    if has_gui_boot {
+        drivers::splash::init("Verifying sealed ZirvFS root...");
     }
 
     kprintln!("==================================================================");
-    kprintln!("  ZirvOS  |  Zirvium Kernel v0.3.0 (Non-POSIX Hybrid x86_64)");
+    kprintln!("  ZirvOS  |  Zirvium Kernel v0.6.0 (Hybrid ISO/ZirvFS-v2 x86_64)");
     kprintln!("==================================================================");
 
-    // 4. CPU features, brand string, MAXPHYADDR, GDT + TSS, PerCPU GS-base, IDT
+    // 4. CPU features, brand string, MAXPHYADDR, GDT + TSS, PerCPU GS-base, IDT, SMAP/SMEP/UMIP/Entropy
     let features = arch::init_cpu_features();
     unsafe {
         CPU_VENDOR = features.vendor;
@@ -123,59 +126,92 @@ pub extern "sysv64" fn _start(boot_info: &'static BootInfo) -> ! {
     let arch_max_tib = ((1u64 << features.phys_addr_bits.min(52)).min(zirvos_abi::HHDM_MAX_SIZE))
         / (1024 * 1024 * 1024 * 1024);
     kprintln!(
-        "[cpu]  {} ({}) {}-bit phys ({} TiB arch limit, 1G-pg={}) SMEP={} SYSCALL={}",
+        "[  OK  ] CPU {} ({}) {}-bit phys ({} TiB max) SMEP={} SMAP={} UMIP={} RDRAND={}",
         cpu_brand_str(),
         cpu_vendor_str(),
         features.phys_addr_bits,
         arch_max_tib.max(1),
-        features.has_1g_pages,
         features.has_smep,
-        features.has_syscall
+        features.has_smap,
+        features.has_umip,
+        features.has_rdrand
     );
 
     arch::gdt::init(KERNEL_BOOT_STACK_TOP);
     arch::percpu::init_bsp(KERNEL_BOOT_STACK_TOP);
     arch::idt::init();
-    kprintln!("[arch] GDT/TSS (IST1=DF, IST2=NMI), PerCPU GS-base, 256-entry IDT ready");
+    let aead_ok = security::init(&features);
+    kprintln!(
+        "[  OK  ] Security: GDT/TSS/IDT + SMAP={} + AEAD(ChaCha20-Poly1305)={}",
+        arch::smap_enabled(),
+        aead_ok
+    );
 
     // 5. Memory statistics (supports full 4 GiB+ physical RAM)
     let total_mib = (frame_stats.total_usable_frames * 4096) / (1024 * 1024);
     let free_mib = (frame_stats.free_frames * 4096) / (1024 * 1024);
     let heap_stats = mm::heap::stats();
     kprintln!(
-        "[mm]   RAM: {} MiB ({} MiB free, max phys {:#x}) | Heap: {} MiB @ {:#x}",
+        "[  OK  ] Memory: {} MiB RAM ({} MiB free, max phys {:#x}) | Heap {} MiB",
         total_mib,
         free_mib,
         frame_stats.max_phys_addr,
-        heap_stats.total_bytes / (1024 * 1024),
-        zirvos_abi::KERNEL_HEAP_BASE
+        heap_stats.total_bytes / (1024 * 1024)
     );
 
-    // 6. Fast SYSCALL/SYSRET MSRs, Scheduler & Non-POSIX Object Store
-    drivers::splash::update(24, 2, "Starting up...", None);
+    // 6. Fast SYSCALL/SYSRET MSRs, Scheduler, Object Store & Early Sealed RO RootFS + RAM tmpfs
+    drivers::splash::update(22, 2, "Mounting / (ZirvFS-RO) & /tmp (RAM)...", None);
     syscall::init();
     sched::init(KERNEL_BOOT_STACK_TOP);
     store::init();
 
-    // 7. Bring up Generic Driver Set (PCI Bus first so GPU & AHCI Storage can bind to discovered PCI devices!)
-    drivers::splash::update(40, 4, "Getting things ready...", None);
+    let (root_mounted, root_verified) = zirvfs::init_early_rootfs(boot_info);
+    if root_mounted {
+        kprintln!(
+            "[  OK  ] Mounted / (ZirvFS v2.0 Read-Only, SHA-256 Merkle Verified={})",
+            root_verified
+        );
+    } else {
+        kprintln!("[ WARN ] Booted in Legacy ESP mode (no sealed \\boot\\rootfs.zirvfs)");
+    }
+    kprintln!("[  OK  ] Mounted /tmp (16 MiB RAM tmpfs) & /run (4 MiB RAM tmpfs)");
+
+    // 7. Bring up Generic Driver Set (PCI Bus first so GPU & AHCI Storage can bind!)
+    drivers::splash::update(40, 4, "Probing PCI, GPU & exFAT/ZirvFS drives...", None);
     drivers::register(DriverInfo {
         name: "uart16550",
         category: "serial",
         domain: DriverDomain::InKernel,
-        active: true,
+        active: drivers::serial::is_present(),
     });
     let pci_count = drivers::pci::init();
     let gpu_info = drivers::gpu::init(&boot_info.framebuffer, fb_double_buffered);
     drivers::keyboard::init();
     let seamless_mouse = drivers::mouse::init(boot_info.framebuffer.width, boot_info.framebuffer.height);
+    let (xhci_ctrls, usb_kbds, usb_mice) = drivers::xhci::init();
+    let (i2c_ctrls, i2c_tps) = drivers::i2c_hid::init();
     drivers::rtc::init();
     let (disk_count, live_only) = drivers::storage::init();
-    let fs_info = zirvfs::init();
+    let fs_info = zirvfs::mount_storage_drives();
     let net_info = zirvnet::init();
     let audio_info = drivers::audio::init();
     drivers::power::init();
 
+    let mounts = zirvfs::list_mounts(16);
+    for m in &mounts {
+        let mp = core::str::from_utf8(&m.mountpoint).unwrap_or("?").trim_end_matches('\0');
+        let fst = core::str::from_utf8(&m.fs_type).unwrap_or("?").trim_end_matches('\0');
+        let dev = core::str::from_utf8(&m.device).unwrap_or("?").trim_end_matches('\0');
+        let mode = if (m.flags & zirvos_abi::FS_VOL_READONLY) != 0 { "ro" } else { "rw" };
+        kprintln!(
+            "[  OK  ] VFS Mount {:<12} type={:<9} dev={:<10} ({}, {} KiB)",
+            mp,
+            fst,
+            dev,
+            mode,
+            m.total_bytes / 1024
+        );
+    }
     if fs_info.mounted != 0 {
         let dname = core::str::from_utf8(&fs_info.backing_disk)
             .unwrap_or("ramblk0")
@@ -190,7 +226,8 @@ pub extern "sysv64" fn _start(boot_info: &'static BootInfo) -> ! {
             .map(|p| p.as_str())
             .unwrap_or("Hybrid");
         kprintln!(
-            "[zirvfs] ZirvFS v1.0 mounted on {} ({}x4KiB CoW, {}, {}, branch={}, commit=#{}, txg={})",
+            "[zirvfs] Active ZirvFS v{} on {} ({}x4KiB CoW, {}, {}, branch={}, commit=#{}, txg={})",
+            fs_info.format_ver,
             dname,
             fs_info.total_blocks,
             red,
@@ -284,11 +321,21 @@ pub extern "sysv64" fn _start(boot_info: &'static BootInfo) -> ! {
         );
     }
     kprintln!(
-        "[inp]  Pointer: {}",
+        "[inp]  PS/2={} | USB-xHCI={} (kbd={}, mouse={}) | I2C-HID={} (tp={}) | Pointer={}",
+        drivers::keyboard::ps2_present(),
+        xhci_ctrls,
+        usb_kbds,
+        usb_mice,
+        i2c_ctrls,
+        i2c_tps,
         if seamless_mouse {
-            "VirtIO-Tablet (Seamless Ungrabbed Absolute + Scroll)"
+            "VirtIO-Tablet"
+        } else if i2c_tps > 0 {
+            "Intel-I2C-Touchpad"
+        } else if usb_mice > 0 {
+            "USB-xHCI-HID"
         } else {
-            "PS/2 IntelliMouse (IRQ12 Relative)"
+            "PS/2-Hybrid"
         }
     );
 
@@ -326,27 +373,36 @@ pub extern "sysv64" fn _start(boot_info: &'static BootInfo) -> ! {
         now.second
     );
     kprintln!(
-        "[apic] LAPIC={:#x} id={} IOAPIC={:#x} timer={}-{}Hz (IRQ1 kbd + IRQ4 uart routed)",
+        "[apic] LAPIC={:#x} id={} mode={} IOAPIC={:#x} timer={}-{}Hz (IRQ1/4/12 routed)",
         apic_info.lapic_phys,
         apic_info.lapic_id,
+        if apic_info.using_x2apic { "x2APIC" } else { "xAPIC-UC" },
         apic_info.ioapic_phys.unwrap_or(0),
         if apic_info.using_lapic_timer { "LAPIC" } else { "PIT" },
         arch::apic::TICK_HZ
     );
 
-    // 9. Run built-in Zirvium kernel self-test suite
-    drivers::splash::update(72, 8, "Almost there...", None);
+    // 9. Run built-in Zirvium kernel & cryptographic self-test suite
+    drivers::splash::update(74, 8, "Verifying kernel & crypto...", None);
     selftest::run_all();
-    drivers::splash::update(84, 10, "Almost there...", None);
+    drivers::splash::update(86, 10, "Launching ZirvUI from /bin...", None);
 
-    // 10. Spawn Ring-3 bootstrap verifier (`INIT.ELF`)
-    if boot_info.init_image.phys_base != 0 && boot_info.init_image.size > 0 {
-        let init_bytes = unsafe {
+    // 10. Spawn Ring-3 bootstrap verifier (`/bin/init.elf` from RO ZirvFS `/` or legacy ESP fallback)
+    let init_elf_owned = zirvfs::read_rootfs_kernel("/bin/init.elf").ok();
+    let init_slice: Option<&[u8]> = if let Some(ref v) = init_elf_owned {
+        Some(v.as_slice())
+    } else if boot_info.init_image.phys_base != 0 && boot_info.init_image.size > 0 {
+        Some(unsafe {
             core::slice::from_raw_parts(
                 mm::phys_to_virt(boot_info.init_image.phys_base) as *const u8,
                 boot_info.init_image.size as usize,
             )
-        };
+        })
+    } else {
+        None
+    };
+
+    if let Some(init_bytes) = init_slice {
         let (kernel_ep, init_ep) = ChannelEndpoint::create_pair();
         let _ = kernel_ep.send(b"Zirvium-Bootstrap-v2".to_vec(), alloc::vec![]);
         match sched::spawn_user_task(
@@ -355,7 +411,11 @@ pub extern "sysv64" fn _start(boot_info: &'static BootInfo) -> ! {
             Some((KObject::Channel(init_ep), Rights::DEFAULT_CHANNEL)),
         ) {
             Ok((task_id, tid)) => {
-                kprintln!("[init] Spawned Ring-3 'zirvos.init' (task={}, thread={})", task_id, tid);
+                kprintln!(
+                    "[  OK  ] Spawned /bin/init.elf -> 'zirvos.init' (task={}, thread={})",
+                    task_id,
+                    tid
+                );
                 let _ = sched::with_current_task(|ktask| {
                     ktask
                         .handles
@@ -365,46 +425,69 @@ pub extern "sysv64" fn _start(boot_info: &'static BootInfo) -> ! {
             Err(e) => kprintln!("[init] ERROR spawning zirvos.init: {:?}", e),
         }
     }
+    drop(init_elf_owned);
 
-    // 11. Launch default Desktop Environment: ZirvUI (`ZIRVUI.ELF`, hosting ZirvShell as a terminal app).
-    //     Only falls back to standalone ZirvShell if ZIRVUI.ELF is absent.
-    if boot_info.ui_image.phys_base != 0 && boot_info.ui_image.size > 0 {
-        let ui_bytes = unsafe {
+    // 11. Launch default Desktop Environment: `/bin/zirvui.elf` from Sealed RO ZirvFS `/`
+    //     (falls back to `/bin/zirvshell.elf` or legacy ESP slices if absent).
+    let ui_elf_owned = zirvfs::read_rootfs_kernel("/bin/zirvui.elf").ok();
+    let ui_slice: Option<&[u8]> = if let Some(ref v) = ui_elf_owned {
+        Some(v.as_slice())
+    } else if boot_info.ui_image.phys_base != 0 && boot_info.ui_image.size > 0 {
+        Some(unsafe {
             core::slice::from_raw_parts(
                 mm::phys_to_virt(boot_info.ui_image.phys_base) as *const u8,
                 boot_info.ui_image.size as usize,
             )
-        };
+        })
+    } else {
+        None
+    };
+
+    if let Some(ui_bytes) = ui_slice {
         match sched::spawn_user_task("zirvos.ui", ui_bytes, None) {
             Ok((task_id, tid)) => {
                 kprintln!(
-                    "[ui]   Spawned Ring-3 ZirvUI Desktop Environment (task={}, thread={})",
+                    "[  OK  ] Spawned /bin/zirvui.elf -> ZirvUI Desktop (task={}, thread={})",
                     task_id,
                     tid
                 );
             }
             Err(e) => kprintln!("[ui]   ERROR spawning ZirvUI: {:?}", e),
         }
-    } else if boot_info.shell_image.phys_base != 0 && boot_info.shell_image.size > 0 {
-        let shell_bytes = unsafe {
-            core::slice::from_raw_parts(
-                mm::phys_to_virt(boot_info.shell_image.phys_base) as *const u8,
-                boot_info.shell_image.size as usize,
-            )
+        drop(ui_elf_owned);
+    } else {
+        drop(ui_elf_owned);
+        let shell_elf_owned = zirvfs::read_rootfs_kernel("/bin/zirvshell.elf").ok();
+        let shell_slice: Option<&[u8]> = if let Some(ref v) = shell_elf_owned {
+            Some(v.as_slice())
+        } else if boot_info.shell_image.phys_base != 0 && boot_info.shell_image.size > 0 {
+            Some(unsafe {
+                core::slice::from_raw_parts(
+                    mm::phys_to_virt(boot_info.shell_image.phys_base) as *const u8,
+                    boot_info.shell_image.size as usize,
+                )
+            })
+        } else {
+            None
         };
-        match sched::spawn_user_task("zirvos.shell", shell_bytes, None) {
-            Ok((task_id, tid)) => {
-                kprintln!(
-                    "[shell] Spawned fallback Ring-3 ZirvShell (task={}, thread={})",
-                    task_id,
-                    tid
-                );
+        if let Some(shell_bytes) = shell_slice {
+            match sched::spawn_user_task("zirvos.shell", shell_bytes, None) {
+                Ok((task_id, tid)) => {
+                    kprintln!(
+                        "[  OK  ] Spawned /bin/zirvshell.elf -> ZirvShell (task={}, thread={})",
+                        task_id,
+                        tid
+                    );
+                }
+                Err(e) => kprintln!("[shell] ERROR spawning ZirvShell: {:?}", e),
             }
-            Err(e) => kprintln!("[shell] ERROR spawning ZirvShell: {:?}", e),
         }
+        drop(shell_elf_owned);
     }
 
     kprintln!("[boot] Zirvium enabling interrupts & handing control to scheduler...");
+    // Final drain of any boot-time 8042 bytes so edge-triggered IRQ1/IRQ12 are never wedged!
+    drivers::keyboard::drain_ps2();
     arch::enable_interrupts();
 
     loop {

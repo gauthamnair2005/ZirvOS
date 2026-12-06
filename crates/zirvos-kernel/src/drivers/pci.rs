@@ -138,12 +138,13 @@ fn class_name(class: u8, subclass: u8, prog_if: u8) -> &'static str {
             _ => "USB:Controller",
         },
         (0x0C, 0x05) => "Bus:SMBus",
+        (0x0C, 0x80) => "Bus:SerialIO-I2C",
         (0x0C, _) => "Bus:Serial",
         _ => "PCI:Device",
     }
 }
 
-fn match_generic_driver(vendor_id: u16, class: u8, subclass: u8) -> &'static str {
+fn match_generic_driver(vendor_id: u16, class: u8, subclass: u8, prog_if: u8) -> &'static str {
     if vendor_id == 0x1AF4 {
         return "virtio-generic";
     }
@@ -155,12 +156,14 @@ fn match_generic_driver(vendor_id: u16, class: u8, subclass: u8) -> &'static str
         (0x04, 0x01) => "ac97-audio",
         (0x04, 0x03) => "hda-audio",
         (0x06, _) => "pci-bus",
+        (0x0C, 0x03) if prog_if == 0x30 => "xhci-usb-hid",
         (0x0C, 0x05) => "smbus-generic",
+        (0x0C, 0x80) if vendor_id == 0x8086 => "intel-i2c-hid",
         _ => "unbound",
     }
 }
 
-/// Enumerate PCI buses 0..=7 (covers standard q35/i440fx + bridged hierarchies) and register devices.
+/// Enumerate PCI buses 0..=15 (covers modern Intel/AMD laptops, q35/i440fx + bridged hierarchies).
 pub fn init() -> usize {
     drivers::register(DriverInfo {
         name: "pci-bus",
@@ -170,7 +173,7 @@ pub fn init() -> usize {
     });
 
     let mut count = 0usize;
-    for bus in 0u8..8 {
+    for bus in 0u8..16 {
         for slot in 0u8..32 {
             let id0 = pci_read32(bus, slot, 0, 0x00);
             let vendor0 = (id0 & 0xFFFF) as u16;
@@ -217,7 +220,7 @@ pub fn init() -> usize {
                     bar0,
                     class_name: class_name(class_code, subclass, prog_if),
                     vendor_name: vendor_name(vendor_id),
-                    driver_name: match_generic_driver(vendor_id, class_code, subclass),
+                    driver_name: match_generic_driver(vendor_id, class_code, subclass, prog_if),
                 });
                 count += 1;
             }

@@ -143,9 +143,12 @@ pub enum Syscall {
     /// Zirv3D Hardware GPU Acceleration Operations (`GpuOp`: QueryCaps, Submit3D, WaitFence, Blit2D).
     /// args: `(op, arg1, arg2, arg3, arg4)` -> `rdx = fence_or_bytes`
     GpuOp = 96,
-    /// **ZirvFS v1.0** CoW, Version Control, Redundancy, Wear-Leveling & HDD-Optimized FS Operations (`FsOp`).
+    /// **ZirvFS v2.0** CoW, Version Control, Redundancy, Encryption, exFAT/tmpfs VFS Operations (`FsOp`).
     /// args: `(op, arg1, arg2, arg3, arg4)` -> `rdx = result`
     FsOp = 97,
+    /// **Zirvium Security & Audit Subsystem** (`SecurityOp`: Status, AuditLog, VerifyRoot, GetEntropy).
+    /// args: `(op, arg1, arg2, arg3, arg4)` -> `rdx = result`
+    SecurityOp = 98,
 }
 
 impl Syscall {
@@ -197,6 +200,7 @@ impl Syscall {
             95 => Some(Syscall::PowerControl),
             96 => Some(Syscall::GpuOp),
             97 => Some(Syscall::FsOp),
+            98 => Some(Syscall::SecurityOp),
             _ => None,
         }
     }
@@ -1083,3 +1087,107 @@ pub const CHANNEL_MAX_MSG_HANDLES: usize = 16;
 
 /// Default Pipe buffer capacity in bytes (16 KiB).
 pub const PIPE_DEFAULT_CAPACITY: usize = 16 * 1024;
+
+/// Sub-operations dispatched by `Syscall::SecurityOp`.
+#[repr(u64)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SecurityOp {
+    /// Query hardware & filesystem security status into `*mut SecurityStatus` (`a1`).
+    Status = 0,
+    /// Read recent Ring-0 security audit log entries into `*mut AuditRecord` (`a1`, `a2 = max`) -> `rdx = count`.
+    AuditLog = 1,
+    /// Re-verify live AEAD crypto self-test and `/` Read-Only RootFS Merkle seal -> `rdx = 1 if ok else 0`.
+    VerifyRoot = 2,
+    /// Fill user buffer (`a1 = ptr`, `a2 = len <= 256`) with kernel DRBG entropy -> `rdx = bytes`.
+    GetEntropy = 3,
+}
+
+impl SecurityOp {
+    pub const fn from_u64(v: u64) -> Option<Self> {
+        match v {
+            0 => Some(Self::Status),
+            1 => Some(Self::AuditLog),
+            2 => Some(Self::VerifyRoot),
+            3 => Some(Self::GetEntropy),
+            _ => None,
+        }
+    }
+}
+
+/// Kernel hardware & filesystem security posture snapshot returned by `SecurityOp::Status`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct SecurityStatus {
+    pub smep_enabled: u8,
+    pub smap_enabled: u8,
+    pub nxe_enabled: u8,
+    pub umip_enabled: u8,
+    pub rdrand_avail: u8,
+    pub rdseed_avail: u8,
+    pub aead_selftest_ok: u8,
+    pub rootfs_sealed: u8,
+    pub rootfs_verified: u8,
+    pub rootfs_readonly: u8,
+    pub active_vol_encrypted: u8,
+    pub active_vol_locked: u8,
+    pub boot_esp_guard: u8,
+    pub _pad: [u8; 3],
+    pub audit_count: u32,
+    pub policy_violations: u32,
+    pub bitrot_healed: u32,
+    pub rootfs_merkle: [u8; 32],
+    pub boot_mode_label: [u8; 24],
+}
+
+impl Default for SecurityStatus {
+    fn default() -> Self {
+        Self {
+            smep_enabled: 0,
+            smap_enabled: 0,
+            nxe_enabled: 0,
+            umip_enabled: 0,
+            rdrand_avail: 0,
+            rdseed_avail: 0,
+            aead_selftest_ok: 0,
+            rootfs_sealed: 0,
+            rootfs_verified: 0,
+            rootfs_readonly: 0,
+            active_vol_encrypted: 0,
+            active_vol_locked: 0,
+            boot_esp_guard: 1,
+            _pad: [0; 3],
+            audit_count: 0,
+            policy_violations: 0,
+            bitrot_healed: 0,
+            rootfs_merkle: [0; 32],
+            boot_mode_label: [0; 24],
+        }
+    }
+}
+
+/// Ring-0 security audit log entry returned by `SecurityOp::AuditLog`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct AuditRecord {
+    pub seq: u32,
+    /// `0` = Info, `1` = Ok, `2` = Warn, `3` = Alert.
+    pub severity: u8,
+    /// `0` = Boot, `1` = CpuHw, `2` = Crypto, `3` = Storage, `4` = Vfs, `5` = Cap.
+    pub category: u8,
+    pub _pad: [u8; 2],
+    pub timestamp_ms: u64,
+    pub message: [u8; 56],
+}
+
+impl Default for AuditRecord {
+    fn default() -> Self {
+        Self {
+            seq: 0,
+            severity: 0,
+            category: 0,
+            _pad: [0; 2],
+            timestamp_ms: 0,
+            message: [0; 56],
+        }
+    }
+}

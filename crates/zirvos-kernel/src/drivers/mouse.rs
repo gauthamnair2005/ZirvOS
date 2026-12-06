@@ -1,11 +1,11 @@
-//! Unified Pointer Driver: VirtIO-Tablet (Seamless Ungrabbed Absolute Mode) +
-//! PS/2 8042 IntelliMouse (IRQ12 with Scroll Wheel & Relative Fallback).
-//!
-//! When `virtio-tablet-pci` is present, pointer coordinates are 1:1 absolute and
-//! never trap the host cursor inside QEMU; otherwise falls back cleanly to PS/2 IntelliMouse.
+//! Unified Pointer Driver:
+//! - VirtIO-Tablet (QEMU seamless ungrabbed absolute mode)
+//! - USB xHCI HID Boot Mouse (external USB mice / wireless dongles)
+//! - Intel Serial IO DesignWare I2C + HID-over-I2C Precision Touchpad (modern Intel laptops)
+//! - PS/2 8042 IntelliMouse (safe non-destructive probe + IRQ12 + hybrid 8042 polling)
 
 use crate::arch::{inb, outb};
-use crate::drivers::{self, virtio_input, DriverDomain, DriverInfo};
+use crate::drivers::{self, keyboard, virtio_input, DriverDomain, DriverInfo};
 use crate::sync::IrqSpinLock;
 use zirvos_abi::MouseState;
 
@@ -25,6 +25,7 @@ struct MouseInner {
     buttons: u8,
     moved: bool,
     has_wheel: bool,
+    is_absolute: bool,
     max_x: i32,
     max_y: i32,
 }
@@ -43,9 +44,23 @@ impl MouseInner {
             buttons: 0,
             moved: false,
             has_wheel: false,
+            is_absolute: false,
             max_x: 1280,
             max_y: 800,
         }
+    }
+
+    fn apply_relative(&mut self, dx: i32, dy: i32, dz: i32, buttons: u8, has_wheel: bool) {
+        if has_wheel {
+            self.has_wheel = true;
+        }
+        self.buttons = buttons & 0x07;
+        self.x = (self.x + dx).clamp(0, (self.max_x - 1).max(0));
+        self.y = (self.y + dy).clamp(0, (self.max_y - 1).max(0));
+        self.dx_accum += dx;
+        self.dy_accum += dy;
+        self.scroll_accum += dz;
+        self.moved = true;
     }
 
     fn feed_byte(&mut self, b: u8) {
@@ -76,47 +91,69 @@ impl MouseInner {
             } else {
                 0
             };
-
-            self.buttons = flags & 0x07;
-            self.x = (self.x + dx).clamp(0, (self.max_x - 1).max(0));
-            self.y = (self.y + dy).clamp(0, (self.max_y - 1).max(0));
-            self.dx_accum += dx;
-            self.dy_accum += dy;
-            self.scroll_accum += dz;
-            self.moved = true;
+            self.apply_relative(dx, dy, dz, flags & 0x07, self.packet_len == 4);
         }
     }
 }
 
 static MOUSE: IrqSpinLock<MouseInner> = IrqSpinLock::new(MouseInner::new());
 
-unsafe fn wait_write() {
-    for _ in 0..50_000 {
-        if (inb(PS2_STATUS) & 0x02) == 0 {
-            return;
+unsafe fn wait_write() -> bool {
+    for _ in 0..30_000 {
+        let st = inb(PS2_STATUS);
+        if st == 0xFF {
+            return false;
         }
-    }
-}
-
-unsafe fn wait_read() -> bool {
-    for _ in 0..50_000 {
-        if (inb(PS2_STATUS) & 0x01) != 0 {
+        if (st & 0x02) == 0 {
             return true;
         }
+        core::hint::spin_loop();
     }
     false
 }
 
-unsafe fn mouse_cmd(cmd: u8) -> u8 {
-    wait_write();
-    outb(PS2_CMD, 0xD4);
-    wait_write();
-    outb(PS2_DATA, cmd);
-    if wait_read() {
-        inb(PS2_DATA)
-    } else {
-        0
+unsafe fn wait_read() -> bool {
+    for _ in 0..30_000 {
+        let st = inb(PS2_STATUS);
+        if st == 0xFF {
+            return false;
+        }
+        if (st & 0x01) != 0 {
+            return true;
+        }
+        core::hint::spin_loop();
     }
+    false
+}
+
+unsafe fn wait_aux_read() -> Option<u8> {
+    for _ in 0..30_000 {
+        let st = inb(PS2_STATUS);
+        if st == 0xFF {
+            return None;
+        }
+        if (st & 0x01) != 0 {
+            let b = inb(PS2_DATA);
+            if (st & 0x20) != 0 {
+                return Some(b);
+            }
+            // Ignore any non-aux byte rather than mistaking it for an aux ACK
+        }
+        core::hint::spin_loop();
+    }
+    None
+}
+
+unsafe fn mouse_cmd(cmd: u8) -> Option<u8> {
+    if !wait_write() {
+        return None;
+    }
+    outb(PS2_CMD, 0xD4);
+    if !wait_write() {
+        return None;
+    }
+    outb(PS2_DATA, cmd);
+    wait_aux_read()
 }
 
 unsafe fn set_sample_rate(rate: u8) {
@@ -135,7 +172,48 @@ pub fn set_bounds(screen_w: u32, screen_h: u32) {
     }
 }
 
-/// Initialize both VirtIO-Input Seamless Tablet (preferred) and PS/2 IntelliMouse (IRQ12).
+/// Feed a single PS/2 auxiliary mouse byte (from IRQ12 or `keyboard::poll_ps2`).
+pub fn feed_ps2_byte(byte: u8) {
+    MOUSE.lock().feed_byte(byte);
+}
+
+/// Inject a relative pointer delta + scroll + buttons from USB HID Mouse or I2C-HID Touchpad.
+pub fn push_relative(dx: i32, dy: i32, dz: i32, buttons: u8) {
+    MOUSE.lock().apply_relative(dx, dy, dz, buttons, true);
+}
+
+/// Inject an absolute pointer position (scaled to screen bounds) from USB/I2C touch devices.
+#[allow(dead_code)]
+pub fn push_absolute(abs_x: i32, abs_y: i32, src_max_x: i32, src_max_y: i32, buttons: u8, dz: i32) {
+    let mut m = MOUSE.lock();
+    let sx = if src_max_x > 0 {
+        ((abs_x as i64 * m.max_x as i64) / src_max_x as i64) as i32
+    } else {
+        abs_x
+    }
+    .clamp(0, (m.max_x - 1).max(0));
+    let sy = if src_max_y > 0 {
+        ((abs_y as i64 * m.max_y as i64) / src_max_y as i64) as i32
+    } else {
+        abs_y
+    }
+    .clamp(0, (m.max_y - 1).max(0));
+    let dx = sx - m.x;
+    let dy = sy - m.y;
+    m.x = sx;
+    m.y = sy;
+    m.dx_accum += dx;
+    m.dy_accum += dy;
+    m.scroll_accum += dz;
+    m.buttons = buttons & 0x07;
+    m.is_absolute = true;
+    m.has_wheel = true;
+    m.moved = true;
+}
+
+/// Initialize VirtIO-Input Seamless Tablet (preferred) and safely probe PS/2 IntelliMouse (Port 2).
+/// On modern Intel laptops with I2C-only touchpads (no PS/2 AUX device), probing aborts immediately
+/// on the first missing ACK without wedging the 8042 Embedded Controller!
 pub fn init(screen_w: u32, screen_h: u32) -> bool {
     set_bounds(screen_w, screen_h);
     {
@@ -147,39 +225,81 @@ pub fn init(screen_w: u32, screen_h: u32) -> bool {
     // 1. Try seamless ungrabbed VirtIO-Input Tablet first
     let seamless = virtio_input::init();
 
-    // 2. Always initialize PS/2 IntelliMouse (IRQ12) as hardware fallback / dual input
+    // 2. Safely probe PS/2 AUX (Port 2) without ever wedging I2C-touchpad laptop ECs
+    let mut ps2_mouse_ok = false;
     let mut has_wheel = false;
-    unsafe {
-        wait_write();
-        outb(PS2_CMD, 0xA8); // Enable auxiliary PS/2 port
-
-        wait_write();
-        outb(PS2_CMD, 0x20);
-        if wait_read() {
-            let mut cfg = inb(PS2_DATA);
-            cfg |= 0x03;  // Enable IRQ1 + IRQ12
-            cfg &= !0x20; // Enable mouse clock
-            wait_write();
-            outb(PS2_CMD, 0x60);
-            wait_write();
-            outb(PS2_DATA, cfg);
-        }
-
-        let _ = mouse_cmd(0xF6); // Defaults
-        // Magic IntelliMouse scroll-wheel activation sequence: 200, 100, 80 -> Get ID (0xF2)
-        set_sample_rate(200);
-        set_sample_rate(100);
-        set_sample_rate(80);
-        let _ = mouse_cmd(0xF2);
-        if wait_read() {
-            let id = inb(PS2_DATA);
-            if id == 3 || id == 4 {
-                has_wheel = true;
+    if keyboard::ps2_present() {
+        keyboard::with_ps2_io_lock(|| unsafe {
+            if wait_write() {
+                outb(PS2_CMD, 0xA8); // Enable auxiliary PS/2 port
             }
-        }
-        // Set smooth 100 Hz reporting rate & enable packet streaming
-        set_sample_rate(100);
-        let _ = mouse_cmd(0xF4);
+
+            if wait_write() {
+                outb(PS2_CMD, 0x20);
+                if wait_read() {
+                    let mut cfg = inb(PS2_DATA);
+                    cfg |= 0x03;  // Enable IRQ1 + IRQ12
+                    cfg &= !0x10; // Ensure Port 1 keyboard clock stays enabled
+                    cfg &= !0x20; // Enable Port 2 mouse clock
+                    if wait_write() {
+                        outb(PS2_CMD, 0x60);
+                        if wait_write() {
+                            outb(PS2_DATA, cfg);
+                        }
+                    }
+                }
+            }
+
+            // Probe Port 2 presence with a single Set Defaults (0xF6) command:
+            // Only proceed if a real PS/2 mouse / PS/2 touchpad emulation replies 0xFA ACK!
+            if mouse_cmd(0xF6) == Some(0xFA) {
+                ps2_mouse_ok = true;
+                // Magic IntelliMouse scroll-wheel activation sequence: 200, 100, 80 -> Get ID (0xF2)
+                set_sample_rate(200);
+                set_sample_rate(100);
+                set_sample_rate(80);
+                if mouse_cmd(0xF2) == Some(0xFA) {
+                    if let Some(id) = wait_aux_read() {
+                        if id == 3 || id == 4 {
+                            has_wheel = true;
+                        }
+                    }
+                }
+                // Set smooth 100 Hz reporting rate & enable packet streaming
+                set_sample_rate(100);
+                let _ = mouse_cmd(0xF4);
+            } else {
+                // No PS/2 AUX mouse attached (e.g., I2C Precision Touchpad laptop):
+                // Disable Port 2 cleanly so it cannot interfere with Port 1 keyboard IRQ1!
+                if wait_write() {
+                    outb(PS2_CMD, 0xA7);
+                }
+                if wait_write() {
+                    outb(PS2_CMD, 0x20);
+                    if wait_read() {
+                        let mut cfg = inb(PS2_DATA);
+                        cfg &= !0x02; // Disable IRQ12
+                        cfg |= 0x01;  // Keep IRQ1 enabled
+                        cfg &= !0x10; // Keep Port 1 keyboard clock enabled
+                        if wait_write() {
+                            outb(PS2_CMD, 0x60);
+                            if wait_write() {
+                                outb(PS2_DATA, cfg);
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Drain any trailing ACK bytes so the 8042 output buffer starts completely clean
+            for _ in 0..32 {
+                let st = inb(PS2_STATUS);
+                if st == 0xFF || (st & 0x01) == 0 {
+                    break;
+                }
+                let _ = inb(PS2_DATA);
+            }
+        });
     }
 
     {
@@ -192,7 +312,7 @@ pub fn init(screen_w: u32, screen_h: u32) -> bool {
         name: if has_wheel { "ps2-intellimouse" } else { "ps2-mouse" },
         category: "input",
         domain: DriverDomain::InKernel,
-        active: true,
+        active: ps2_mouse_ok,
     });
 
     seamless
@@ -200,16 +320,16 @@ pub fn init(screen_w: u32, screen_h: u32) -> bool {
 
 /// Invoked from IDT vector 44 (IRQ12).
 pub fn handle_irq() {
-    let status = unsafe { inb(PS2_STATUS) };
-    if (status & 0x21) != 0x21 {
-        return; // Not an auxiliary mouse byte
-    }
-    let byte = unsafe { inb(PS2_DATA) };
-    MOUSE.lock().feed_byte(byte);
+    keyboard::poll_ps2();
 }
 
 /// Snapshot unified pointer coordinates, buttons, scroll wheel, and seamless mode status.
 pub fn read_state() -> MouseState {
+    // Poll all hardware input backends (fast lock-free / single-read no-op when idle)
+    keyboard::poll_ps2();
+    crate::drivers::xhci::poll();
+    crate::drivers::i2c_hid::poll();
+
     let (max_x, max_y) = {
         let m = MOUSE.lock();
         (m.max_x, m.max_y)
@@ -227,6 +347,7 @@ pub fn read_state() -> MouseState {
             m.dy_accum += dy;
             m.buttons = sample.buttons;
             m.scroll_accum += sample.scroll;
+            m.is_absolute = true;
             m.moved = true;
         }
         let st = MouseState {
@@ -247,7 +368,7 @@ pub fn read_state() -> MouseState {
         return st;
     }
 
-    // Fallback: PS/2 IntelliMouse (relative)
+    // Unified relative/absolute state from PS/2, USB xHCI HID, or Intel LPSS I2C-HID
     let mut m = MOUSE.lock();
     let st = MouseState {
         x: m.x,
@@ -257,7 +378,7 @@ pub fn read_state() -> MouseState {
         scroll: m.scroll_accum,
         buttons: m.buttons,
         moved: if m.moved { 1 } else { 0 },
-        is_absolute: 0,
+        is_absolute: if m.is_absolute { 1 } else { 0 },
         has_wheel: if m.has_wheel { 1 } else { 0 },
     };
     m.dx_accum = 0;

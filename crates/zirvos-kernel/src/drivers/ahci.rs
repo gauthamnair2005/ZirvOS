@@ -359,7 +359,7 @@ pub fn init() -> usize {
                 continue;
             }
             found_controllers += 1;
-            let abar_virt = phys_to_virt(abar_phys);
+            let abar_virt = crate::mm::map_mmio_uc(abar_phys, 0x2000).unwrap_or_else(|| phys_to_virt(abar_phys));
             let pi = unsafe { core::ptr::read_volatile((abar_virt as usize + HBA_PI) as *const u32) };
 
             for port in 0..32 {

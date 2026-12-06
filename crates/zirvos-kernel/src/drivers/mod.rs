@@ -8,6 +8,7 @@ pub mod ahci;
 pub mod audio;
 pub mod console;
 pub mod gpu;
+pub mod i2c_hid;
 pub mod keyboard;
 pub mod mouse;
 pub mod net;
@@ -19,6 +20,7 @@ pub mod splash;
 pub mod storage;
 pub mod virtio_gpu;
 pub mod virtio_input;
+pub mod xhci;
 
 use alloc::vec::Vec;
 use crate::sync::IrqSpinLock;

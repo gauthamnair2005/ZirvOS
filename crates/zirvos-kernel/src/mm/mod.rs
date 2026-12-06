@@ -16,6 +16,7 @@ use zirvos_abi::{align_up, BootInfo, HHDM_BASE, KERNEL_HEAP_BASE, PAGE_SIZE};
 static HHDM_OFFSET: AtomicU64 = AtomicU64::new(HHDM_BASE);
 static KERNEL_PML4_PHYS: AtomicU64 = AtomicU64::new(0);
 static HEAP_MAPPED_END: AtomicU64 = AtomicU64::new(KERNEL_HEAP_BASE);
+static MMIO_UC_NEXT: AtomicU64 = AtomicU64::new(MMIO_UC_BASE);
 
 /// Lean initial kernel heap (16 MiB); grows automatically on demand without any hardcoded cap.
 const INITIAL_HEAP_BYTES: usize = 16 * 1024 * 1024;
@@ -37,8 +38,48 @@ pub fn kernel_pml4_phys() -> u64 {
     KERNEL_PML4_PHYS.load(Ordering::Relaxed)
 }
 
+/// Dedicated Uncacheable (UC: `PCD | PWT`) kernel virtual arena for hardware MMIO registers (`PML4[506]`).
+/// Guarantees hardware registers (LAPIC, IOAPIC, xHCI, Intel LPSS I2C, AHCI, HDA) are NEVER
+/// accessed through Write-Back (WB) cached HHDM RAM huge pages on >4 GiB real-hardware systems.
+pub const MMIO_UC_BASE: u64 = 0xFFFF_FD00_0000_0000;
+const MMIO_UC_LIMIT: u64 = 0xFFFF_FD80_0000_0000; // 512 GiB dedicated UC MMIO slot
+
 /// Dedicated Write-Combining (PAT PA4) kernel virtual alias for GPU linear VRAM (`PML4[508]`).
 pub const VRAM_WC_BASE: u64 = 0xFFFF_FE00_0000_0000;
+
+/// Map a physical MMIO register window `[phys, phys + size)` into the dedicated Uncacheable
+/// (`PTE_NO_CACHE | PTE_WRITE_THROUGH | PTE_NO_EXECUTE`) kernel virtual arena `MMIO_UC_BASE`.
+pub fn map_mmio_uc(phys: u64, size: u64) -> Option<u64> {
+    if phys == 0 || size == 0 {
+        return None;
+    }
+    let clamped = size.min(64 * 1024 * 1024);
+    let base_phys = zirvos_abi::align_down(phys, PAGE_SIZE);
+    let page_off = phys - base_phys;
+    let total_bytes = zirvos_abi::align_up(page_off + clamped, PAGE_SIZE);
+
+    let vbase = MMIO_UC_NEXT.fetch_add(total_bytes, Ordering::SeqCst);
+    if vbase.saturating_add(total_bytes) > MMIO_UC_LIMIT {
+        return None;
+    }
+
+    let mut kspace = paging::AddressSpace::from_raw(kernel_pml4_phys());
+    let flags = paging::PageFlags(
+        paging::PTE_PRESENT
+            | paging::PTE_WRITABLE
+            | paging::PTE_NO_CACHE
+            | paging::PTE_WRITE_THROUGH
+            | paging::PTE_NO_EXECUTE,
+    );
+    let mut off = 0u64;
+    while off < total_bytes {
+        if kspace.map_4k(vbase + off, base_phys + off, flags).is_err() {
+            return None;
+        }
+        off += PAGE_SIZE;
+    }
+    Some(vbase + page_off)
+}
 
 /// Map a physical GPU framebuffer `[phys, phys + size)` at `VRAM_WC_BASE` with hardware
 /// PAT Write-Combining (WC) attributes for burst PCIe/iGPU writes without altering HHDM RAM pages.
@@ -127,9 +168,16 @@ pub fn init(boot_info: &BootInfo) -> frame::FrameStats {
     HHDM_OFFSET.store(boot_info.hhdm_offset, Ordering::Relaxed);
     KERNEL_PML4_PHYS.store(boot_info.pml4_phys, Ordering::Relaxed);
     HEAP_MAPPED_END.store(KERNEL_HEAP_BASE, Ordering::Relaxed);
+    MMIO_UC_NEXT.store(MMIO_UC_BASE, Ordering::Relaxed);
 
     // 1. Initialize physical frame allocator across ALL installed RAM (up to 64 TiB HHDM)
     let _ = frame::init(boot_info);
+
+    // Pre-allocate top-level PML4 PDPTs for dedicated UC MMIO (`PML4[506]`) & WC VRAM (`PML4[508]`)
+    // so every future Ring-3 AddressSpace shares these kernel slots automatically.
+    let mut kspace = paging::AddressSpace::from_raw(boot_info.pml4_phys);
+    let _ = kspace.ensure_pml4_slot(MMIO_UC_BASE);
+    let _ = kspace.ensure_pml4_slot(VRAM_WC_BASE);
 
     // 2. Map initial 16 MiB kernel heap (expands automatically on demand with no artificial cap)
     let (heap_start, heap_len) =

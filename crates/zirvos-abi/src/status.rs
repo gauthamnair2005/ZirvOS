@@ -44,6 +44,12 @@ pub enum Status {
     BadAddress = -16,
     /// Resource quota or table capacity exceeded.
     OutOfRange = -17,
+    /// Target filesystem, volume, or file is read-only or immutable (WORM).
+    ReadOnly = -18,
+    /// Encrypted volume is locked and requires passphrase unlock before access.
+    Locked = -19,
+    /// Cryptographic integrity (AEAD tag, CRC32C, or SHA-256 Merkle root) check failed.
+    IntegrityError = -20,
 }
 
 impl Status {
@@ -78,6 +84,9 @@ impl Status {
             -15 => Status::NotSupported,
             -16 => Status::BadAddress,
             -17 => Status::OutOfRange,
+            -18 => Status::ReadOnly,
+            -19 => Status::Locked,
+            -20 => Status::IntegrityError,
             _ => Status::Internal,
         }
     }
