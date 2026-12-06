@@ -17,6 +17,7 @@
 
 pub mod assets;
 pub mod dirty;
+pub mod scenic;
 pub mod splash;
 pub mod surface;
 pub mod theme;
@@ -27,13 +28,26 @@ pub use assets::{
 };
 pub use dirty::DirtyRect;
 pub use surface::{add_rgb_clamped, blend_rgb_fast, fill_span_u32_fast, lerp_rgb, FluxSurface};
-pub use theme::{AccentPreset, ThemeMode, ThemePalette, ACCENT_PRESETS};
+pub use theme::{
+    AccentPreset, ThemeMode, ThemePalette, UiStyleSpec, WallpaperPreset, ACCENT_PRESETS,
+    WALLPAPER_PRESETS,
+};
 
 use zirv_shell::sys;
 use zirvos_abi::GpuInfo;
 
 pub const CURSOR_W: i32 = 16;
 pub const CURSOR_H: i32 = 18;
+
+/// Dynamic hardware-style mouse pointer shape.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum CursorShape {
+    Arrow,
+    ResizeEW,
+    ResizeNS,
+    ResizeNWSE,
+    ResizeNESW,
+}
 
 /// Runtime diagnostics exposed by the ZirvFlux userspace graphics driver.
 #[derive(Clone, Copy)]
@@ -58,11 +72,16 @@ pub struct FluxCompositor {
     pub height: i32,
     clip: DirtyRect,
     last_cursor: (i32, i32),
+    last_cursor_rect: DirtyRect,
+    last_cursor_shape: CursorShape,
+    cursor_shape: CursorShape,
     cursor_drawn: bool,
     hardware_supported: bool,
     transparent_theme: bool,
     theme_mode: ThemeMode,
     accent_idx: usize,
+    wallpaper_idx: usize,
+    style: UiStyleSpec,
     vram_mib: u64,
     fps_window_start_ns: u64,
     fps_frame_count: u32,
@@ -97,11 +116,16 @@ impl FluxCompositor {
             height: h as i32,
             clip: DirtyRect::full(w as i32, h as i32),
             last_cursor: (w as i32 / 2, h as i32 / 2),
+            last_cursor_rect: DirtyRect::EMPTY,
+            last_cursor_shape: CursorShape::Arrow,
+            cursor_shape: CursorShape::Arrow,
             cursor_drawn: false,
             hardware_supported: hw_ok,
             transparent_theme: enabled,
             theme_mode: ThemeMode::Light,
             accent_idx: 0,
+            wallpaper_idx: 0,
+            style: UiStyleSpec::default_crystal(),
             vram_mib: gpu.vram_size / (1024 * 1024),
             fps_window_start_ns: sys::clock_monotonic(),
             fps_frame_count: 0,
@@ -156,8 +180,22 @@ impl FluxCompositor {
     }
 
     #[inline]
+    pub fn wallpaper_index(&self) -> usize {
+        self.wallpaper_idx
+    }
+
+    #[inline]
+    pub fn style(&self) -> &UiStyleSpec {
+        &self.style
+    }
+
+    pub fn set_style(&mut self, style: UiStyleSpec) {
+        self.style = style;
+    }
+
+    #[inline]
     pub fn palette(&self) -> ThemePalette {
-        ThemePalette::build(self.theme_mode, self.accent_idx)
+        ThemePalette::build_with_style(self.theme_mode, self.accent_idx, &self.style)
     }
 
     /// Switch live between Light/Dark mode and Accent Color preset.
@@ -169,6 +207,18 @@ impl FluxCompositor {
         }
         self.theme_mode = mode;
         self.accent_idx = idx;
+        self.rebuild_wallpaper_cache();
+        true
+    }
+
+    /// Switch live between curated procedural wallpapers (`0..WALLPAPER_PRESETS.len()`).
+    /// Rebuilds both full-res `wallpaper` and 2-pass blurred `frosted` Crystal Glass VMO.
+    pub fn set_wallpaper(&mut self, wallpaper_idx: usize) -> bool {
+        let idx = wallpaper_idx % WALLPAPER_PRESETS.len();
+        if self.wallpaper_idx == idx {
+            return false;
+        }
+        self.wallpaper_idx = idx;
         self.rebuild_wallpaper_cache();
         true
     }
@@ -198,59 +248,252 @@ impl FluxCompositor {
         }
     }
 
-    /// Pre-render the refined architectural wallpaper at 1/4 scale, upscale smoothly into
-    /// `wallpaper`, and apply a single crisp minor blur pass (`radius = 2`) to produce
-    /// the `frosted` O(1) subtle-blur translucent backdrop VMO.
+    /// Smooth C1-continuous integer cosine-like wave in `0..=255` (zero floats).
+    #[inline]
+    fn smooth_wave_255(x: i32, period: i32) -> i32 {
+        let p = period.max(4);
+        let m = ((x % p) + p) % p;
+        let half = (p / 2).max(1);
+        let t = if m < half {
+            ((m * 255) / half).clamp(0, 255)
+        } else {
+            (255 - ((m - half) * 255) / (p - half).max(1)).clamp(0, 255)
+        };
+        ((t * t * (768 - 2 * t)) >> 16).clamp(0, 255)
+    }
+
+    /// Pre-render the active curated wallpaper (native HD for scenic natural landscapes, or
+    /// 1/4-scale bilinear upscale for smooth abstract themes) and build the double-pass blurred
+    /// 1/4-scale `frosted` VMO for O(1) Crystal Glass refraction.
     fn rebuild_wallpaper_cache(&mut self) {
         let w = self.width;
         let h = self.height.max(1);
-        let fw = self.frosted.width;
+        let fw = self.frosted.width.max(1);
         let fh = self.frosted.height.max(1);
         let pal = self.palette();
+        let wp_idx = self.wallpaper_idx % WALLPAPER_PRESETS.len();
+        let wp = WALLPAPER_PRESETS[wp_idx];
 
-        if pal.is_light {
-            // Executive Daylight Mode: crisp architectural alabaster & cool linen gradient
-            for y in 0..fh {
-                let ty = (y * 255) / fh;
-                let base_r = 244u32.saturating_sub(((ty * 12) >> 8) as u32);
-                let base_g = 247u32.saturating_sub(((ty * 10) >> 8) as u32);
-                let base_b = 251u32.saturating_sub(((ty * 7) >> 8) as u32);
-                let row_off = (y * fw) as usize;
-                for x in 0..fw {
-                    let tx = (x * 255) / fw.max(1);
-                    // Whisper-soft architectural diagonal paper fold
-                    let diag = if (x * 3 + y * 5) > (fw * 3) { 3u32 } else { 0u32 };
-                    let r = base_r.saturating_sub(((tx * 7) >> 8) as u32).saturating_sub(diag).min(255);
-                    let g = base_g.saturating_sub(((tx * 6) >> 8) as u32).saturating_sub(diag).min(255);
-                    let b = base_b.saturating_sub(diag / 2).min(255);
+        if wp.is_scenic {
+            // Render crisp native-HD scenic landscape directly onto `self.wallpaper`
+            match wp_idx {
+                1 => scenic::render_pine_forest(&mut self.wallpaper, pal.is_light),
+                2 => scenic::render_river_valley(&mut self.wallpaper, pal.is_light),
+                3 => scenic::render_lush_meadow(&mut self.wallpaper, pal.is_light),
+                _ => scenic::render_alpine_lake(&mut self.wallpaper, pal.is_light),
+            }
+            // Fast 4x4 box-average downsample from `wallpaper` -> 1/4-scale `frosted`
+            for fy in 0..fh {
+                let sy0 = (fy * 4).min(h - 1);
+                let sy1 = (sy0 + 2).min(h - 1);
+                let dst_row = (fy * fw) as usize;
+                let srow0 = (sy0 * w) as usize;
+                let srow1 = (sy1 * w) as usize;
+                for fx in 0..fw {
+                    let sx0 = (fx * 4).min(w - 1);
+                    let sx1 = (sx0 + 2).min(w - 1);
+                    let c0 = unsafe { *self.wallpaper.ptr.add(srow0 + sx0 as usize) };
+                    let c1 = unsafe { *self.wallpaper.ptr.add(srow0 + sx1 as usize) };
+                    let c2 = unsafe { *self.wallpaper.ptr.add(srow1 + sx0 as usize) };
+                    let c3 = unsafe { *self.wallpaper.ptr.add(srow1 + sx1 as usize) };
+                    let avg = blend_rgb_fast(blend_rgb_fast(c0, c1, 128), blend_rgb_fast(c2, c3, 128), 128);
                     unsafe {
-                        *self.frosted.ptr.add(row_off + x as usize) = (r << 16) | (g << 8) | b;
+                        *self.frosted.ptr.add(dst_row + fx as usize) = avg;
                     }
                 }
             }
-            Self::paint_radial_orb(&mut self.frosted, (fw * 84) / 100, (fh * 16) / 100, (fw * 48) / 100, pal.accent, 14);
-            Self::paint_radial_orb(&mut self.frosted, (fw * 14) / 100, (fh * 84) / 100, (fw * 44) / 100, 0x94A3B8, 12);
+            // Double-pass separable box blur for silky Crystal Glass refraction
+            if let Some(mut scratch) = FluxSurface::create(fw as u32, fh as u32) {
+                self.frosted.box_blur_separable(&mut scratch, 3);
+                self.frosted.box_blur_separable(&mut scratch, 2);
+                scratch.close();
+            }
+            return;
+        }
+
+        let (c_top, c_mid, c_bot) = if pal.is_light {
+            (wp.light_top, wp.light_mid, wp.light_bot)
         } else {
-            // Executive Night Mode: calm slate-graphite with understated architectural planes
-            for y in 0..fh {
-                let ty = (y * 255) / fh;
-                let base_r = 16 + ((ty * 7) >> 8) as u32;
-                let base_g = 20 + ((ty * 9) >> 8) as u32;
-                let base_b = 28 + ((ty * 12) >> 8) as u32;
-                let row_off = (y * fw) as usize;
-                for x in 0..fw {
-                    let tx = (x * 255) / fw.max(1);
-                    let diag = if (x * 3 + y * 5) > (fw * 3) { 3u32 } else { 0u32 };
-                    let r = (base_r + ((tx * 5) >> 8) as u32 + diag).min(255);
-                    let g = (base_g + ((tx * 6) >> 8) as u32 + diag).min(255);
-                    let b = (base_b + ((tx * 9) >> 8) as u32 + diag).min(255);
-                    unsafe {
-                        *self.frosted.ptr.add(row_off + x as usize) = (r << 16) | (g << 8) | b;
+            (wp.dark_top, wp.dark_mid, wp.dark_bot)
+        };
+
+        // 1. Base 3-stop smooth atmospheric backdrop gradient
+        for y in 0..fh {
+            let ty = ((y * 510) / fh).clamp(0, 510);
+            let base = if ty < 255 {
+                blend_rgb_fast(c_top, c_mid, ty as u32)
+            } else {
+                blend_rgb_fast(c_mid, c_bot, (ty - 255) as u32)
+            };
+            let row_off = (y * fw) as usize;
+            for x in 0..fw {
+                unsafe {
+                    *self.frosted.ptr.add(row_off + x as usize) = base;
+                }
+            }
+        }
+
+        // 2. Signature artistic procedural overlay for abstract themes
+        match wp_idx {
+            0 => {
+                // Crystal Prism: sweeping luminous diagonal prism ribbons + glowing orbs
+                for y in 0..fh {
+                    let row_off = (y * fw) as usize;
+                    for x in 0..fw {
+                        let wave_center = (fh * 58) / 100 - ((x * fh) / (fw * 3))
+                            + (((x * x) / fw) * 18) / fw;
+                        let dist = (y - wave_center).abs();
+                        let band = (fh / 5).max(12);
+                        let ribbon = if dist < band {
+                            (((band - dist) * if pal.is_light { 70 } else { 58 }) / band) as u32
+                        } else {
+                            0
+                        };
+                        let fold_d = (x * 2 + y * 5 - fw * 3).abs();
+                        let fold_b = (fw / 3).max(12);
+                        let fold = if fold_d < fold_b {
+                            (((fold_b - fold_d) * if pal.is_light { 38 } else { 36 }) / fold_b) as u32
+                        } else {
+                            0
+                        };
+                        let idx = row_off + x as usize;
+                        let mut col = unsafe { *self.frosted.ptr.add(idx) };
+                        if ribbon > 0 {
+                            col = blend_rgb_fast(col, if pal.is_light { 0xFFFFFF } else { 0x38BDF8 }, ribbon);
+                        }
+                        if fold > 0 {
+                            col = blend_rgb_fast(col, if pal.is_light { 0xF0F9FF } else { 0x60A5FA }, fold);
+                        }
+                        unsafe { *self.frosted.ptr.add(idx) = col };
+                    }
+                }
+                Self::paint_radial_orb(&mut self.frosted, (fw * 78) / 100, (fh * 20) / 100, (fw * 46) / 100, pal.accent, if pal.is_light { 38 } else { 48 });
+                Self::paint_radial_orb(&mut self.frosted, (fw * 18) / 100, (fh * 78) / 100, (fw * 44) / 100, if pal.is_light { 0x60A5FA } else { 0x1D4ED8 }, 38);
+                Self::paint_radial_orb(&mut self.frosted, (fw * 52) / 100, (fh * 44) / 100, (fw * 38) / 100, if pal.is_light { 0xFFFFFF } else { 0x38BDF8 }, if pal.is_light { 50 } else { 26 });
+            }
+            5 => {
+                // Aurora Veil: undulating emerald, cyan & violet northern-lights curtains
+                let c_em = if pal.is_light { 0x34D399 } else { 0x10B981 };
+                let c_cy = if pal.is_light { 0x38BDF8 } else { 0x06B6D4 };
+                let c_vi = if pal.is_light { 0xA78BFA } else { 0x7C3AED };
+                for y in 0..fh {
+                    let row_off = (y * fw) as usize;
+                    for x in 0..fw {
+                        let w1 = Self::smooth_wave_255(x * 2 + fw / 5, fw);
+                        let w2 = Self::smooth_wave_255(x * 3 + fw / 2, fw);
+                        let arc1 = (fh * 22) / 100 + (w1 * fh) / 850;
+                        let arc2 = (fh * 36) / 100 + (w2 * fh) / 720;
+                        let shimmer = Self::smooth_wave_255(x * 7 + y / 2, fw) as u32;
+                        let idx = row_off + x as usize;
+                        let mut col = unsafe { *self.frosted.ptr.add(idx) };
+                        let d1 = (y - arc1).abs();
+                        let h1 = (fh * 28 / 100).max(16);
+                        if d1 < h1 {
+                            let k = (((h1 - d1) * (if pal.is_light { 68 } else { 115 })) / h1) as u32;
+                            let a = ((k * (160 + shimmer / 3)) >> 8).min(165);
+                            col = blend_rgb_fast(col, c_em, a);
+                        }
+                        let d2 = (y - arc2).abs();
+                        let h2 = (fh * 26 / 100).max(16);
+                        if d2 < h2 {
+                            let k = (((h2 - d2) * (if pal.is_light { 58 } else { 96 })) / h2) as u32;
+                            let a = ((k * (170 + (255 - shimmer) / 3)) >> 8).min(150);
+                            col = blend_rgb_fast(col, if x < fw / 2 { c_cy } else { c_vi }, a);
+                        }
+                        unsafe { *self.frosted.ptr.add(idx) = col };
+                    }
+                }
+                Self::paint_radial_orb(&mut self.frosted, (fw * 26) / 100, (fh * 24) / 100, (fw * 44) / 100, c_em, if pal.is_light { 42 } else { 62 });
+                Self::paint_radial_orb(&mut self.frosted, (fw * 74) / 100, (fh * 32) / 100, (fw * 46) / 100, c_vi, if pal.is_light { 38 } else { 58 });
+                Self::paint_radial_orb(&mut self.frosted, (fw * 50) / 100, (fh * 18) / 100, (fw * 36) / 100, c_cy, if pal.is_light { 36 } else { 44 });
+            }
+            6 => {
+                // Sunset Horizon: glowing solar orb, warm sky band & velvety twilight silhouette waves
+                let sun_x = (fw * 64) / 100;
+                let sun_y = (fh * 54) / 100;
+                Self::paint_radial_orb(&mut self.frosted, sun_x, sun_y, (fw * 52) / 100, if pal.is_light { 0xFEF3C7 } else { 0xF97316 }, if pal.is_light { 92 } else { 112 });
+                Self::paint_radial_orb(&mut self.frosted, sun_x, sun_y, (fw * 24) / 100, if pal.is_light { 0xFFFFFF } else { 0xFDE68A }, if pal.is_light { 120 } else { 135 });
+                Self::paint_radial_orb(&mut self.frosted, (fw * 22) / 100, (fh * 28) / 100, (fw * 44) / 100, if pal.is_light { 0xF9A8D4 } else { 0x9D174D }, if pal.is_light { 46 } else { 62 });
+
+                let ridge1_col = if pal.is_light { 0xD8A7CA } else { 0x3B1839 };
+                let ridge2_col = if pal.is_light { 0xBE8EB8 } else { 0x220F28 };
+                for y in 0..fh {
+                    let y16 = y * 16;
+                    let row_off = (y * fw) as usize;
+                    for x in 0..fw {
+                        let r1_16 = (fh * 16 * 66) / 100
+                            + (Self::smooth_wave_255(x + fw / 4, (fw * 4) / 3) * fh * 16) / 1900;
+                        let r2_16 = (fh * 16 * 78) / 100
+                            + (Self::smooth_wave_255(x * 2 + fw / 3, fw) * fh * 16) / 2200;
+                        let idx = row_off + x as usize;
+                        let mut col = unsafe { *self.frosted.ptr.add(idx) };
+                        if y16 > r1_16 {
+                            let blend_a = (((y16 - r1_16) * 210) / 128).min(210) as u32;
+                            col = blend_rgb_fast(col, ridge1_col, blend_a);
+                        }
+                        if y16 > r2_16 {
+                            let blend_a = (((y16 - r2_16) * 230) / 112).min(230) as u32;
+                            col = blend_rgb_fast(col, ridge2_col, blend_a);
+                        }
+                        unsafe { *self.frosted.ptr.add(idx) = col };
                     }
                 }
             }
-            Self::paint_radial_orb(&mut self.frosted, (fw * 82) / 100, (fh * 18) / 100, (fw * 42) / 100, pal.accent, 18);
-            Self::paint_radial_orb(&mut self.frosted, (fw * 20) / 100, (fh * 80) / 100, (fw * 40) / 100, 0x334155, 22);
+            7 => {
+                // Amethyst Silk: flowing intersecting S-curve satin ribbons + luminous pearl orb
+                let c_rib1 = if pal.is_light { 0xFFFFFF } else { 0xC084FC };
+                let c_rib2 = if pal.is_light { 0xF0ABFC } else { 0x818CF8 };
+                for y in 0..fh {
+                    let row_off = (y * fw) as usize;
+                    for x in 0..fw {
+                        let s1 = (fh * 30) / 100 + (Self::smooth_wave_255(x + fw / 8, (fw * 5) / 4) * fh) / 700;
+                        let s2 = (fh * 68) / 100 - (Self::smooth_wave_255(x + fw / 3, (fw * 4) / 3) * fh) / 720;
+                        let idx = row_off + x as usize;
+                        let mut col = unsafe { *self.frosted.ptr.add(idx) };
+                        let b1 = (fh / 4).max(14);
+                        let d1 = (y - s1).abs();
+                        if d1 < b1 {
+                            let a = (((b1 - d1) * if pal.is_light { 90 } else { 78 }) / b1) as u32;
+                            col = blend_rgb_fast(col, c_rib1, a);
+                        }
+                        let b2 = (fh / 4).max(14);
+                        let d2 = (y - s2).abs();
+                        if d2 < b2 {
+                            let a = (((b2 - d2) * if pal.is_light { 72 } else { 68 }) / b2) as u32;
+                            col = blend_rgb_fast(col, c_rib2, a);
+                        }
+                        unsafe { *self.frosted.ptr.add(idx) = col };
+                    }
+                }
+                Self::paint_radial_orb(&mut self.frosted, (fw * 24) / 100, (fh * 26) / 100, (fw * 42) / 100, if pal.is_light { 0xFFFFFF } else { 0xA855F7 }, if pal.is_light { 68 } else { 58 });
+                Self::paint_radial_orb(&mut self.frosted, (fw * 76) / 100, (fh * 72) / 100, (fw * 46) / 100, if pal.is_light { 0xE879F9 } else { 0xEC4899 }, if pal.is_light { 42 } else { 44 });
+            }
+            _ => {
+                // Obsidian Wave: architectural monochrome titanium-silver light folds
+                for y in 0..fh {
+                    let row_off = (y * fw) as usize;
+                    for x in 0..fw {
+                        let diag1 = x * 3 + y * 5;
+                        let w1 = Self::smooth_wave_255(diag1, fw * 3);
+                        let ridge = (fh * 52) / 100 - ((x * fh) / (fw * 4)) + (w1 * fh) / 2000;
+                        let idx = row_off + x as usize;
+                        let mut col = unsafe { *self.frosted.ptr.add(idx) };
+                        let band = (fh / 3).max(16);
+                        let d = (y - ridge).abs();
+                        if d < band {
+                            let a = (((band - d) * if pal.is_light { 74 } else { 54 }) / band) as u32;
+                            col = blend_rgb_fast(col, if pal.is_light { 0xFFFFFF } else { 0x94A3B8 }, a);
+                        }
+                        if y > ridge {
+                            let shade = (((y - ridge) * if pal.is_light { 24 } else { 32 }) / fh).min(48) as u32;
+                            col = blend_rgb_fast(col, if pal.is_light { 0x94A3B8 } else { 0x05080E }, shade);
+                        }
+                        unsafe { *self.frosted.ptr.add(idx) = col };
+                    }
+                }
+                Self::paint_radial_orb(&mut self.frosted, (fw * 72) / 100, (fh * 24) / 100, (fw * 48) / 100, if pal.is_light { 0xFFFFFF } else { 0xCBD5E1 }, if pal.is_light { 62 } else { 28 });
+                Self::paint_radial_orb(&mut self.frosted, (fw * 22) / 100, (fh * 76) / 100, (fw * 44) / 100, pal.accent, if pal.is_light { 24 } else { 28 });
+            }
         }
 
         // Fast bilinear upscale from 1/4-scale `frosted` -> full-resolution `wallpaper`
@@ -295,8 +538,9 @@ impl FluxCompositor {
             }
         }
 
-        // Single crisp minor blur pass (`radius = 2` on 1/4-scale = subtle ~6-8px frosted diffusion)
+        // Double-pass separable box blur (`radius = 3` on 1/4-scale = silky ~14px Gaussian-grade frost)
         if let Some(mut scratch) = FluxSurface::create(fw as u32, fh as u32) {
+            self.frosted.box_blur_separable(&mut scratch, 3);
             self.frosted.box_blur_separable(&mut scratch, 2);
             scratch.close();
         }
@@ -403,6 +647,25 @@ impl FluxCompositor {
         clipped
     }
 
+    #[inline]
+    pub fn set_cursor_shape(&mut self, shape: CursorShape) -> bool {
+        if self.cursor_shape != shape {
+            self.cursor_shape = shape;
+            true
+        } else {
+            false
+        }
+    }
+
+    #[inline]
+    fn cursor_bounds(&self, x: i32, y: i32, shape: CursorShape) -> DirtyRect {
+        let r = match shape {
+            CursorShape::Arrow => DirtyRect::new(x, y, CURSOR_W, CURSOR_H),
+            _ => DirtyRect::new(x - 7, y - 7, 17, 17),
+        };
+        r.clamp(self.width, self.height)
+    }
+
     /// Commit `dirty` from `scene` -> `present`, overlay cursor, and blit ONLY the
     /// damaged area(s) to hardware VRAM.
     pub fn commit_frame(&mut self, dirty: DirtyRect, cursor_x: i32, cursor_y: i32) {
@@ -412,13 +675,12 @@ impl FluxCompositor {
         }
 
         let old_rect = if self.cursor_drawn {
-            DirtyRect::new(self.last_cursor.0, self.last_cursor.1, CURSOR_W, CURSOR_H)
-                .clamp(self.width, self.height)
+            self.last_cursor_rect
         } else {
             DirtyRect::EMPTY
         };
-        let new_rect = DirtyRect::new(cursor_x, cursor_y, CURSOR_W, CURSOR_H)
-            .clamp(self.width, self.height);
+        let shape = self.cursor_shape;
+        let new_rect = self.cursor_bounds(cursor_x, cursor_y, shape);
 
         // Restore old cursor footprint if it lies outside `d`
         if !old_rect.is_empty() {
@@ -427,8 +689,10 @@ impl FluxCompositor {
         // Copy newly composited scene damage into present buffer
         self.present.copy_rect_from(&self.scene, d);
         // Overlay crisp cursor on present buffer
-        Self::draw_cursor_on(&mut self.present, cursor_x, cursor_y);
+        Self::draw_cursor_on(&mut self.present, cursor_x, cursor_y, shape);
         self.last_cursor = (cursor_x, cursor_y);
+        self.last_cursor_rect = new_rect;
+        self.last_cursor_shape = shape;
         self.cursor_drawn = true;
 
         // Present damaged region(s) to VRAM
@@ -464,6 +728,7 @@ impl FluxCompositor {
         }
         self.present.copy_rect_from(&self.scene, d);
         self.cursor_drawn = false;
+        self.last_cursor_rect = DirtyRect::EMPTY;
         let is_full = d.width() >= self.width && d.height() >= self.height;
         if is_full {
             let _ = sys::fb_present(
@@ -482,26 +747,27 @@ impl FluxCompositor {
         self.record_present_tick();
     }
 
-    /// Ultra-fast cursor-only update path: restores only the old `14x16` cursor patch,
+    /// Ultra-fast cursor-only update path: restores only the old cursor patch,
     /// draws the new cursor, and blits ~1 KiB to VRAM (no scene re-compositing!).
     pub fn move_cursor_fast(&mut self, new_x: i32, new_y: i32) {
-        if self.cursor_drawn && self.last_cursor == (new_x, new_y) {
+        let shape = self.cursor_shape;
+        if self.cursor_drawn && self.last_cursor == (new_x, new_y) && self.last_cursor_shape == shape {
             return;
         }
         let old_rect = if self.cursor_drawn {
-            DirtyRect::new(self.last_cursor.0, self.last_cursor.1, CURSOR_W, CURSOR_H)
-                .clamp(self.width, self.height)
+            self.last_cursor_rect
         } else {
             DirtyRect::EMPTY
         };
-        let new_rect = DirtyRect::new(new_x, new_y, CURSOR_W, CURSOR_H)
-            .clamp(self.width, self.height);
+        let new_rect = self.cursor_bounds(new_x, new_y, shape);
 
         if !old_rect.is_empty() {
             self.present.copy_rect_from(&self.scene, old_rect);
         }
-        Self::draw_cursor_on(&mut self.present, new_x, new_y);
+        Self::draw_cursor_on(&mut self.present, new_x, new_y, shape);
         self.last_cursor = (new_x, new_y);
+        self.last_cursor_rect = new_rect;
+        self.last_cursor_shape = shape;
         self.cursor_drawn = true;
 
         // If old & new rects are close, merge into one tiny blit; otherwise blit both
@@ -721,8 +987,107 @@ impl FluxCompositor {
         self.frosted.get_pixel_unchecked(fx, fy)
     }
 
-    /// Render a refined **Transparent Theme panel** with clean minor-blur translucency
-    /// and crisp architectural hairline borders (no heavy glossy streaks).
+    /// Render a refined **Crystal Glass panel** (`ZirvGlass`) with O(1) frosted backdrop
+    /// diffusion, delicate diagonal light-refraction streaks, upper specular sheen, and
+    /// a physical double-bevel rim (outer hairline + bright inner highlight).
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_glass_panel_opacity(
+        &mut self,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        tint_rgb: u32,
+        tint_alpha: u32,
+        subtle_rim: bool,
+        border_rgb: u32,
+        opacity: u32,
+    ) {
+        if opacity == 0 || w <= 0 || h <= 0 {
+            return;
+        }
+        let r = DirtyRect::new(x, y, w, h).intersect(self.clip);
+        if r.is_empty() {
+            return;
+        }
+
+        if !self.transparent_theme {
+            self.fill_rect_alpha(x, y, w, h, tint_rgb, opacity);
+            self.stroke_rect_alpha(x, y, w, h, border_rgb, opacity);
+            return;
+        }
+
+        let is_light = self.theme_mode == ThemeMode::Light;
+        let eff_frost = (self.style.glass_strength * opacity) >> 8;
+        let eff_tint = (tint_alpha * opacity) >> 8;
+        let sheen_h = (h / 3).clamp(10, 26);
+
+        for py in r.y0..r.y1 {
+            let row_off = (py * self.width) as usize;
+            let ly = py - y;
+            // Subtle upper-band specular luminance fade
+            let top_gloss = if ly >= 0 && ly < sheen_h {
+                let base = if is_light { 58u32 } else { 32u32 };
+                ((base * (sheen_h - ly) as u32) / sheen_h.max(1) as u32) * opacity >> 8
+            } else {
+                0
+            };
+
+            for px in r.x0..r.x1 {
+                // Skip 1px outer corners for refined rounded crystal silhouette
+                if (px == x || px == x + w - 1) && (py == y || py == y + h - 1) {
+                    continue;
+                }
+                let idx = row_off + px as usize;
+                let under = unsafe { *self.scene.ptr.add(idx) };
+                let blur = self.sample_frosted(px, py);
+                let frosted_bg = blend_rgb_fast(under, blur, eff_frost);
+                let mut col = blend_rgb_fast(frosted_bg, tint_rgb, eff_tint);
+
+                // Dual-band subtle diagonal crystal glass light reflection streaks
+                let diag = ((px - x) + (py - y) * 2) & 0xFF;
+                let streak = if (diag >= 24 && diag < 56) || (diag >= 142 && diag < 164) {
+                    let peak = if diag < 56 {
+                        16 - (diag - 40).abs()
+                    } else {
+                        11 - (diag - 153).abs()
+                    }
+                    .max(0) as u32;
+                    let strength = if is_light { peak * 2 } else { peak + (peak >> 1) };
+                    (strength * opacity) >> 8
+                } else {
+                    0
+                };
+
+                let highlight = (top_gloss + streak).min(78);
+                if highlight > 0 {
+                    col = blend_rgb_fast(col, 0xFFFFFF, highlight);
+                }
+                unsafe { *self.scene.ptr.add(idx) = col };
+            }
+        }
+
+        // Physical Crystal Glass double-bevel border:
+        // 1. Crisp outer architectural rim
+        let outer_a = (210 * opacity) >> 8;
+        self.fill_rect_alpha(x + 1, y, (w - 2).max(0), 1, border_rgb, outer_a);
+        self.fill_rect_alpha(x + 1, y + h - 1, (w - 2).max(0), 1, border_rgb, outer_a);
+        self.fill_rect_alpha(x, y + 1, 1, (h - 2).max(0), border_rgb, outer_a);
+        self.fill_rect_alpha(x + w - 1, y + 1, 1, (h - 2).max(0), border_rgb, outer_a);
+
+        // 2. Luminous bright white inner glass bevel highlight
+        if subtle_rim && w > 4 && h > 4 {
+            let rim_top = ((if is_light { 195u32 } else { 96u32 }) * opacity) >> 8;
+            let rim_side = ((if is_light { 135u32 } else { 58u32 }) * opacity) >> 8;
+            self.fill_rect_alpha(x + 1, y + 1, w - 2, 1, 0xFFFFFF, rim_top);
+            self.fill_rect_alpha(x + 1, y + 2, 1, h - 3, 0xFFFFFF, rim_side);
+            self.fill_rect_alpha(x + w - 2, y + 2, 1, h - 3, 0xFFFFFF, rim_side);
+            self.fill_rect_alpha(x + 2, y + h - 2, w - 4, 1, 0xFFFFFF, rim_side >> 1);
+        }
+    }
+
+    /// Render a full-opacity **Crystal Glass panel** (`ZirvGlass`).
+    #[allow(clippy::too_many_arguments)]
     pub fn draw_glass_panel(
         &mut self,
         x: i32,
@@ -734,41 +1099,322 @@ impl FluxCompositor {
         subtle_rim: bool,
         border_rgb: u32,
     ) {
-        let r = DirtyRect::new(x, y, w, h).intersect(self.clip);
-        if r.is_empty() {
+        self.draw_glass_panel_opacity(x, y, w, h, tint_rgb, tint_alpha, subtle_rim, border_rgb, 255);
+    }
+
+    /// Render a luminous radial crystal backlight inside a pill/button region.
+    pub fn draw_glass_pill_glow(
+        &mut self,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        accent_rgb: u32,
+        intensity: u32,
+    ) {
+        if intensity == 0 || !self.transparent_theme {
             return;
         }
+        let prev = self.clip;
+        self.clip = self.clip.intersect(DirtyRect::new(x, y, w, h));
+        if !self.clip.is_empty() {
+            let rad = (w.max(h) * 65) / 100;
+            self.draw_radial_glow(x + w / 2, y + h - 2, rad.max(10), accent_rgb, intensity);
+        }
+        self.clip = prev;
+    }
 
-        if !self.transparent_theme {
-            self.fill_rect(x, y, w, h, tint_rgb);
-            self.stroke_rect(x, y, w, h, border_rgb);
+    /// Render a refined **Crystal Glass window frame** (`ZirvGlass`) with multi-layer
+    /// floating ambient shadow, translucent beveled crystal borders with diagonal light
+    /// reflections, connected jewel-like glass Minimize/Close caption pills, and recessed
+    /// inner content well. Supports `opacity` (`0..=255`) for smooth open/close animations.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_glass_window_chrome_alpha(
+        &mut self,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        titlebar_h: i32,
+        accent: u32,
+        focused: bool,
+        maximized: bool,
+        hovered_title: bool,
+        hovered_min: bool,
+        hovered_max: bool,
+        hovered_close: bool,
+        icon: IconId,
+        title: &str,
+        opacity: u32,
+    ) {
+        if opacity == 0 {
             return;
         }
+        let pal = self.palette();
 
-        for py in r.y0..r.y1 {
-            let row_off = (py * self.width) as usize;
-            for px in r.x0..r.x1 {
-                let idx = row_off + px as usize;
-                let under = unsafe { *self.scene.ptr.add(idx) };
-                let blur = self.sample_frosted(px, py);
-                // Subtle minor-blur blend preserves gentle wallpaper depth without muddiness
-                let frosted_bg = blend_rgb_fast(under, blur, 145);
-                let col = blend_rgb_fast(frosted_bg, tint_rgb, tint_alpha);
-                unsafe { *self.scene.ptr.add(idx) = col };
+        // 1. 3-layer soft floating ambient drop shadow (omitted when edge-to-edge maximized)
+        if !maximized {
+            if self.transparent_theme {
+                let s1 = ((if pal.is_light { if focused { 18u32 } else { 10u32 } } else if focused { 32 } else { 18 }) * opacity) >> 8;
+                let s2 = ((if pal.is_light { if focused { 30u32 } else { 18u32 } } else if focused { 54 } else { 30 }) * opacity) >> 8;
+                let s3 = ((if pal.is_light { if focused { 46u32 } else { 26u32 } } else if focused { 82 } else { 44 }) * opacity) >> 8;
+                self.fill_rounded_rect(x - 8, y + 6, w + 16, h + 12, 0x050A14, s1);
+                self.fill_rounded_rect(x - 4, y + 4, w + 8, h + 7, 0x050A14, s2);
+                self.fill_rounded_rect(x - 1, y + 2, w + 2, h + 3, 0x000000, s3);
+            } else {
+                self.fill_rect_alpha(
+                    x + 4,
+                    y + 5,
+                    w,
+                    h,
+                    if pal.is_light { 0x94A3B8 } else { 0x050810 },
+                    opacity,
+                );
             }
         }
 
-        // Clean 1px architectural hairline border + whisper-soft top edge specular line
-        self.stroke_rect_alpha(x, y, w, h, border_rgb, 185);
-        if subtle_rim {
-            let rim_alpha = if self.theme_mode == ThemeMode::Light { 95 } else { 36 };
-            self.fill_rect_alpha(x + 1, y + 1, (w - 2).max(0), 1, 0xFFFFFF, rim_alpha);
+        // 2. Translucent Crystal Glass outer frame with tinted depth & diagonal reflections
+        let base_tint = if focused {
+            let tinted = blend_rgb_fast(
+                pal.frame_focused,
+                accent,
+                if pal.is_light { 34 } else { 42 },
+            );
+            if hovered_title {
+                blend_rgb_fast(tinted, 0xFFFFFF, if pal.is_light { 26 } else { 18 })
+            } else {
+                tinted
+            }
+        } else {
+            pal.frame_unfocused
+        };
+        let frame_alpha = if pal.is_light {
+            if focused { 150 } else { 172 }
+        } else if focused {
+            142
+        } else {
+            168
+        };
+        let outer_border = if focused {
+            if pal.is_light {
+                blend_rgb_fast(0x475569, accent, 80)
+            } else {
+                blend_rgb_fast(0x0B1220, accent, 95)
+            }
+        } else if pal.is_light {
+            0x94A3B8
+        } else {
+            0x1E293B
+        };
+
+        self.draw_glass_panel_opacity(x, y, w, h, base_tint, frame_alpha, true, outer_border, opacity);
+
+        // 3. Soft glossy titlebar highlight band & frosted halo behind title caption
+        if self.transparent_theme && w > 24 {
+            let title_gloss = ((if pal.is_light { 68u32 } else { 30u32 }) * opacity) >> 8;
+            self.fill_rect_alpha(x + 2, y + 2, w - 4, (titlebar_h / 2).max(12), 0xFFFFFF, title_gloss);
+            if pal.is_light && focused {
+                let tw = (font_ui_15().measure_str(title) + 22).min((w - 160).max(40)).max(40);
+                self.fill_rounded_rect(x + 30, y + 6, tw, 22, 0xFFFFFF, (118 * opacity) >> 8);
+            }
+        }
+
+        // 4. Titlebar icon + crisp anti-aliased title text
+        self.draw_icon_18(icon, x + 12, y + 8, if focused { pal.accent } else { pal.text_muted });
+        self.draw_ui_clipped(
+            x + 36,
+            y + 8,
+            x + w - 124,
+            title,
+            if focused { pal.text_primary } else { pal.text_muted },
+        );
+
+        // 5. Connected 3-Button Jewel Crystal Caption Pill (Minimize | Maximize/Restore | Close)
+        let pill_x = x + w - 114;
+        let pill_y = y + 1;
+        let min_w = 31;
+        let max_w = 31;
+        let close_w = 42;
+        let bh = 22;
+        let tray_border = if pal.is_light { 0x64748B } else { 0x0F172A };
+
+        // Connected recessed outer bezel around all three caption buttons
+        self.fill_rect_alpha(
+            pill_x - 1,
+            pill_y,
+            min_w + max_w + close_w + 4,
+            bh + 1,
+            tray_border,
+            (150 * opacity) >> 8,
+        );
+
+        // 5a. Minimize button glass jewel
+        let min_base = if hovered_min {
+            if pal.is_light { 0x7DD3FC } else { 0x0284C7 }
+        } else if pal.is_light {
+            0xE2ECF7
+        } else {
+            0x273449
+        };
+        self.fill_rect_alpha(
+            pill_x,
+            pill_y,
+            min_w,
+            bh,
+            min_base,
+            ((if hovered_min { 225u32 } else { 155u32 }) * opacity) >> 8,
+        );
+        self.fill_rect_alpha(
+            pill_x,
+            pill_y,
+            min_w,
+            bh / 2,
+            0xFFFFFF,
+            ((if hovered_min { 95u32 } else { 62u32 }) * opacity) >> 8,
+        );
+        if hovered_min {
+            self.draw_glass_pill_glow(pill_x, pill_y, min_w, bh, 0x38BDF8, (115 * opacity) >> 8);
+        }
+        self.fill_rect_alpha(pill_x, pill_y, min_w, 1, 0xFFFFFF, (120 * opacity) >> 8);
+        self.draw_icon_12(
+            IconId::Minimize,
+            pill_x + 9,
+            pill_y + 5,
+            if hovered_min { 0xFFFFFF } else if focused { pal.text_primary } else { pal.text_muted },
+        );
+
+        // 5b. Maximize / Restore toggle button glass jewel
+        let max_x = pill_x + min_w + 1;
+        let max_base = if hovered_max {
+            if pal.is_light { 0x7DD3FC } else { 0x0284C7 }
+        } else if pal.is_light {
+            0xE2ECF7
+        } else {
+            0x273449
+        };
+        self.fill_rect_alpha(
+            max_x,
+            pill_y,
+            max_w,
+            bh,
+            max_base,
+            ((if hovered_max { 225u32 } else { 155u32 }) * opacity) >> 8,
+        );
+        self.fill_rect_alpha(
+            max_x,
+            pill_y,
+            max_w,
+            bh / 2,
+            0xFFFFFF,
+            ((if hovered_max { 95u32 } else { 62u32 }) * opacity) >> 8,
+        );
+        if hovered_max {
+            self.draw_glass_pill_glow(max_x, pill_y, max_w, bh, 0x38BDF8, (115 * opacity) >> 8);
+        }
+        self.fill_rect_alpha(max_x, pill_y, max_w, 1, 0xFFFFFF, (120 * opacity) >> 8);
+        let max_fg = if hovered_max {
+            0xFFFFFF
+        } else if focused {
+            pal.text_primary
+        } else {
+            pal.text_muted
+        };
+        if maximized {
+            // Restore (overlapping twin-window glyph)
+            let gx = max_x + 10;
+            let gy = pill_y + 6;
+            // Back window frame (top-right offset)
+            self.fill_rect_alpha(gx + 3, gy, 8, 2, max_fg, opacity);
+            self.fill_rect_alpha(gx + 10, gy, 1, 7, max_fg, opacity);
+            self.fill_rect_alpha(gx + 8, gy + 6, 3, 1, max_fg, opacity);
+            // Front window frame (bottom-left)
+            self.fill_rect_alpha(gx, gy + 3, 8, 2, max_fg, opacity);
+            self.stroke_rect_alpha(gx, gy + 3, 8, 7, max_fg, opacity);
+        } else {
+            // Maximize (crisp single window frame with 2px title cap)
+            let gx = max_x + 10;
+            let gy = pill_y + 6;
+            self.fill_rect_alpha(gx, gy, 10, 2, max_fg, opacity);
+            self.stroke_rect_alpha(gx, gy, 10, 9, max_fg, opacity);
+        }
+
+        // 5c. Close button ruby crystal jewel
+        let close_x = max_x + max_w + 1;
+
+        // Close button ruby crystal jewel (subtle tinted at rest when focused, backlit ruby glow on hover!)
+        let close_base = if hovered_close {
+            0xE11D48
+        } else if focused {
+            if pal.is_light { 0xE07A7A } else { 0x991B1B }
+        } else if pal.is_light {
+            0xCBD5E1
+        } else {
+            0x334155
+        };
+        let close_alpha = if hovered_close {
+            242u32
+        } else if focused {
+            if pal.is_light { 195u32 } else { 175u32 }
+        } else {
+            135u32
+        };
+        self.fill_rect_alpha(close_x, pill_y, close_w, bh, close_base, (close_alpha * opacity) >> 8);
+        // Upper glossy specular reflection
+        self.fill_rect_alpha(
+            close_x,
+            pill_y,
+            close_w,
+            bh / 2,
+            0xFFFFFF,
+            ((if hovered_close { 112u32 } else { 68u32 }) * opacity) >> 8,
+        );
+        if hovered_close {
+            self.draw_glass_pill_glow(close_x, pill_y, close_w, bh, 0xFB7185, (145 * opacity) >> 8);
+        }
+        self.fill_rect_alpha(close_x, pill_y, close_w, 1, 0xFFFFFF, (135 * opacity) >> 8);
+        self.draw_icon_12(
+            IconId::Close,
+            close_x + 15,
+            pill_y + 5,
+            if hovered_close || focused { 0xFFFFFF } else { pal.text_muted },
+        );
+
+        // 6. Recessed inner content well framed inside the 7px crystal glass border!
+        let bezel = 7;
+        let wx = x + bezel;
+        let wy = y + titlebar_h;
+        let ww = w - bezel * 2;
+        let wh = h - titlebar_h - bezel;
+        if ww > 8 && wh > 8 {
+            // Outer white glass inner-rim + dark recessed inner frame
+            self.stroke_rect_alpha(wx - 1, wy - 1, ww + 2, wh + 2, 0xFFFFFF, ((if pal.is_light { 165u32 } else { 65u32 }) * opacity) >> 8);
+            let well_alpha = if self.transparent_theme {
+                ((if pal.is_light { 244u32 } else { 236u32 }) * opacity) >> 8
+            } else {
+                opacity
+            };
+            self.fill_rect_alpha(wx, wy, ww, wh, pal.well_bg, well_alpha);
+            self.stroke_rect_alpha(wx, wy, ww, wh, outer_border, (155 * opacity) >> 8);
+        }
+
+        // 7. Subtle diagonal bottom-right Crystal Glass resize grip cue (when windowed)
+        if !maximized && w > 80 && h > 60 {
+            let gx = x + w - 4;
+            let gy = y + h - 4;
+            let grip_col = if pal.is_light { 0x475569 } else { 0x94A3B8 };
+            let ga = (165 * opacity) >> 8;
+            for i in 0..3 {
+                let d = i * 3;
+                self.fill_rect_alpha(gx - d, gy, 2, 2, grip_col, ga);
+                if i < 2 {
+                    self.fill_rect_alpha(gx, gy - (i + 1) * 3, 2, 2, grip_col, ga);
+                }
+            }
+            self.fill_rect_alpha(gx - 3, gy - 3, 2, 2, grip_col, ga);
         }
     }
 
-    /// Render a refined professional **Transparent Theme window frame** with soft ambient
-    /// elevation shadow, minor-blurred translucent titlebar, minimalist monochrome window
-    /// controls, and clean translucent content surface.
+    /// Render a full-opacity **Crystal Glass window frame** (`ZirvGlass`).
     #[allow(clippy::too_many_arguments)]
     pub fn draw_glass_window_chrome(
         &mut self,
@@ -779,108 +1425,48 @@ impl FluxCompositor {
         titlebar_h: i32,
         accent: u32,
         focused: bool,
+        maximized: bool,
         hovered_title: bool,
         hovered_min: bool,
+        hovered_max: bool,
         hovered_close: bool,
         icon: IconId,
         title: &str,
     ) {
-        let pal = self.palette();
-
-        // 1. Clean soft elevation drop shadow
-        if self.transparent_theme {
-            let sh_alpha1 = if pal.is_light { 18 } else { 34 };
-            let sh_alpha2 = if pal.is_light { 32 } else { 64 };
-            self.fill_rounded_rect(x - 5, y + 5, w + 10, h + 8, 0x090D16, sh_alpha1);
-            self.fill_rounded_rect(x - 2, y + 3, w + 4, h + 4, 0x000000, sh_alpha2);
-        } else {
-            self.fill_rect(x + 4, y + 5, w, h, if pal.is_light { 0x94A3B8 } else { 0x050810 });
-        }
-
-        // 2. Refined smoked translucent window frame (minor blur, neutral professional tone)
-        let frame_tint = if focused {
-            if hovered_title {
-                blend_rgb_fast(pal.frame_focused, if pal.is_light { 0xFFFFFF } else { 0x334155 }, 28)
-            } else {
-                pal.frame_focused
-            }
-        } else {
-            pal.frame_unfocused
-        };
-        let frame_alpha = if pal.is_light {
-            if focused { 212 } else { 222 }
-        } else if focused {
-            192
-        } else {
-            208
-        };
-        let outer_border = if focused {
-            blend_rgb_fast(pal.divider, accent, if pal.is_light { 75 } else { 68 })
-        } else {
-            pal.divider
-        };
-
-        self.draw_glass_panel(x, y, w, h, frame_tint, frame_alpha, true, outer_border);
-
-        // 3. Titlebar icon + crisp anti-aliased title text
-        self.draw_icon_18(icon, x + 12, y + 8, if focused { pal.accent } else { pal.text_muted });
-        self.draw_ui_clipped(
-            x + 36,
-            y + 8,
-            x + w - 82,
+        self.draw_glass_window_chrome_alpha(
+            x,
+            y,
+            w,
+            h,
+            titlebar_h,
+            accent,
+            focused,
+            maximized,
+            hovered_title,
+            hovered_min,
+            hovered_max,
+            hovered_close,
+            icon,
             title,
-            if focused { pal.text_primary } else { pal.text_muted },
+            255,
         );
-
-        // 4. Minimalist flat-translucent Minimize button
-        let mx = x + w - 68;
-        let my = y + 6;
-        let bw = 26;
-        let bh = 22;
-        if hovered_min {
-            let hcol = if pal.is_light { 0xD1D8E3 } else { 0x2B3345 };
-            self.fill_rounded_rect(mx, my, bw, bh, hcol, 220);
-        }
-        self.draw_icon_12(IconId::Minimize, mx + 7, my + 5, if focused { pal.text_secondary } else { pal.text_muted });
-
-        // 5. Minimalist Close button (clean monochrome at rest, refined crimson ONLY on hover)
-        let cx = x + w - 36;
-        let cy = y + 6;
-        if hovered_close {
-            self.fill_rounded_rect(cx, cy, bw, bh, 0xDC2626, 230);
-            self.draw_icon_12(IconId::Close, cx + 7, cy + 5, 0xFFFFFF);
-        } else {
-            self.draw_icon_12(IconId::Close, cx + 7, cy + 5, if focused { pal.text_secondary } else { pal.text_muted });
-        }
-
-        // 6. Clean translucent content area separated by a subtle 1px hairline
-        let wx = x + 1;
-        let wy = y + titlebar_h;
-        let ww = w - 2;
-        let wh = h - titlebar_h - 1;
-        if ww > 4 && wh > 4 {
-            let well_alpha = if self.transparent_theme {
-                if pal.is_light { 232 } else { 224 }
-            } else {
-                255
-            };
-            self.fill_rect_alpha(wx, wy, ww, wh, pal.well_bg, well_alpha);
-            self.fill_rect_alpha(wx, wy, ww, 1, pal.divider, 170);
-        }
     }
 
-    /// Render a clean subtle section card inside an application window.
+    /// Render a refined beveled crystal section card inside an application window.
     pub fn draw_glass_card(&mut self, x: i32, y: i32, w: i32, h: i32, tint_rgb: u32, border_rgb: u32) {
         if !self.clip.intersects(x, y, w, h) {
             return;
         }
+        let is_light = self.theme_mode == ThemeMode::Light;
         let alpha = if self.transparent_theme {
-            if self.theme_mode == ThemeMode::Light { 225 } else { 196 }
+            if is_light { 235 } else { 212 }
         } else {
             255
         };
         self.fill_rounded_rect(x, y, w, h, tint_rgb, alpha);
-        self.stroke_rect_alpha(x, y, w, h, border_rgb, 155);
+        // Subtle top bevel sheen
+        self.fill_rect_alpha(x + 2, y + 1, (w - 4).max(0), 1, 0xFFFFFF, if is_light { 165 } else { 42 });
+        self.stroke_rect_alpha(x, y, w, h, border_rgb, 175);
     }
 
     /// Render a real-time executive telemetry area/line sparkline chart (`samples` in `0..=100`).
@@ -899,12 +1485,10 @@ impl FluxCompositor {
         let pal = self.palette();
         let bg = if pal.is_light { 0xF3F4F6 } else { 0x0E1015 };
         self.fill_rect_alpha(x, y, w, h, bg, 225);
-        // Subtle 25%/50%/75% horizontal guide lines
         for q in 1..4 {
             let gy = y + (h * q) / 4;
             self.fill_rect_alpha(x + 1, gy, w - 2, 1, pal.divider, 95);
         }
-        // Subtle vertical grid lines
         for q in 1..5 {
             let gx = x + (w * q) / 5;
             self.fill_rect_alpha(gx, y + 1, 1, h - 2, pal.divider, 65);
@@ -916,7 +1500,6 @@ impl FluxCompositor {
             for i in 1..n {
                 let sx = x + 2 + ((i as i32) * (w - 4)) / ((n - 1) as i32);
                 let sy = y + h - 2 - (((samples[i].min(100) as i32) * (h - 6)) / 100);
-                // Translucent vertical area fill under each segment
                 let span_w = (sx - prev_x).max(1);
                 let mid_y = (prev_y + sy) / 2;
                 let fill_h = (y + h - 1 - mid_y).max(0);
@@ -931,7 +1514,8 @@ impl FluxCompositor {
         self.stroke_rect_alpha(x, y, w, h, pal.card_border, 190);
     }
 
-    /// Render a refined modern interactive button (clean flat-translucent surface, subtle hover shift).
+    /// Render a glossy beveled **Crystal Glass button** with upper-half specular reflection,
+    /// inner white bevel edge, and luminous backlit hover/active glow.
     #[allow(clippy::too_many_arguments)]
     pub fn draw_glass_button(
         &mut self,
@@ -951,59 +1535,85 @@ impl FluxCompositor {
 
         let fill = if active {
             if hovered {
-                blend_rgb_fast(accent_rgb, 0xFFFFFF, if is_light { 24 } else { 32 })
+                blend_rgb_fast(accent_rgb, 0xFFFFFF, if is_light { 26 } else { 36 })
             } else {
                 accent_rgb
             }
         } else if hovered {
-            blend_rgb_fast(base_rgb, if is_light { 0x0F172A } else { 0xFFFFFF }, if is_light { 16 } else { 22 })
+            blend_rgb_fast(base_rgb, accent_rgb, if is_light { 36 } else { 44 })
         } else {
             base_rgb
         };
 
         let alpha = if self.transparent_theme {
-            if active { 236 } else if hovered { 215 } else { 180 }
+            if active { 238 } else if hovered { 218 } else { 188 }
         } else {
             255
         };
 
         self.fill_rounded_rect(x, y, w, h, fill, alpha);
 
+        // Signature Crystal Glass upper-half glossy specular band + inner top bevel
+        if self.transparent_theme && h >= 10 && w >= 10 {
+            let half_h = ((h - 2) * 46) / 100;
+            let gloss_a = if active {
+                68
+            } else if hovered {
+                if is_light { 86 } else { 48 }
+            } else if is_light {
+                64
+            } else {
+                28
+            };
+            self.fill_rect_alpha(x + 2, y + 1, w - 4, half_h.max(2), 0xFFFFFF, gloss_a);
+            self.fill_rect_alpha(x + 2, y + 1, w - 4, 1, 0xFFFFFF, if is_light { 165 } else { 78 });
+            if hovered || active {
+                self.draw_glass_pill_glow(x + 1, y + 1, w - 2, h - 2, accent_rgb, if active { 75 } else { 62 });
+            }
+        }
+
         let border = if active {
-            accent_rgb
+            blend_rgb_fast(accent_rgb, 0x0F172A, if is_light { 35 } else { 0 })
         } else if hovered {
-            blend_rgb_fast(if is_light { 0x94A3B8 } else { 0x475569 }, accent_rgb, 90)
+            blend_rgb_fast(if is_light { 0x64748B } else { 0x475569 }, accent_rgb, 130)
         } else if is_light {
-            0xCBD5E1
+            0xB6C4D6
         } else {
-            0x333C4F
+            0x364359
         };
-        self.stroke_rect_alpha(x, y, w, h, border, if active || hovered { 210 } else { 145 });
+        self.stroke_rect_alpha(x, y, w, h, border, if active || hovered { 225 } else { 165 });
     }
 
-    /// Render a sleek translucent taskbar across the bottom of the screen with minor blur.
+    /// Render a luminous frosted **Crystal Glass taskbar** across the bottom of the desktop
+    /// with diagonal glass reflections, upper-half glossy sheen, and double top specular rim.
     pub fn draw_glass_taskbar(&mut self, y: i32, h: i32) {
         let pal = self.palette();
-        let alpha = if pal.is_light { 212 } else { 188 };
-        self.draw_glass_panel(0, y, self.width, h, pal.taskbar_tint, alpha, false, pal.divider);
-        self.fill_rect_alpha(
-            0,
-            y,
-            self.width,
-            1,
-            if pal.is_light { 0xCBD5E1 } else { 0xFFFFFF },
-            if pal.is_light { 190 } else { 34 },
-        );
+        let alpha = if pal.is_light { 164 } else { 154 };
+        let outer = if pal.is_light { 0x64748B } else { 0x060A14 };
+        self.draw_glass_panel_opacity(0, y, self.width, h, pal.taskbar_tint, alpha, false, outer, 255);
+        if self.transparent_theme {
+            // Double specular top bezel (crisp dark outer edge + luminous bright white crystal bevel)
+            self.fill_rect_alpha(0, y, self.width, 1, outer, 190);
+            self.fill_rect_alpha(0, y + 1, self.width, 1, 0xFFFFFF, if pal.is_light { 205 } else { 96 });
+            // Upper-half translucent glass sheen across the entire taskbar
+            self.fill_rect_alpha(0, y + 2, self.width, (h / 2) - 3, 0xFFFFFF, if pal.is_light { 58 } else { 26 });
+            // Subtle bottom depth anchor
+            self.fill_rect_alpha(0, y + h - 3, self.width, 3, 0x050A14, if pal.is_light { 24 } else { 52 });
+        }
     }
 
-    /// Render a crisp modern progress bar.
+    /// Render a glossy crystal progress bar with specular highlight strip.
     pub fn draw_progress_bar(&mut self, x: i32, y: i32, w: i32, h: i32, pct: u32, fill_rgb: u32) {
         let pal = self.palette();
-        let track = if pal.is_light { 0xD8DEE9 } else { 0x222836 };
+        let track = if pal.is_light { 0xD2DCE8 } else { 0x1E2636 };
         self.fill_rounded_rect(x, y, w, h, track, 235);
+        self.stroke_rect_alpha(x, y, w, h, pal.card_border, 170);
         let fw = ((w as u64) * (pct.min(100) as u64) / 100) as i32;
         if fw > 0 {
             self.fill_rounded_rect(x, y, fw, h, fill_rgb, 245);
+            if h >= 6 && fw >= 4 {
+                self.fill_rect_alpha(x + 1, y + 1, fw - 2, (h / 2).max(2), 0xFFFFFF, 78);
+            }
         }
     }
 
@@ -1125,8 +1735,8 @@ impl FluxCompositor {
     // Crisp Hardware-Style Cursor Overlay (drawn on `present` surface)
     // =========================================================================
 
-    fn draw_cursor_on(surf: &mut FluxSurface, x: i32, y: i32) {
-        const CURSOR: [&str; 16] = [
+    fn draw_cursor_on(surf: &mut FluxSurface, x: i32, y: i32, shape: CursorShape) {
+        const ARROW: [&str; 16] = [
             "X             ",
             "XX            ",
             "X.X           ",
@@ -1144,19 +1754,94 @@ impl FluxCompositor {
             "      X..X    ",
             "      XXXX    ",
         ];
-        for (dy, row) in CURSOR.iter().enumerate() {
-            let py = y + dy as i32;
+        const RESIZE_EW: [&str; 15] = [
+            "               ",
+            "               ",
+            "               ",
+            "   XX     XX   ",
+            "  X.X     X.X  ",
+            " X..XXXXXXX..X ",
+            "X.............X",
+            " X..XXXXXXX..X ",
+            "  X.X     X.X  ",
+            "   XX     XX   ",
+            "               ",
+            "               ",
+            "               ",
+            "               ",
+            "               ",
+        ];
+        const RESIZE_NS: [&str; 15] = [
+            "       X       ",
+            "      X.X      ",
+            "     X...X     ",
+            "    X.....X    ",
+            "    XXX.XXX    ",
+            "      X.X      ",
+            "      X.X      ",
+            "      X.X      ",
+            "      X.X      ",
+            "      X.X      ",
+            "    XXX.XXX    ",
+            "    X.....X    ",
+            "     X...X     ",
+            "      X.X      ",
+            "       X       ",
+        ];
+        const RESIZE_NWSE: [&str; 15] = [
+            "               ",
+            " XXXXXX        ",
+            " X....X        ",
+            " X...X         ",
+            " X..X.X        ",
+            " X.X X.X       ",
+            " XX   X.X      ",
+            "       X.X     ",
+            "        X.X XX ",
+            "         X.X.X ",
+            "          X..X ",
+            "         X...X ",
+            "        X....X ",
+            "        XXXXXX ",
+            "               ",
+        ];
+        const RESIZE_NESW: [&str; 15] = [
+            "               ",
+            "        XXXXXX ",
+            "        X....X ",
+            "         X...X ",
+            "        X.X..X ",
+            "       X.X X.X ",
+            "      X.X   XX ",
+            "     X.X       ",
+            " XX X.X        ",
+            " X.X.X         ",
+            " X..X          ",
+            " X...X         ",
+            " X....X        ",
+            " XXXXXX        ",
+            "               ",
+        ];
+
+        let (rows, ox, oy): (&[&str], i32, i32) = match shape {
+            CursorShape::Arrow => (&ARROW, 0, 0),
+            CursorShape::ResizeEW => (&RESIZE_EW, -7, -6),
+            CursorShape::ResizeNS => (&RESIZE_NS, -7, -7),
+            CursorShape::ResizeNWSE => (&RESIZE_NWSE, -7, -7),
+            CursorShape::ResizeNESW => (&RESIZE_NESW, -7, -7),
+        };
+        for (dy, row) in rows.iter().enumerate() {
+            let py = y + oy + dy as i32;
             if py < 0 || py >= surf.height {
                 continue;
             }
             for (dx, ch) in row.bytes().enumerate() {
-                let px = x + dx as i32;
+                let px = x + ox + dx as i32;
                 if px < 0 || px >= surf.width {
                     continue;
                 }
                 match ch {
                     b'X' => {
-                        // Subtle shadow 1px right/down
                         if px + 1 < surf.width && py + 1 < surf.height {
                             let bg = surf.get_pixel_unchecked(px + 1, py + 1);
                             surf.put_pixel_unchecked(px + 1, py + 1, blend_rgb_fast(bg, 0x000000, 95));

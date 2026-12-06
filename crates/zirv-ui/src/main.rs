@@ -1,45 +1,49 @@
-//! **ZirvUI** — Default Ring-3 Desktop Environment & Window Manager powered by **ZirvFlux**.
+//! **ZirvUI** — Default Ring-3 Desktop Environment & Window Manager powered by **ZirvFlux** & **ZirvSDK**.
 //!
 //! Features:
-//! - Unified categorized **Settings** app (**Personalize** Light/Dark & Accent Colors,
-//!   **Display**, **Network**, **Devices**, and **About**).
-//! - Clean everyday consumer apps: **Notes**, **Calculator**, **Clock**, **Files**,
-//!   **Activity**, **Settings**, and **Terminal**.
-//! - Live **Dark Mode / Light Mode / 6 Accent Color** theme engine with **Transparent Theme**
-//!   frosted glass and high-FPS dirty-rectangle partial blitting.
+//! - Centralized **Crystal Glass** (`ZirvGlass`) visual engine governed by `/etc/ui/theme.conf`
+//!   (`UiStyleSpec`), with 60 FPS eased popup/window transitions and live Light/Dark themes.
+//! - Declarative **ZirvSDK** content framework: apps describe only content & semantic intent while
+//!   ZirvOS governs layout tokens, glass surfaces, themes, and pointer hit-testing uniformly.
+//! - 12 built-in pure-Rust desktop apps designed for everyday clarity, plus an 8-title **Games** hub.
 
 #![no_std]
 #![no_main]
 
 mod apps;
+mod extra_apps;
+mod extra_games;
 mod files_app;
 mod game3d;
 mod games;
+mod settings_app;
 mod taskmgr;
 mod theft3d;
 
 use apps::{CalcApp, ClockApp, NetUiApp, NotesApp};
+use extra_apps::{CalendarApp, ConverterApp, PaintApp, SecurityApp};
 use files_app::FilesApp;
 use games::{GameTab, GamesSuite};
-use taskmgr::{AppSummary, TaskManagerApp, TaskMgrAction};
+use settings_app::{SettingsTab, SettingsViewData};
+use taskmgr::{AppSummary, TaskManagerApp, TaskMgrAction, TaskMgrViewData};
 use core::fmt::Write;
 use core::panic::PanicInfo;
 use zirv_flux::{
-    font_mono_14, font_ui_15, DirtyRect, FluxCompositor, IconId, ThemeMode, ACCENT_PRESETS,
+    font_mono_14, font_ui_15, CursorShape, DirtyRect, FluxCompositor, IconId, ThemeMode,
+    ThemePalette, UiStyleSpec, ACCENT_PRESETS, WALLPAPER_PRESETS,
 };
+use zirv_sdk::{AppEffect, Rect, Tone, Ui, WidgetId};
 use zirv_shell::{cstr_trim, execute_pipeline, sys, BufWriter, ExecOutcome, History, MAX_LINE};
 use zirvos_abi::{
-    AudioInfo, DeviceRecord, DiskRecord, DisplayMode, DriverRecord, GpuAccelFlags, GpuInfo,
-    KeyCode, KeyEvent, MouseState, NetInfo, PowerAction, RtcTime, StoreEntryInfo, SysInfo,
-    TaskRecord,
+    AudioInfo, DeviceRecord, DiskRecord, DisplayMode, DriverRecord, GpuInfo, KeyCode, KeyEvent,
+    MouseState, NetInfo, PowerAction, RtcTime, StoreEntryInfo, SysInfo, TaskRecord,
 };
 
 const TASKBAR_H: i32 = 50;
 const TITLEBAR_H: i32 = 34;
 const TERM_ROWS: usize = 64;
 const TERM_COLS: usize = 104;
-const NUM_APPS: usize = 8;
-const SETTINGS_SIDEBAR_W: i32 = 166;
+const NUM_APPS: usize = 12;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum AppKind {
@@ -51,26 +55,48 @@ enum AppKind {
     Calculator = 5,
     Clock = 6,
     Games = 7,
+    Paint = 8,
+    Security = 9,
+    Calendar = 10,
+    Converter = 11,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum SettingsTab {
-    Personalize = 0,
-    Display = 1,
-    Sound = 2,
-    Network = 3,
-    Devices = 4,
-    About = 5,
+struct ResizeEdge {
+    left: bool,
+    right: bool,
+    top: bool,
+    bottom: bool,
 }
 
-const SETTINGS_TABS: [(SettingsTab, IconId, &str); 6] = [
-    (SettingsTab::Personalize, IconId::Launcher, "Personalize"),
-    (SettingsTab::Display, IconId::Display, "Display"),
-    (SettingsTab::Sound, IconId::SysMon, "Sound"),
-    (SettingsTab::Network, IconId::Network, "Network"),
-    (SettingsTab::Devices, IconId::Hardware, "Devices"),
-    (SettingsTab::About, IconId::Clock, "About"),
-];
+impl ResizeEdge {
+    const NONE: Self = Self {
+        left: false,
+        right: false,
+        top: false,
+        bottom: false,
+    };
+
+    #[inline]
+    fn any(&self) -> bool {
+        self.left || self.right || self.top || self.bottom
+    }
+
+    #[inline]
+    fn cursor_shape(&self) -> CursorShape {
+        if (self.left && self.top) || (self.right && self.bottom) {
+            CursorShape::ResizeNWSE
+        } else if (self.right && self.top) || (self.left && self.bottom) {
+            CursorShape::ResizeNESW
+        } else if self.left || self.right {
+            CursorShape::ResizeEW
+        } else if self.top || self.bottom {
+            CursorShape::ResizeNS
+        } else {
+            CursorShape::Arrow
+        }
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum HoverTarget {
@@ -91,23 +117,20 @@ enum HoverTarget {
     AudioFlyoutBtn(usize),
     WinTitle(usize),
     WinMin(usize),
+    WinMax(usize),
     WinClose(usize),
-    TaskMgrBtn(usize),
-    FilesBtn(usize),
-    SettingsNav(usize),
-    ThemeModeBtn(usize),
-    ThemeAccent(usize),
-    ThemeTransparent,
-    DisplayMode(usize),
-    DisplayHz(usize),
-    DisplayBright(usize),
-    DisplayVsync,
-    SoundBtn(usize),
-    NetBtn(usize),
-    NotesBtn(usize),
-    CalcKey(usize),
-    ClockBtn(usize),
+    WinResize(usize, ResizeEdge),
+    TaskMgrWidget(WidgetId),
+    FilesWidget(WidgetId),
+    SettingsWidget(WidgetId),
+    NotesWidget(WidgetId),
+    CalcWidget(WidgetId),
+    ClockWidget(WidgetId),
     GamesBtn(usize),
+    PaintWidget(WidgetId),
+    SecurityWidget(WidgetId),
+    CalendarWidget(WidgetId),
+    ConverterWidget(WidgetId),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -117,6 +140,18 @@ enum DragState {
         idx: usize,
         ox: i32,
         oy: i32,
+        start_x: i32,
+        start_y: i32,
+    },
+    ResizeWindow {
+        idx: usize,
+        edges: ResizeEdge,
+        start_x: i32,
+        start_y: i32,
+        orig_x: i32,
+        orig_y: i32,
+        orig_w: i32,
+        orig_h: i32,
     },
     DesktopIcon {
         slot: usize,
@@ -133,6 +168,7 @@ enum DragState {
         grab_dx: i32,
         moved: bool,
     },
+    PaintCanvas,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -141,11 +177,13 @@ enum ContextAction {
     OpenApp(usize),
     TogglePin(usize),
     MinimizeApp(usize),
+    ToggleMaximize(usize),
     CloseApp(usize),
     OpenSettingsTab(SettingsTab),
     SortIcons,
     ResetIcons,
     ToggleThemeMode,
+    NextWallpaper,
     ShowDesktop,
     RefreshDesktop,
 }
@@ -208,10 +246,10 @@ impl ContextMenu {
     }
 
     fn rect(&self) -> DirtyRect {
-        if !self.open {
+        if self.w <= 0 || self.h <= 0 {
             DirtyRect::EMPTY
         } else {
-            DirtyRect::new(self.x - 6, self.y - 4, self.w + 14, self.h + 14)
+            DirtyRect::new(self.x - 8, self.y - 6, self.w + 18, self.h + 18)
         }
     }
 
@@ -251,6 +289,235 @@ enum MouseAction {
     Power(PowerAction),
 }
 
+// =============================================================================
+// Smooth 60 FPS Eased Popup, Window & Toast Animation Engine (Pure Integer)
+// =============================================================================
+
+/// Integer cubic ease-out (`0..=dur_ns` -> `0..=255`): `1 - (1 - t)^3`.
+#[inline]
+fn ease_out_255(elapsed_ns: u64, dur_ns: u64) -> u32 {
+    if dur_ns == 0 || elapsed_ns >= dur_ns {
+        return 255;
+    }
+    let t = ((elapsed_ns * 255) / dur_ns).min(255) as u32;
+    let inv = 255 - t;
+    let inv3 = (inv * inv * inv) / (255 * 255);
+    (255 - inv3).min(255)
+}
+
+#[derive(Clone, Copy)]
+struct PopupAnim {
+    active: bool,
+    opening: bool,
+    start_ns: u64,
+    dur_ns: u64,
+    from: u32,
+    progress: u32, // 0 = hidden, 255 = fully shown
+}
+
+impl PopupAnim {
+    const fn hidden() -> Self {
+        Self {
+            active: false,
+            opening: false,
+            start_ns: 0,
+            dur_ns: 170_000_000,
+            from: 0,
+            progress: 0,
+        }
+    }
+
+    fn start_open(&mut self, now: u64, dur_ns: u64) {
+        self.from = self.progress;
+        self.opening = true;
+        self.start_ns = now;
+        self.dur_ns = dur_ns;
+        self.active = true;
+        if self.progress == 0 {
+            self.progress = 18;
+        }
+    }
+
+    fn start_close(&mut self, now: u64, dur_ns: u64) {
+        if self.progress == 0 {
+            self.active = false;
+            self.opening = false;
+            return;
+        }
+        self.from = self.progress;
+        self.opening = false;
+        self.start_ns = now;
+        self.dur_ns = dur_ns;
+        self.active = true;
+    }
+
+    fn snap_closed(&mut self) {
+        self.active = false;
+        self.opening = false;
+        self.from = 0;
+        self.progress = 0;
+    }
+
+    #[inline]
+    fn is_visible(&self) -> bool {
+        self.progress > 0
+    }
+
+    fn tick(&mut self, now: u64) -> bool {
+        if !self.active {
+            return false;
+        }
+        let elapsed = now.saturating_sub(self.start_ns);
+        let e = ease_out_255(elapsed, self.dur_ns);
+        let target = if self.opening { 255 } else { 0 };
+        self.progress = if target >= self.from {
+            self.from + (((target - self.from) * e) / 255)
+        } else {
+            self.from - (((self.from - target) * e) / 255)
+        };
+        if elapsed >= self.dur_ns {
+            self.progress = target;
+            self.active = false;
+        }
+        true
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WinAnimKind {
+    None,
+    Open,
+    Minimize,
+    Close,
+}
+
+#[derive(Clone, Copy)]
+struct WinAnim {
+    kind: WinAnimKind,
+    start_ns: u64,
+    dur_ns: u64,
+    progress: u32, // 0..=255 (255 = resting visible, 0 = hidden)
+}
+
+impl WinAnim {
+    const fn idle() -> Self {
+        Self {
+            kind: WinAnimKind::None,
+            start_ns: 0,
+            dur_ns: 170_000_000,
+            progress: 255,
+        }
+    }
+
+    fn start_open(&mut self, now: u64, dur_ns: u64) {
+        self.kind = WinAnimKind::Open;
+        self.start_ns = now;
+        self.dur_ns = dur_ns.max(60_000_000);
+        self.progress = 40;
+    }
+
+    fn start_exit(&mut self, now: u64, dur_ns: u64, kind: WinAnimKind) {
+        self.kind = kind;
+        self.start_ns = now;
+        self.dur_ns = ((dur_ns * 3) / 4).max(50_000_000);
+        self.progress = 230;
+    }
+
+    #[inline]
+    fn is_active(&self) -> bool {
+        self.kind != WinAnimKind::None
+    }
+
+    #[inline]
+    fn is_exiting(&self) -> bool {
+        matches!(self.kind, WinAnimKind::Minimize | WinAnimKind::Close) && self.progress > 0
+    }
+
+    fn tick(&mut self, now: u64) -> bool {
+        if self.kind == WinAnimKind::None {
+            return false;
+        }
+        let elapsed = now.saturating_sub(self.start_ns);
+        let e = ease_out_255(elapsed, self.dur_ns);
+        match self.kind {
+            WinAnimKind::Open => {
+                self.progress = 40 + ((215 * e) / 255);
+                if elapsed >= self.dur_ns {
+                    self.progress = 255;
+                    self.kind = WinAnimKind::None;
+                }
+            }
+            WinAnimKind::Minimize | WinAnimKind::Close => {
+                self.progress = 230 - ((230 * e) / 255);
+                if elapsed >= self.dur_ns {
+                    self.progress = 0;
+                    self.kind = WinAnimKind::None;
+                }
+            }
+            WinAnimKind::None => return false,
+        }
+        true
+    }
+}
+
+#[derive(Clone, Copy)]
+struct ToastPopup {
+    active: bool,
+    text: &'static str,
+    accent: u32,
+    start_ns: u64,
+    progress: u32, // 0..=255
+}
+
+impl ToastPopup {
+    const fn hidden() -> Self {
+        Self {
+            active: false,
+            text: "",
+            accent: 0x38BDF8,
+            start_ns: 0,
+            progress: 0,
+        }
+    }
+
+    fn show(&mut self, now: u64, text: &'static str, accent: u32) {
+        self.active = true;
+        self.text = text;
+        self.accent = accent;
+        self.start_ns = now;
+        self.progress = 24;
+    }
+
+    #[inline]
+    fn is_visible(&self) -> bool {
+        self.active && self.progress > 0
+    }
+
+    fn tick(&mut self, now: u64) -> bool {
+        if !self.active {
+            return false;
+        }
+        let elapsed = now.saturating_sub(self.start_ns);
+        const IN_NS: u64 = 170_000_000;
+        const HOLD_END_NS: u64 = 2_050_000_000;
+        const TOTAL_NS: u64 = 2_270_000_000;
+        let prev = self.progress;
+        if elapsed < IN_NS {
+            self.progress = ease_out_255(elapsed, IN_NS).max(16);
+        } else if elapsed < HOLD_END_NS {
+            self.progress = 255;
+        } else if elapsed < TOTAL_NS {
+            let e = ease_out_255(elapsed - HOLD_END_NS, TOTAL_NS - HOLD_END_NS);
+            self.progress = 255 - e;
+        } else {
+            self.progress = 0;
+            self.active = false;
+            return true;
+        }
+        self.progress != prev || elapsed < IN_NS || elapsed >= HOLD_END_NS
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Window {
     kind: AppKind,
@@ -262,10 +529,50 @@ struct Window {
     h: i32,
     open: bool,
     minimized: bool,
+    maximized: bool,
+    restore_x: i32,
+    restore_y: i32,
+    restore_w: i32,
+    restore_h: i32,
+    min_w: i32,
+    min_h: i32,
     accent: u32,
 }
 
 impl Window {
+    const fn new(
+        kind: AppKind,
+        icon: IconId,
+        title: &'static str,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        min_w: i32,
+        min_h: i32,
+        accent: u32,
+    ) -> Self {
+        Self {
+            kind,
+            icon,
+            title,
+            x,
+            y,
+            w,
+            h,
+            open: false,
+            minimized: false,
+            maximized: false,
+            restore_x: x,
+            restore_y: y,
+            restore_w: w,
+            restore_h: h,
+            min_w,
+            min_h,
+            accent,
+        }
+    }
+
     #[inline]
     fn is_visible(&self) -> bool {
         self.open && !self.minimized
@@ -273,7 +580,11 @@ impl Window {
 
     #[inline]
     fn bounds_with_shadow(&self) -> DirtyRect {
-        DirtyRect::new(self.x - 8, self.y - 4, self.w + 18, self.h + 18)
+        if self.maximized {
+            DirtyRect::new(self.x, self.y, self.w, self.h)
+        } else {
+            DirtyRect::new(self.x - 10, self.y - 4, self.w + 20, self.h + 22)
+        }
     }
 
     #[inline]
@@ -282,30 +593,96 @@ impl Window {
     }
 
     #[inline]
-    fn titlebar_contains(&self, px: i32, py: i32) -> bool {
+    fn min_btn_contains(&self, px: i32, py: i32) -> bool {
         self.is_visible()
-            && px >= self.x
-            && px < self.x + self.w - 72
-            && py >= self.y
-            && py < self.y + TITLEBAR_H
+            && px >= self.x + self.w - 114
+            && px < self.x + self.w - 83
+            && py >= self.y + 1
+            && py < self.y + 23
     }
 
     #[inline]
-    fn min_btn_contains(&self, px: i32, py: i32) -> bool {
+    fn max_btn_contains(&self, px: i32, py: i32) -> bool {
         self.is_visible()
-            && px >= self.x + self.w - 68
-            && px < self.x + self.w - 40
-            && py >= self.y + 5
-            && py < self.y + 27
+            && px >= self.x + self.w - 82
+            && px < self.x + self.w - 51
+            && py >= self.y + 1
+            && py < self.y + 23
     }
 
     #[inline]
     fn close_btn_contains(&self, px: i32, py: i32) -> bool {
         self.is_visible()
-            && px >= self.x + self.w - 36
+            && px >= self.x + self.w - 50
             && px < self.x + self.w - 8
-            && py >= self.y + 5
-            && py < self.y + 27
+            && py >= self.y + 1
+            && py < self.y + 23
+    }
+
+    #[inline]
+    fn titlebar_contains(&self, px: i32, py: i32) -> bool {
+        if !self.is_visible()
+            || self.min_btn_contains(px, py)
+            || self.max_btn_contains(px, py)
+            || self.close_btn_contains(px, py)
+        {
+            return false;
+        }
+        let top_pad = if self.maximized { 0 } else { 5 };
+        let side_pad = if self.maximized { 0 } else { 6 };
+        px >= self.x + side_pad
+            && px < self.x + self.w - 116
+            && py >= self.y + top_pad
+            && py < self.y + TITLEBAR_H
+    }
+
+    /// Detect 8-way edge or corner resize handle around the Crystal Glass bezel (disabled when maximized).
+    #[inline]
+    fn resize_edges(&self, px: i32, py: i32) -> ResizeEdge {
+        if !self.is_visible()
+            || self.maximized
+            || self.min_btn_contains(px, py)
+            || self.max_btn_contains(px, py)
+            || self.close_btn_contains(px, py)
+        {
+            return ResizeEdge::NONE;
+        }
+        let halo = 3;
+        if px < self.x - halo
+            || px >= self.x + self.w + halo
+            || py < self.y - halo
+            || py >= self.y + self.h + halo
+        {
+            return ResizeEdge::NONE;
+        }
+        const EDGE: i32 = 7;
+        const CORNER: i32 = 16;
+
+        // Dedicated bottom-right resize grip triangle
+        if px >= self.x + self.w - CORNER && py >= self.y + self.h - CORNER {
+            return ResizeEdge { left: false, right: true, top: false, bottom: true };
+        }
+
+        let on_left = px < self.x + EDGE;
+        let on_right = px >= self.x + self.w - EDGE;
+        let on_top = py < self.y + 5;
+        let on_bottom = py >= self.y + self.h - EDGE;
+
+        if !on_left && !on_right && !on_top && !on_bottom {
+            return ResizeEdge::NONE;
+        }
+
+        let near_left = px < self.x + CORNER;
+        let near_right = px >= self.x + self.w - CORNER;
+        let near_top = py < self.y + CORNER;
+        let near_bottom = py >= self.y + self.h - CORNER;
+
+        ResizeEdge {
+            left: on_left || ((on_top || on_bottom) && near_left),
+            right: on_right || ((on_top || on_bottom) && near_right),
+            top: on_top || ((on_left || on_right) && near_top),
+            bottom: on_bottom || ((on_left || on_right) && near_bottom),
+        }
     }
 }
 
@@ -555,10 +932,34 @@ static mut CLOCK: ClockApp = ClockApp::new();
 static mut GAMES: GamesSuite = GamesSuite::new();
 static mut TASKMGR: TaskManagerApp = TaskManagerApp::new();
 static mut FILES_APP: FilesApp = FilesApp::new();
+static mut PAINT_APP: PaintApp = PaintApp::new();
+static mut SECURITY_APP: SecurityApp = SecurityApp::new();
+static mut CALENDAR_APP: CalendarApp = CalendarApp::new();
+static mut CONVERTER_APP: ConverterApp = ConverterApp::new();
 
 #[inline]
 fn files_app() -> &'static mut FilesApp {
     unsafe { &mut *core::ptr::addr_of_mut!(FILES_APP) }
+}
+
+#[inline]
+fn paint_app() -> &'static mut PaintApp {
+    unsafe { &mut *core::ptr::addr_of_mut!(PAINT_APP) }
+}
+
+#[inline]
+fn security_app() -> &'static mut SecurityApp {
+    unsafe { &mut *core::ptr::addr_of_mut!(SECURITY_APP) }
+}
+
+#[inline]
+fn calendar_app() -> &'static mut CalendarApp {
+    unsafe { &mut *core::ptr::addr_of_mut!(CALENDAR_APP) }
+}
+
+#[inline]
+fn converter_app() -> &'static mut ConverterApp {
+    unsafe { &mut *core::ptr::addr_of_mut!(CONVERTER_APP) }
 }
 
 static mut TELEMETRY: CachedTelemetry = CachedTelemetry {
@@ -732,16 +1133,20 @@ static mut TELEMETRY: CachedTelemetry = CachedTelemetry {
 };
 
 /// Ordered desktop shortcuts & executive Start menu catalog:
-/// `(window_idx, icon, label, subtitle, category [0=Work, 1=System, 2=Media], accent)`.
+/// `(window_idx, icon, label, subtitle, category [0=Work, 1=System, 2=Create & Play], accent)`.
 const DESKTOP_APPS: [(usize, IconId, &str, &str, u8, u32); NUM_APPS] = [
     (4, IconId::Notes, "Notes", "Documents & memos", 0, 0xB45309),
-    (2, IconId::Storage, "Files", "ZirvFS explorer & VCS", 0, 0x1D4ED8),
+    (2, IconId::Storage, "Files", "Browse & back up files", 0, 0x1D4ED8),
     (5, IconId::Calculator, "Calculator", "Finance & math", 0, 0x0F766E),
     (6, IconId::Clock, "Clock", "World time & timer", 0, 0x334155),
-    (1, IconId::SysMon, "Task Manager", "Processes & metrics", 1, 0x047857),
-    (3, IconId::Display, "Settings", "Theme, display & sound", 1, 0x1D4ED8),
-    (0, IconId::Terminal, "Terminal", "ZirvShell command line", 1, 0x334155),
-    (7, IconId::Games, "Games", "Interactive 3D suite", 2, 0x475569),
+    (10, IconId::Clock, "Calendar", "Date & schedule", 0, 0x4F46E5),
+    (11, IconId::Calculator, "Converter", "Data, temp & bases", 0, 0x0891B2),
+    (1, IconId::SysMon, "Task Manager", "Apps & performance", 1, 0x047857),
+    (3, IconId::Display, "Settings", "Theme, display, audio", 1, 0x1D4ED8),
+    (0, IconId::Terminal, "Terminal", "Command line shell", 1, 0x334155),
+    (9, IconId::Hardware, "Security", "Device safety & privacy", 1, 0x059669),
+    (8, IconId::Display, "Paint Studio", "Pixel sketch canvas", 2, 0xEC4899),
+    (7, IconId::Games, "Games", "8 built-in titles", 2, 0x475569),
 ];
 
 /// Short taskbar label per `window_idx` (shown dynamically when open or user-pinned).
@@ -755,6 +1160,10 @@ fn taskbar_short_label(win_idx: usize) -> &'static str {
         5 => "Calculator",
         6 => "Clock",
         7 => "Games",
+        8 => "Paint",
+        9 => "Security",
+        10 => "Calendar",
+        11 => "Converter",
         _ => "App",
     }
 }
@@ -772,42 +1181,67 @@ struct Desktop {
     settings_tab: SettingsTab,
     theme_mode: ThemeMode,
     accent_idx: usize,
+    wallpaper_idx: usize,
+    style: UiStyleSpec,
     start_open: bool,
-    start_cat: usize, // 0 = All, 1 = Work, 2 = System
+    start_cat: usize, // 0 = All, 1 = Work, 2 = System, 3 = Create & Play
     audio_flyout: bool,
     ctx_menu: ContextMenu,
+    start_anim: PopupAnim,
+    audio_anim: PopupAnim,
+    ctx_anim: PopupAnim,
+    win_anim: [WinAnim; NUM_APPS],
+    toast: ToastPopup,
     drag: DragState,
     prev_buttons: u8,
     hover: HoverTarget,
+    last_title_click_ns: u64,
+    last_title_click_win: usize,
     mouse: MouseState,
 }
 
 // ---- Shell layout metrics ----
 const TB_TAB_X0: i32 = 122;
-const TB_TAB_W: i32 = 148;
-const TB_TAB_STRIDE: i32 = 154;
-const TB_TRAY_W: i32 = 282;
+const TB_TAB_W: i32 = 136;
+const TB_TAB_STRIDE: i32 = 142;
+const TB_TRAY_W: i32 = 298;
 const ICON_W: i32 = 94;
 const ICON_H: i32 = 80;
 const ICON_COL_W: i32 = 106;
 const ICON_ROW_H: i32 = 92;
 const ICON_X0: i32 = 20;
 const ICON_Y0: i32 = 24;
-const START_W: i32 = 580;
-const START_H: i32 = 470;
-const START_SIDEBAR_W: i32 = 160;
-const START_ROW_H: i32 = 44;
+const START_W: i32 = 672;
+const START_H: i32 = 474;
+const START_SIDEBAR_W: i32 = 158;
+const START_ROW_H: i32 = 54;
 const FLYOUT_W: i32 = 304;
 const FLYOUT_H: i32 = 176;
-const LAYOUT_KEY: &str = "desktop.layout";
-const TASKBAR_KEY: &str = "taskbar.cfg";
-const START_CATS: [&str; 4] = ["All apps", "Work", "System", "Media"];
+const TOAST_W: i32 = 296;
+const TOAST_H: i32 = 44;
+const LAYOUT_KEY: &str = "desktop.layout.v2";
+const TASKBAR_KEY: &str = "taskbar.cfg.v2";
+const APPEARANCE_KEY: &str = "appearance.cfg.v1";
+
+fn wallpaper_toast(idx: usize) -> &'static str {
+    match idx % WALLPAPER_PRESETS.len() {
+        0 => "Wallpaper: Crystal Prism",
+        1 => "Wallpaper: Pine Forest",
+        2 => "Wallpaper: River Valley",
+        3 => "Wallpaper: Lush Meadow",
+        4 => "Wallpaper: Alpine Lake",
+        5 => "Wallpaper: Aurora Veil",
+        6 => "Wallpaper: Sunset Horizon",
+        7 => "Wallpaper: Amethyst Silk",
+        _ => "Wallpaper: Obsidian Wave",
+    }
+}
+const START_CATS: [&str; 4] = ["All apps", "Work", "System", "Create & Play"];
 const START_QUICK: [(&str, SettingsTab); 3] = [
     ("Personalize", SettingsTab::Personalize),
     ("Sound", SettingsTab::Sound),
     ("Display", SettingsTab::Display),
 ];
-const SOUND_PRESETS: [u8; 4] = [25, 50, 75, 100];
 
 #[inline]
 fn pt_in(px: i32, py: i32, x: i32, y: i32, w: i32, h: i32) -> bool {
@@ -924,9 +1358,9 @@ impl Desktop {
         let games_x = ((sw - games_w) / 2).max(120);
         let games_y = ((sh - TASKBAR_H - games_h) / 2).max(32);
         let set_w = 760.min(sw - 180);
-        let set_h = 496;
+        let set_h = 560.min(sh - TASKBAR_H - 32);
         let set_x = ((sw - set_w) / 2).max(120);
-        let set_y = ((sh - TASKBAR_H - set_h) / 2).max(40);
+        let set_y = ((sh - TASKBAR_H - set_h) / 2).max(24);
         let tm_w = 620.min(sw - 120);
         let tm_h = 480.min(sh - TASKBAR_H - 48);
 
@@ -941,104 +1375,20 @@ impl Desktop {
 
         Self {
             windows: [
-                Window {
-                    kind: AppKind::Terminal,
-                    icon: IconId::Terminal,
-                    title: "Terminal",
-                    x: 180,
-                    y: 72,
-                    w: term_w,
-                    h: term_h,
-                    open: false,
-                    minimized: false,
-                    accent: 0x334155,
-                },
-                Window {
-                    kind: AppKind::Activity,
-                    icon: IconId::SysMon,
-                    title: "Task Manager",
-                    x: 220,
-                    y: 70,
-                    w: tm_w,
-                    h: tm_h,
-                    open: false,
-                    minimized: false,
-                    accent: 0x047857,
-                },
-                Window {
-                    kind: AppKind::Files,
-                    icon: IconId::Storage,
-                    title: "Files - ZirvFS",
-                    x: 200,
-                    y: 90,
-                    w: 720,
-                    h: 460,
-                    open: false,
-                    minimized: false,
-                    accent: 0x1D4ED8,
-                },
-                Window {
-                    kind: AppKind::Settings,
-                    icon: IconId::Display,
-                    title: "Settings",
-                    x: set_x,
-                    y: set_y,
-                    w: set_w,
-                    h: set_h,
-                    open: false,
-                    minimized: false,
-                    accent: 0x1D4ED8,
-                },
-                Window {
-                    kind: AppKind::Notes,
-                    icon: IconId::Notes,
-                    title: "Notes",
-                    x: 240,
-                    y: 110,
-                    w: 456,
-                    h: 396,
-                    open: false,
-                    minimized: false,
-                    accent: 0xB45309,
-                },
-                Window {
-                    kind: AppKind::Calculator,
-                    icon: IconId::Calculator,
-                    title: "Calculator",
-                    x: 280,
-                    y: 110,
-                    w: 316,
-                    h: 444,
-                    open: false,
-                    minimized: false,
-                    accent: 0x0F766E,
-                },
-                Window {
-                    kind: AppKind::Clock,
-                    icon: IconId::Clock,
-                    title: "Clock & Stopwatch",
-                    x: ((sw - 380) / 2).max(200),
-                    y: 200,
-                    w: 380,
-                    h: 356,
-                    open: false,
-                    minimized: false,
-                    accent: 0x334155,
-                },
-                Window {
-                    kind: AppKind::Games,
-                    icon: IconId::Games,
-                    title: "Games",
-                    x: games_x,
-                    y: games_y,
-                    w: games_w,
-                    h: games_h,
-                    open: false,
-                    minimized: false,
-                    accent: 0x475569,
-                },
+                Window::new(AppKind::Terminal, IconId::Terminal, "Terminal", 180, 72, term_w, term_h, 400, 260, 0x334155),
+                Window::new(AppKind::Activity, IconId::SysMon, "Task Manager", 220, 70, tm_w, tm_h, 480, 360, 0x047857),
+                Window::new(AppKind::Files, IconId::Storage, "Files", 200, 90, 720, 460, 520, 340, 0x1D4ED8),
+                Window::new(AppKind::Settings, IconId::Display, "Settings", set_x, set_y, set_w, set_h, 640, 500, 0x1D4ED8),
+                Window::new(AppKind::Notes, IconId::Notes, "Notes", 240, 110, 456, 396, 340, 280, 0xB45309),
+                Window::new(AppKind::Calculator, IconId::Calculator, "Calculator", 280, 110, 316, 444, 260, 360, 0x0F766E),
+                Window::new(AppKind::Clock, IconId::Clock, "Clock & Stopwatch", ((sw - 380) / 2).max(200), 200, 380, 356, 320, 300, 0x334155),
+                Window::new(AppKind::Games, IconId::Games, "Games", games_x, games_y, games_w, games_h, 620, 440, 0x475569),
+                Window::new(AppKind::Paint, IconId::Display, "Paint Studio", ((sw - 540) / 2 - 90).max(150), 66, 540, 428, 420, 340, 0xEC4899),
+                Window::new(AppKind::Security, IconId::Hardware, "Security", ((sw - 640) / 2).max(140), 72, 640.min(sw - 120), 468.min(sh - TASKBAR_H - 48), 500, 380, 0x059669),
+                Window::new(AppKind::Calendar, IconId::Clock, "Calendar", ((sw - 432) / 2 + 110).max(180), 94, 432, 428, 360, 340, 0x4F46E5),
+                Window::new(AppKind::Converter, IconId::Calculator, "Unit Converter", ((sw - 476) / 2 + 40).max(180), 136, 476, 342, 380, 290, 0x0891B2),
             ],
-            z_order: [0, 1, 2, 4, 5, 6, 3, 7],
+            z_order: [0, 1, 2, 4, 5, 6, 8, 9, 10, 11, 3, 7],
             icon_grid,
             pinned_apps: [false; NUM_APPS],
             taskbar_order,
@@ -1046,13 +1396,22 @@ impl Desktop {
             settings_tab: SettingsTab::Personalize,
             theme_mode: ThemeMode::Light,
             accent_idx: 0,
+            wallpaper_idx: 0,
+            style: UiStyleSpec::default_crystal(),
             start_open: false,
             start_cat: 0,
             audio_flyout: false,
             ctx_menu: ContextMenu::closed(),
+            start_anim: PopupAnim::hidden(),
+            audio_anim: PopupAnim::hidden(),
+            ctx_anim: PopupAnim::hidden(),
+            win_anim: [WinAnim::idle(); NUM_APPS],
+            toast: ToastPopup::hidden(),
             drag: DragState::None,
             prev_buttons: 0,
             hover: HoverTarget::None,
+            last_title_click_ns: 0,
+            last_title_click_win: usize::MAX,
             mouse: MouseState {
                 x: sw / 2,
                 y: sh / 2,
@@ -1068,16 +1427,187 @@ impl Desktop {
     }
 
     fn clamp_to_viewport(&mut self, sw: i32, sh: i32) {
-        let max_y = (sh - TASKBAR_H - TITLEBAR_H).max(0);
+        let work_h = (sh - TASKBAR_H).max(260);
+        let max_y = (work_h - TITLEBAR_H).max(0);
         for w in &mut self.windows {
-            w.w = w.w.min((sw - 24).max(300));
-            w.h = w.h.min((sh - TASKBAR_H - 24).max(260));
-            w.x = w.x.clamp(0, (sw - w.w).max(0));
-            w.y = w.y.clamp(0, max_y);
+            if w.maximized {
+                w.x = 0;
+                w.y = 0;
+                w.w = sw;
+                w.h = work_h;
+            } else {
+                w.w = w.w.clamp(w.min_w.min(sw), (sw - 24).max(300));
+                w.h = w.h.clamp(w.min_h.min(work_h), (work_h - 24).max(260));
+                w.x = w.x.clamp(0, (sw - w.w).max(0));
+                w.y = w.y.clamp(0, max_y);
+            }
         }
         self.mouse.x = self.mouse.x.clamp(0, (sw - 1).max(0));
         self.mouse.y = self.mouse.y.clamp(0, (sh - 1).max(0));
         self.ctx_menu.open = false;
+        self.ctx_anim.snap_closed();
+    }
+
+    fn toggle_maximize(&mut self, win_idx: usize, sw: i32, sh: i32) {
+        let work_h = (sh - TASKBAR_H).max(260);
+        let w = &mut self.windows[win_idx];
+        if !w.open {
+            return;
+        }
+        if w.maximized {
+            w.maximized = false;
+            w.w = w.restore_w.clamp(w.min_w.min(sw), sw);
+            w.h = w.restore_h.clamp(w.min_h.min(work_h), work_h);
+            w.x = w.restore_x.clamp(0, (sw - w.w).max(0));
+            w.y = w.restore_y.clamp(0, (work_h - w.h).max(0));
+        } else {
+            w.restore_x = w.x;
+            w.restore_y = w.y;
+            w.restore_w = w.w;
+            w.restore_h = w.h;
+            w.maximized = true;
+            w.x = 0;
+            w.y = 0;
+            w.w = sw;
+            w.h = work_h;
+        }
+    }
+
+    #[inline]
+    fn cursor_shape(&self) -> CursorShape {
+        match self.drag {
+            DragState::ResizeWindow { edges, .. } => edges.cursor_shape(),
+            DragState::None => match self.hover {
+                HoverTarget::WinResize(_, edges) => edges.cursor_shape(),
+                _ => CursorShape::Arrow,
+            },
+            _ => CursorShape::Arrow,
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Window & Popup Animations
+    // ------------------------------------------------------------------
+
+    fn set_start_open(&mut self, open: bool) {
+        let now = sys::clock_monotonic();
+        let dur = self.style.anim_popup_ms * 1_000_000;
+        self.start_open = open;
+        if open {
+            self.start_anim.start_open(now, dur);
+        } else {
+            self.start_anim.start_close(now, (dur * 3) / 4);
+        }
+    }
+
+    fn set_audio_flyout(&mut self, open: bool) {
+        let now = sys::clock_monotonic();
+        let dur = self.style.anim_popup_ms * 1_000_000;
+        self.audio_flyout = open;
+        if open {
+            self.audio_anim.start_open(now, dur);
+        } else {
+            self.audio_anim.start_close(now, (dur * 3) / 4);
+        }
+    }
+
+    fn close_ctx_menu(&mut self) {
+        if self.ctx_menu.open {
+            self.ctx_menu.open = false;
+            self.ctx_anim.start_close(sys::clock_monotonic(), 95_000_000);
+        }
+    }
+
+    fn show_toast(&mut self, text: &'static str, accent: u32) {
+        self.toast.show(sys::clock_monotonic(), text, accent);
+    }
+
+    fn tone_color(&self, tone: Tone) -> u32 {
+        let pal = ThemePalette::build_with_style(self.theme_mode, self.accent_idx, &self.style);
+        match tone {
+            Tone::Positive => pal.positive,
+            Tone::Caution => pal.caution,
+            Tone::Danger => pal.danger,
+            Tone::Info => pal.info,
+            _ => pal.accent,
+        }
+    }
+
+    fn apply_app_effect(&mut self, eff: AppEffect, sw: i32, sh: i32) -> DirtyRect {
+        match eff {
+            AppEffect::None | AppEffect::Redraw => DirtyRect::EMPTY,
+            AppEffect::FullRepaint => DirtyRect::full(sw, sh),
+            AppEffect::Toast(msg, tone) => {
+                let col = self.tone_color(tone);
+                self.show_toast(msg, col);
+                self.toast_rect(sw, sh).expand(26)
+            }
+        }
+    }
+
+    fn reload_theme_file(&mut self, apply_defaults: bool) {
+        let loaded = zirv_sdk::load_system_style();
+        self.style = loaded;
+        if apply_defaults {
+            self.theme_mode = loaded.default_mode;
+            self.accent_idx = loaded.default_accent % ACCENT_PRESETS.len();
+            self.wallpaper_idx = loaded.default_wallpaper % WALLPAPER_PRESETS.len();
+        }
+    }
+
+    fn settings_data<'a>(&self, net_ui: &'a NetUiApp, tel: &'a CachedTelemetry) -> SettingsViewData<'a> {
+        SettingsViewData {
+            tab: self.settings_tab,
+            theme_mode: self.theme_mode,
+            accent_idx: self.accent_idx,
+            wallpaper_idx: self.wallpaper_idx,
+            style: self.style,
+            sys: &tel.sys,
+            gpu: &tel.gpu,
+            audio: &tel.audio,
+            net: &tel.net,
+            net_ui,
+            modes: &tel.modes,
+            mode_count: tel.mode_count,
+            disks: &tel.disks,
+            disk_count: tel.disk_count,
+            devices: &tel.devices,
+            device_count: tel.device_count,
+        }
+    }
+
+    fn toast_rect(&self, sw: i32, sh: i32) -> DirtyRect {
+        DirtyRect::new(sw - TOAST_W - 14, sh - TASKBAR_H - TOAST_H - 12, TOAST_W, TOAST_H)
+    }
+
+    fn has_active_animations(&self) -> bool {
+        self.start_anim.active
+            || self.audio_anim.active
+            || self.ctx_anim.active
+            || self.toast.active
+            || self.win_anim.iter().any(|a| a.is_active())
+    }
+
+    fn tick_animations(&mut self, now: u64, sw: i32, sh: i32) -> DirtyRect {
+        let mut d = DirtyRect::EMPTY;
+        if self.start_anim.tick(now) {
+            d = d.union(self.start_menu_rect(sh).expand(28));
+        }
+        if self.audio_anim.tick(now) {
+            d = d.union(self.audio_flyout_rect(sw, sh).expand(24));
+        }
+        if self.ctx_anim.tick(now) {
+            d = d.union(self.ctx_menu.rect().expand(12));
+        }
+        if self.toast.tick(now) {
+            d = d.union(self.toast_rect(sw, sh).expand(26));
+        }
+        for i in 0..NUM_APPS {
+            if self.win_anim[i].tick(now) {
+                d = d.union(self.windows[i].bounds_with_shadow().expand(26));
+            }
+        }
+        d
     }
 
     // ------------------------------------------------------------------
@@ -1095,6 +1625,7 @@ impl Desktop {
     }
 
     fn raise_window(&mut self, win_idx: usize) {
+        let was_visible = self.windows[win_idx].is_visible();
         self.windows[win_idx].open = true;
         self.windows[win_idx].minimized = false;
         self.focused = win_idx;
@@ -1104,11 +1635,20 @@ impl Desktop {
             }
             self.z_order[NUM_APPS - 1] = win_idx;
         }
+        if !was_visible {
+            let dur = self.style.anim_window_ms * 1_000_000;
+            self.win_anim[win_idx].start_open(sys::clock_monotonic(), dur);
+            if win_idx == 9 {
+                security_app().refresh();
+            }
+        }
     }
 
     fn minimize_window(&mut self, win_idx: usize) {
-        if self.windows[win_idx].open {
+        if self.windows[win_idx].is_visible() {
+            let dur = self.style.anim_window_ms * 1_000_000;
             self.windows[win_idx].minimized = true;
+            self.win_anim[win_idx].start_exit(sys::clock_monotonic(), dur, WinAnimKind::Minimize);
         }
         if self.focused == win_idx {
             self.refocus();
@@ -1116,8 +1656,13 @@ impl Desktop {
     }
 
     fn close_window(&mut self, win_idx: usize, games: &mut GamesSuite) {
+        let was_visible = self.windows[win_idx].is_visible();
         self.windows[win_idx].open = false;
         self.windows[win_idx].minimized = false;
+        if was_visible {
+            let dur = self.style.anim_window_ms * 1_000_000;
+            self.win_anim[win_idx].start_exit(sys::clock_monotonic(), dur, WinAnimKind::Close);
+        }
         if win_idx == 7 {
             let (t, a) = games.return_to_hub();
             self.windows[7].title = t;
@@ -1312,6 +1857,15 @@ impl Desktop {
         let _ = sys::store_write(TASKBAR_KEY, &b);
     }
 
+    fn save_appearance(&self) {
+        let b = [
+            if self.theme_mode == ThemeMode::Light { 1u8 } else { 0u8 },
+            (self.accent_idx % ACCENT_PRESETS.len()) as u8,
+            (self.wallpaper_idx % WALLPAPER_PRESETS.len()) as u8,
+        ];
+        let _ = sys::store_write(APPEARANCE_KEY, &b);
+    }
+
     fn load_persisted(&mut self) {
         let mut b = [0u8; NUM_APPS * 2];
         if let Ok(n) = sys::store_read(LAYOUT_KEY, &mut b) {
@@ -1356,6 +1910,15 @@ impl Desktop {
                 }
             }
         }
+
+        let mut ap = [0u8; 3];
+        if let Ok(n) = sys::store_read(APPEARANCE_KEY, &mut ap) {
+            if n >= 3 {
+                self.theme_mode = if ap[0] == 0 { ThemeMode::Dark } else { ThemeMode::Light };
+                self.accent_idx = (ap[1] as usize) % ACCENT_PRESETS.len();
+                self.wallpaper_idx = (ap[2] as usize) % WALLPAPER_PRESETS.len();
+            }
+        }
     }
 
     // ------------------------------------------------------------------
@@ -1398,9 +1961,14 @@ impl Desktop {
         let (_, n) = self.start_filtered();
         let lx = sm.x0 + START_SIDEBAR_W + 12;
         let lw = START_W - START_SIDEBAR_W - 24;
+        let gap = 10;
+        let col_w = (lw - gap) / 2;
         for r in 0..n {
-            let ry = sm.y0 + 60 + (r as i32) * START_ROW_H;
-            if pt_in(px, py, lx, ry, lw, START_ROW_H - 4) {
+            let col = (r % 2) as i32;
+            let row = (r / 2) as i32;
+            let rx = lx + col * (col_w + gap);
+            let ry = sm.y0 + 60 + row * START_ROW_H;
+            if pt_in(px, py, rx, ry, col_w, START_ROW_H - 6) {
                 return HoverTarget::StartApp(r);
             }
         }
@@ -1429,17 +1997,8 @@ impl Desktop {
         HoverTarget::None
     }
 
-    #[inline]
-    fn settings_content_origin(&self) -> (i32, i32, i32) {
-        let w = &self.windows[3];
-        let cx = w.x + 14 + SETTINGS_SIDEBAR_W + 14;
-        let cy = w.y + TITLEBAR_H + 14;
-        let cw = w.w - 28 - SETTINGS_SIDEBAR_W - 14;
-        (cx, cy, cw)
-    }
-
     // ------------------------------------------------------------------
-    // Hit testing
+    // Hit testing (Unified via ZirvSDK single-source layout)
     // ------------------------------------------------------------------
 
     #[allow(clippy::too_many_arguments)]
@@ -1449,6 +2008,10 @@ impl Desktop {
         py: i32,
         sw: i32,
         sh: i32,
+        notes: &NotesApp,
+        calc: &CalcApp,
+        net_ui: &NetUiApp,
+        clock: &ClockApp,
         games: &GamesSuite,
         taskmgr: &TaskManagerApp,
         tel: &CachedTelemetry,
@@ -1516,14 +2079,24 @@ impl Desktop {
         // 4. Windows top-to-bottom
         for &idx in self.z_order.iter().rev() {
             let win = &self.windows[idx];
-            if !win.contains(px, py) {
+            if !win.is_visible() {
                 continue;
             }
             if win.close_btn_contains(px, py) {
                 return HoverTarget::WinClose(idx);
             }
+            if win.max_btn_contains(px, py) {
+                return HoverTarget::WinMax(idx);
+            }
             if win.min_btn_contains(px, py) {
                 return HoverTarget::WinMin(idx);
+            }
+            let edges = win.resize_edges(px, py);
+            if edges.any() {
+                return HoverTarget::WinResize(idx, edges);
+            }
+            if !win.contains(px, py) {
+                continue;
             }
             if win.titlebar_contains(px, py) {
                 return HoverTarget::WinTitle(idx);
@@ -1532,130 +2105,79 @@ impl Desktop {
             let by = win.y + TITLEBAR_H + 10;
             let bw = win.w - 28;
             let bh = win.h - TITLEBAR_H - 20;
+            let rect = Rect::new(bx, by, bw, bh);
             match win.kind {
                 AppKind::Activity => {
                     let apps = self.app_summaries();
-                    if let Some(id) = taskmgr.hit_test(px, py, bx, by, bw, bh, &apps, tel.task_count) {
-                        return HoverTarget::TaskMgrBtn(id);
+                    let data = TaskMgrViewData {
+                        apps: &apps,
+                        sys: &tel.sys,
+                        gpu: &tel.gpu,
+                        net: &tel.net,
+                        audio: &tel.audio,
+                        tasks: &tel.tasks,
+                        task_count: tel.task_count,
+                        drivers: &tel.drivers,
+                        driver_count: tel.driver_count,
+                        devices: &tel.devices,
+                        device_count: tel.device_count,
+                    };
+                    if let Some(id) = taskmgr.hit_test(&self.style, &data, rect, px, py) {
+                        return HoverTarget::TaskMgrWidget(id);
                     }
                 }
                 AppKind::Files => {
-                    if let Some(id) = files_app().hit_test(px, py, bx, by, bw, bh) {
-                        return HoverTarget::FilesBtn(id);
+                    if let Some(id) = files_app().hit_test(&self.style, rect, px, py) {
+                        return HoverTarget::FilesWidget(id);
                     }
                 }
                 AppKind::Settings => {
-                    let sx = win.x + 14;
-                    let sy = win.y + TITLEBAR_H + 14;
-                    for i in 0..SETTINGS_TABS.len() {
-                        let ty = sy + 8 + (i as i32) * 44;
-                        if px >= sx + 8 && px < sx + SETTINGS_SIDEBAR_W - 8 && py >= ty && py < ty + 36 {
-                            return HoverTarget::SettingsNav(i);
-                        }
-                    }
-                    let (cx, cy, cw) = self.settings_content_origin();
-                    match self.settings_tab {
-                        SettingsTab::Personalize => {
-                            let mw = (cw - 14) / 2;
-                            if py >= cy + 56 && py < cy + 94 {
-                                if px >= cx && px < cx + mw {
-                                    return HoverTarget::ThemeModeBtn(0);
-                                }
-                                if px >= cx + mw + 14 && px < cx + cw {
-                                    return HoverTarget::ThemeModeBtn(1);
-                                }
-                            }
-                            let aw = (cw - 20) / 3;
-                            for i in 0..ACCENT_PRESETS.len() {
-                                let ax = cx + ((i % 3) as i32) * (aw + 10);
-                                let ay = cy + 132 + ((i / 3) as i32) * 44;
-                                if pt_in(px, py, ax, ay, aw, 36) {
-                                    return HoverTarget::ThemeAccent(i);
-                                }
-                            }
-                            if pt_in(px, py, cx, cy + 252, 290, 36) {
-                                return HoverTarget::ThemeTransparent;
-                            }
-                        }
-                        SettingsTab::Display => {
-                            for i in 0..tel.mode_count.min(8) {
-                                let rx = cx + ((i % 2) as i32) * 190;
-                                let ry = cy + 62 + ((i / 2) as i32) * 34;
-                                if pt_in(px, py, rx, ry, 180, 28) {
-                                    return HoverTarget::DisplayMode(i);
-                                }
-                            }
-                            for i in 0..5 {
-                                if pt_in(px, py, cx + (i as i32) * 92, cy + 224, 84, 28) {
-                                    return HoverTarget::DisplayHz(i);
-                                }
-                            }
-                            for i in 0..4 {
-                                if pt_in(px, py, cx + (i as i32) * 92, cy + 282, 84, 28) {
-                                    return HoverTarget::DisplayBright(i);
-                                }
-                            }
-                            if pt_in(px, py, cx, cy + 328, 210, 32) {
-                                return HoverTarget::DisplayVsync;
-                            }
-                        }
-                        SettingsTab::Sound => {
-                            for i in 0..8 {
-                                let (rx, ry, rw, rh) = sound_btn_rect(i, cx, cy, cw);
-                                if pt_in(px, py, rx, ry, rw, rh) {
-                                    return HoverTarget::SoundBtn(i);
-                                }
-                            }
-                        }
-                        SettingsTab::Network => {
-                            let gap = 8;
-                            let btn_w = (cw - gap * 3) / 4;
-                            let ry = cy + 28 + 276;
-                            for i in 0..4 {
-                                let rx = cx + (i as i32) * (btn_w + gap);
-                                if pt_in(px, py, rx, ry, btn_w, 34) {
-                                    return HoverTarget::NetBtn(i);
-                                }
-                            }
-                        }
-                        _ => {}
+                    let data = self.settings_data(net_ui, tel);
+                    if let Some(id) = settings_app::hit_test_settings(&data, rect, px, py) {
+                        return HoverTarget::SettingsWidget(id);
                     }
                 }
                 AppKind::Notes => {
-                    for i in 0..3 {
-                        if pt_in(px, py, bx + (i as i32) * 86, by, 78, 28) {
-                            return HoverTarget::NotesBtn(i);
-                        }
+                    if let Some(id) = notes.hit_test(&self.style, rect, px, py) {
+                        return HoverTarget::NotesWidget(id);
                     }
                 }
                 AppKind::Calculator => {
-                    let gap = 8;
-                    let btn_w = (bw - gap * 3) / 4;
-                    let btn_h = 52;
-                    for i in 0..20 {
-                        let rx = bx + ((i % 4) as i32) * (btn_w + gap);
-                        let ry = by + 88 + ((i / 4) as i32) * (btn_h + gap);
-                        if pt_in(px, py, rx, ry, btn_w, btn_h) {
-                            return HoverTarget::CalcKey(i);
-                        }
+                    if let Some(id) = calc.hit_test(&self.style, rect, px, py) {
+                        return HoverTarget::CalcWidget(id);
                     }
                 }
                 AppKind::Clock => {
-                    let btn_w = (bw - 44) / 2;
-                    let ry = by + 236;
-                    if pt_in(px, py, bx + 16, ry, btn_w, 34) {
-                        return HoverTarget::ClockBtn(0);
-                    }
-                    if pt_in(px, py, bx + 28 + btn_w, ry, btn_w, 34) {
-                        return HoverTarget::ClockBtn(1);
+                    if let Some(id) = clock.hit_test(&self.style, &tel.rtc, rect, px, py) {
+                        return HoverTarget::ClockWidget(id);
                     }
                 }
                 AppKind::Games => {
-                    if let Some(id) = games.hit_test(px, py, bx, by, bw) {
+                    if let Some(id) = games.hit_test(px, py, bx, by, bw, bh) {
                         return HoverTarget::GamesBtn(id);
                     }
                 }
-                _ => {}
+                AppKind::Paint => {
+                    if let Some(id) = paint_app().hit_test(&self.style, rect, px, py) {
+                        return HoverTarget::PaintWidget(id);
+                    }
+                }
+                AppKind::Security => {
+                    if let Some(id) = security_app().hit_test(&self.style, rect, px, py) {
+                        return HoverTarget::SecurityWidget(id);
+                    }
+                }
+                AppKind::Calendar => {
+                    if let Some(id) = calendar_app().hit_test(&self.style, &tel.rtc, rect, px, py) {
+                        return HoverTarget::CalendarWidget(id);
+                    }
+                }
+                AppKind::Converter => {
+                    if let Some(id) = converter_app().hit_test(&self.style, rect, px, py) {
+                        return HoverTarget::ConverterWidget(id);
+                    }
+                }
+                AppKind::Terminal => {}
             }
             return HoverTarget::None;
         }
@@ -1692,29 +2214,28 @@ impl Desktop {
             | HoverTarget::StartApp(_)
             | HoverTarget::StartQuick(_)
             | HoverTarget::StartReboot
-            | HoverTarget::StartShutdown => self.start_menu_rect(sh).expand(6),
+            | HoverTarget::StartShutdown => self.start_menu_rect(sh).expand(12),
             HoverTarget::ContextItem(_) => self.ctx_menu.rect(),
-            HoverTarget::AudioFlyoutBtn(_) => self.audio_flyout_rect(sw, sh).expand(6),
-            HoverTarget::WinTitle(idx) | HoverTarget::WinMin(idx) | HoverTarget::WinClose(idx) => {
+            HoverTarget::AudioFlyoutBtn(_) => self.audio_flyout_rect(sw, sh).expand(12),
+            HoverTarget::WinTitle(idx)
+            | HoverTarget::WinMin(idx)
+            | HoverTarget::WinMax(idx)
+            | HoverTarget::WinClose(idx) => {
                 let w = &self.windows[idx];
                 DirtyRect::new(w.x - 4, w.y - 4, w.w + 8, TITLEBAR_H + 8)
             }
-            HoverTarget::TaskMgrBtn(_) => self.windows[1].bounds_with_shadow(),
-            HoverTarget::FilesBtn(_) => self.windows[2].bounds_with_shadow(),
-            HoverTarget::SettingsNav(_)
-            | HoverTarget::ThemeModeBtn(_)
-            | HoverTarget::ThemeAccent(_)
-            | HoverTarget::ThemeTransparent
-            | HoverTarget::DisplayMode(_)
-            | HoverTarget::DisplayHz(_)
-            | HoverTarget::DisplayBright(_)
-            | HoverTarget::DisplayVsync
-            | HoverTarget::SoundBtn(_)
-            | HoverTarget::NetBtn(_) => self.windows[3].bounds_with_shadow(),
-            HoverTarget::NotesBtn(_) => self.windows[4].bounds_with_shadow(),
-            HoverTarget::CalcKey(_) => self.windows[5].bounds_with_shadow(),
-            HoverTarget::ClockBtn(_) => self.windows[6].bounds_with_shadow(),
+            HoverTarget::WinResize(_, _) => DirtyRect::EMPTY,
+            HoverTarget::TaskMgrWidget(_) => self.windows[1].bounds_with_shadow(),
+            HoverTarget::FilesWidget(_) => self.windows[2].bounds_with_shadow(),
+            HoverTarget::SettingsWidget(_) => self.windows[3].bounds_with_shadow(),
+            HoverTarget::NotesWidget(_) => self.windows[4].bounds_with_shadow(),
+            HoverTarget::CalcWidget(_) => self.windows[5].bounds_with_shadow(),
+            HoverTarget::ClockWidget(_) => self.windows[6].bounds_with_shadow(),
             HoverTarget::GamesBtn(_) => self.windows[7].bounds_with_shadow(),
+            HoverTarget::PaintWidget(_) => self.windows[8].bounds_with_shadow(),
+            HoverTarget::SecurityWidget(_) => self.windows[9].bounds_with_shadow(),
+            HoverTarget::CalendarWidget(_) => self.windows[10].bounds_with_shadow(),
+            HoverTarget::ConverterWidget(_) => self.windows[11].bounds_with_shadow(),
         }
     }
 
@@ -1761,6 +2282,12 @@ impl Desktop {
                 buf[n] = ce(open_label, ContextAction::OpenApp(w), false);
                 n += 1;
                 if win.open && !win.minimized {
+                    buf[n] = ce(
+                        if win.maximized { "Restore window" } else { "Maximize" },
+                        ContextAction::ToggleMaximize(w),
+                        false,
+                    );
+                    n += 1;
                     buf[n] = ce("Minimize", ContextAction::MinimizeApp(w), false);
                     n += 1;
                 }
@@ -1813,9 +2340,9 @@ impl Desktop {
                 n += 1;
                 buf[n] = ce("Switch light / dark mode", ContextAction::ToggleThemeMode, false);
                 n += 1;
-                buf[n] = ce("Display settings", ContextAction::OpenSettingsTab(SettingsTab::Display), true);
+                buf[n] = ce("Next wallpaper", ContextAction::NextWallpaper, false);
                 n += 1;
-                buf[n] = ce("Personalize", ContextAction::OpenSettingsTab(SettingsTab::Personalize), false);
+                buf[n] = ce("Personalize", ContextAction::OpenSettingsTab(SettingsTab::Personalize), true);
                 n += 1;
             }
             _ => return false,
@@ -1824,6 +2351,8 @@ impl Desktop {
             return false;
         }
         self.ctx_menu.open_at(px, py, sw, sh, &buf[..n]);
+        self.ctx_anim.snap_closed();
+        self.ctx_anim.start_open(sys::clock_monotonic(), 135_000_000);
         true
     }
 
@@ -1845,6 +2374,11 @@ impl Desktop {
                 self.minimize_window(w);
                 full
             }
+            ContextAction::ToggleMaximize(w) => {
+                self.raise_window(w);
+                self.toggle_maximize(w, sw, sh);
+                full
+            }
             ContextAction::CloseApp(w) => {
                 self.close_window(w, games);
                 full
@@ -1857,24 +2391,42 @@ impl Desktop {
             ContextAction::SortIcons => {
                 self.sort_icons(sw, sh);
                 self.save_layout();
+                self.show_toast("Desktop icons sorted A-Z", 0x38BDF8);
                 full
             }
             ContextAction::ResetIcons => {
                 self.reset_icons();
                 self.save_layout();
+                self.show_toast("Desktop icon layout reset", 0x38BDF8);
                 full
             }
             ContextAction::ToggleThemeMode => {
                 self.theme_mode = match self.theme_mode {
-                    ThemeMode::Dark => ThemeMode::Light,
-                    ThemeMode::Light => ThemeMode::Dark,
+                    ThemeMode::Dark => {
+                        self.show_toast("Switched to Light Mode", 0x38BDF8);
+                        ThemeMode::Light
+                    }
+                    ThemeMode::Light => {
+                        self.show_toast("Switched to Dark Mode", 0x6366F1);
+                        ThemeMode::Dark
+                    }
                 };
+                self.save_appearance();
+                full
+            }
+            ContextAction::NextWallpaper => {
+                self.wallpaper_idx = (self.wallpaper_idx + 1) % WALLPAPER_PRESETS.len();
+                self.save_appearance();
+                self.show_toast(wallpaper_toast(self.wallpaper_idx), self.tone_color(Tone::Accent));
                 full
             }
             ContextAction::ShowDesktop => {
-                for w in self.windows.iter_mut() {
-                    if w.open {
-                        w.minimized = true;
+                let now = sys::clock_monotonic();
+                let dur = self.style.anim_window_ms * 1_000_000;
+                for i in 0..NUM_APPS {
+                    if self.windows[i].is_visible() {
+                        self.windows[i].minimized = true;
+                        self.win_anim[i].start_exit(now, dur, WinAnimKind::Minimize);
                     }
                 }
                 full
@@ -1895,113 +2447,119 @@ impl Desktop {
         tel: &mut CachedTelemetry,
     ) -> bool {
         let win = self.windows[3];
-        let sx = win.x + 14;
-        let sy = win.y + TITLEBAR_H + 14;
-        for (i, &(tab, _, _)) in SETTINGS_TABS.iter().enumerate() {
-            let ty = sy + 8 + (i as i32) * 44;
-            if px >= sx + 8 && px < sx + SETTINGS_SIDEBAR_W - 8 && py >= ty && py < ty + 36 {
-                self.settings_tab = tab;
-                if tab == SettingsTab::Sound {
+        let rect = Rect::new(win.x + 14, win.y + TITLEBAR_H + 10, win.w - 28, win.h - TITLEBAR_H - 20);
+        let id = {
+            let data = self.settings_data(net_ui, tel);
+            settings_app::hit_test_settings(&data, rect, px, py)
+        };
+        let Some(WidgetId(v)) = id else {
+            return false;
+        };
+        match v {
+            0..=5 => {
+                self.settings_tab = match v {
+                    0 => SettingsTab::Personalize,
+                    1 => SettingsTab::Display,
+                    2 => SettingsTab::Sound,
+                    3 => SettingsTab::Network,
+                    4 => SettingsTab::Devices,
+                    _ => SettingsTab::About,
+                };
+                if self.settings_tab == SettingsTab::Sound {
                     refresh_audio(tel);
                 }
-                return false;
+                false
             }
-        }
-
-        let (cx, cy, cw) = self.settings_content_origin();
-        match self.settings_tab {
-            SettingsTab::Personalize => {
-                let mw = (cw - 14) / 2;
-                if py >= cy + 56 && py < cy + 94 {
-                    if px >= cx && px < cx + mw {
-                        self.theme_mode = ThemeMode::Dark;
-                        return true;
-                    }
-                    if px >= cx + mw + 14 && px < cx + cw {
-                        self.theme_mode = ThemeMode::Light;
-                        return true;
-                    }
-                }
-                let aw = (cw - 20) / 3;
-                for i in 0..ACCENT_PRESETS.len() {
-                    let ax = cx + ((i % 3) as i32) * (aw + 10);
-                    let ay = cy + 132 + ((i / 3) as i32) * 44;
-                    if pt_in(px, py, ax, ay, aw, 36) {
-                        self.accent_idx = i;
-                        return true;
-                    }
-                }
-                if pt_in(px, py, cx, cy + 252, 290, 36) && tel.gpu.transparency_supported != 0 {
-                    let next = if tel.gpu.transparency_enabled != 0 { 1u32 } else { 2u32 };
+            settings_app::ID_DARK_MODE => {
+                self.theme_mode = ThemeMode::Dark;
+                self.save_appearance();
+                self.show_toast("Switched to Dark Mode", 0x6366F1);
+                true
+            }
+            settings_app::ID_LIGHT_MODE => {
+                self.theme_mode = ThemeMode::Light;
+                self.save_appearance();
+                self.show_toast("Switched to Light Mode", 0x38BDF8);
+                true
+            }
+            20..=25 => {
+                self.accent_idx = v - settings_app::ID_ACCENT_BASE;
+                self.save_appearance();
+                true
+            }
+            100..=108 => {
+                self.wallpaper_idx = (v - settings_app::ID_WALLPAPER_BASE) % WALLPAPER_PRESETS.len();
+                self.save_appearance();
+                self.show_toast(wallpaper_toast(self.wallpaper_idx), self.tone_color(Tone::Accent));
+                true
+            }
+            settings_app::ID_GLASS_TOGGLE => {
+                if tel.gpu.transparency_supported != 0 {
+                    let turning_on = tel.gpu.transparency_enabled == 0;
+                    let next = if turning_on { 2u32 } else { 1u32 };
                     let _ = sys::display_set_mode(0, 0, 0, next << 8, 0);
+                    tel.refresh();
+                    self.show_toast(
+                        if turning_on { "Crystal Glass Effects: On" } else { "Crystal Glass Effects: Off" },
+                        0x38BDF8,
+                    );
+                    return true;
+                }
+                false
+            }
+            settings_app::ID_RELOAD_THEME => {
+                self.reload_theme_file(false);
+                self.show_toast("Theme reloaded from config", self.tone_color(Tone::Positive));
+                true
+            }
+            40..=47 => {
+                let i = v - settings_app::ID_MODE_BASE;
+                if i < tel.mode_count {
+                    let m = tel.modes[i];
+                    let _ = sys::display_set_mode(m.width, m.height, 0, 0, 0);
                     tel.refresh();
                     return true;
                 }
+                false
             }
-            SettingsTab::Display => {
-                for i in 0..tel.mode_count.min(8) {
-                    let rx = cx + ((i % 2) as i32) * 190;
-                    let ry = cy + 62 + ((i / 2) as i32) * 34;
-                    if pt_in(px, py, rx, ry, 180, 28) {
-                        let m = tel.modes[i];
-                        let _ = sys::display_set_mode(m.width, m.height, 0, 0, 0);
-                        tel.refresh();
-                        return true;
-                    }
-                }
-                let hz_opts: [u32; 5] = [30, 60, 75, 120, 144];
-                for (i, &hz) in hz_opts.iter().enumerate() {
-                    if pt_in(px, py, cx + (i as i32) * 92, cy + 224, 84, 28) {
-                        let _ = sys::display_set_mode(0, 0, hz, 0, 0);
-                        tel.refresh();
-                        return false;
-                    }
-                }
-                let br_opts: [u32; 4] = [40, 60, 80, 100];
-                for (i, &pct) in br_opts.iter().enumerate() {
-                    if pt_in(px, py, cx + (i as i32) * 92, cy + 282, 84, 28) {
-                        let _ = sys::display_set_mode(0, 0, 0, 0, pct);
-                        tel.refresh();
-                        return true;
-                    }
-                }
-                if pt_in(px, py, cx, cy + 328, 210, 32) {
-                    let next = if tel.gpu.vsync_enabled != 0 { 1 } else { 2 };
-                    let _ = sys::display_set_mode(0, 0, 0, next, 0);
-                    tel.refresh();
-                    return false;
-                }
+            50..=53 => {
+                let hz = settings_app::HZ_OPTS[v - settings_app::ID_HZ_BASE];
+                let _ = sys::display_set_mode(0, 0, hz, 0, 0);
+                tel.refresh();
+                false
             }
-            SettingsTab::Sound => {
-                for i in 0..8 {
-                    let (rx, ry, rw, rh) = sound_btn_rect(i, cx, cy, cw);
-                    if pt_in(px, py, rx, ry, rw, rh) {
-                        match i {
-                            0 => audio_nudge_volume(tel, -10),
-                            1 => audio_nudge_volume(tel, 10),
-                            2 => audio_toggle_mute(tel),
-                            3 => audio_test_chime(tel),
-                            _ => audio_set_level(tel, SOUND_PRESETS[i - 4]),
-                        }
-                        return false;
-                    }
-                }
+            60..=63 => {
+                let pct = settings_app::BRIGHT_OPTS[v - settings_app::ID_BRIGHT_BASE];
+                let _ = sys::display_set_mode(0, 0, 0, 0, pct);
+                tel.refresh();
+                true
             }
-            SettingsTab::Network => {
-                let gap = 8;
-                let btn_w = (cw - gap * 3) / 4;
-                let ry = cy + 28 + 276;
-                for i in 0..4 {
-                    let rx = cx + (i as i32) * (btn_w + gap);
-                    if pt_in(px, py, rx, ry, btn_w, 34) {
-                        net_ui.click_action(i, &mut tel.net);
-                        return false;
-                    }
-                }
+            settings_app::ID_VSYNC_TOGGLE => {
+                let next = if tel.gpu.vsync_enabled != 0 { 1 } else { 2 };
+                let _ = sys::display_set_mode(0, 0, 0, next, 0);
+                tel.refresh();
+                false
             }
-            _ => {}
+            80..=87 => {
+                let k = v - settings_app::ID_SOUND_BASE;
+                match k {
+                    0 => audio_nudge_volume(tel, -10),
+                    1 => audio_nudge_volume(tel, 10),
+                    2 => audio_toggle_mute(tel),
+                    3 => audio_test_chime(tel),
+                    _ => audio_set_level(tel, settings_app::SOUND_PRESETS[k - 4]),
+                }
+                false
+            }
+            90..=91 => {
+                let k = v - settings_app::ID_NET_BASE;
+                if let Some(msg) = net_ui.click_action(k, &mut tel.net) {
+                    self.show_toast(msg, self.tone_color(Tone::Positive));
+                }
+                false
+            }
+            _ => false,
         }
-        false
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2040,7 +2598,7 @@ impl Desktop {
             damage = damage.union(self.windows[0].bounds_with_shadow());
         }
 
-        // Smooth mouse steering for Brick Breaker & Neon Velocity 3D while playing
+        // Smooth mouse steering for Brick Breaker, Neon Velocity 3D & Cyber Pong while playing
         if moved
             && self.windows[7].is_visible()
             && !games.in_hub
@@ -2049,6 +2607,7 @@ impl Desktop {
         {
             let local_x = ms.x - (self.windows[7].x + 14);
             let gw = self.windows[7].w - 28;
+            let gh = self.windows[7].h - TITLEBAR_H - 20;
             match games.active {
                 GameTab::Breaker => {
                     games.breaker.set_paddle_from_mouse(local_x, gw);
@@ -2057,6 +2616,11 @@ impl Desktop {
                 GameTab::Velocity3D => {
                     games.velocity3d.steer_with_mouse(local_x, gw);
                 }
+                GameTab::Pong => {
+                    let by = self.windows[7].y + TITLEBAR_H + 10;
+                    games.pong.set_mouse_y(ms.y - (by + 38), (gh - 38).max(160));
+                    damage = damage.union(self.windows[7].bounds_with_shadow());
+                }
                 _ => {}
             }
         }
@@ -2064,11 +2628,46 @@ impl Desktop {
         // ---------------- Active drag gestures ----------------
         let drag = self.drag;
         match drag {
-            DragState::Window { idx, ox, oy } => {
+            DragState::PaintCanvas => {
+                if left_now {
+                    if moved && self.windows[8].is_visible() {
+                        let win = self.windows[8];
+                        let rect = Rect::new(win.x + 14, win.y + TITLEBAR_H + 10, win.w - 28, win.h - TITLEBAR_H - 20);
+                        if paint_app().paint_at(&self.style, rect, ms.x, ms.y) {
+                            return MouseAction::Damage(win.bounds_with_shadow());
+                        }
+                    }
+                    return if moved { MouseAction::CursorOnly } else { MouseAction::None };
+                }
+                self.drag = DragState::None;
+                paint_app().end_stroke();
+            }
+            DragState::Window { idx, ox, oy, start_x, start_y } => {
                 if left_now {
                     if moved {
                         let old_bounds = self.windows[idx].bounds_with_shadow();
                         let win = &mut self.windows[idx];
+                        if win.maximized {
+                            if (ms.x - start_x).abs() > 8 || (ms.y - start_y).abs() > 8 {
+                                let work_h = (sh - TASKBAR_H).max(260);
+                                win.maximized = false;
+                                win.w = win.restore_w.clamp(win.min_w.min(sw), sw);
+                                win.h = win.restore_h.clamp(win.min_h.min(work_h), work_h);
+                                let new_ox = (win.w / 2).clamp(40, (win.w - 120).max(40));
+                                win.x = (ms.x - new_ox).clamp(0, (sw - win.w).max(0));
+                                win.y = (ms.y - oy).clamp(0, (sh - TASKBAR_H - TITLEBAR_H).max(0));
+                                let new_bounds = win.bounds_with_shadow();
+                                self.drag = DragState::Window {
+                                    idx,
+                                    ox: new_ox,
+                                    oy,
+                                    start_x: ms.x,
+                                    start_y: ms.y,
+                                };
+                                return MouseAction::Damage(old_bounds.union(new_bounds));
+                            }
+                            return MouseAction::CursorOnly;
+                        }
                         win.x = (ms.x - ox).clamp(0, (sw - 120).max(0));
                         win.y = (ms.y - oy).clamp(0, (sh - TASKBAR_H - TITLEBAR_H).max(0));
                         let new_bounds = win.bounds_with_shadow();
@@ -2077,6 +2676,65 @@ impl Desktop {
                     return MouseAction::None;
                 }
                 self.drag = DragState::None;
+            }
+            DragState::ResizeWindow {
+                idx,
+                edges,
+                start_x,
+                start_y,
+                orig_x,
+                orig_y,
+                orig_w,
+                orig_h,
+            } => {
+                if left_now {
+                    if moved {
+                        let old_bounds = self.windows[idx].bounds_with_shadow();
+                        let work_h = (sh - TASKBAR_H).max(260);
+                        let dx = ms.x - start_x;
+                        let dy = ms.y - start_y;
+                        let win = &mut self.windows[idx];
+                        let min_w = win.min_w.min(sw);
+                        let min_h = win.min_h.min(work_h);
+
+                        let mut nx = orig_x;
+                        let mut ny = orig_y;
+                        let mut nw = orig_w;
+                        let mut nh = orig_h;
+
+                        if edges.right {
+                            nw = (orig_w + dx).clamp(min_w, (sw - orig_x).max(min_w));
+                        }
+                        if edges.left {
+                            let right_edge = orig_x + orig_w;
+                            nw = (orig_w - dx).clamp(min_w, right_edge.max(min_w));
+                            nx = (right_edge - nw).max(0);
+                            nw = right_edge - nx;
+                        }
+                        if edges.bottom {
+                            nh = (orig_h + dy).clamp(min_h, (work_h - orig_y).max(min_h));
+                        }
+                        if edges.top {
+                            let bot_edge = orig_y + orig_h;
+                            nh = (orig_h - dy).clamp(min_h, bot_edge.max(min_h));
+                            ny = (bot_edge - nh).max(0);
+                            nh = bot_edge - ny;
+                        }
+
+                        if nx != win.x || ny != win.y || nw != win.w || nh != win.h {
+                            win.x = nx;
+                            win.y = ny;
+                            win.w = nw;
+                            win.h = nh;
+                            let new_bounds = win.bounds_with_shadow();
+                            return MouseAction::Damage(old_bounds.union(new_bounds));
+                        }
+                        return MouseAction::CursorOnly;
+                    }
+                    return MouseAction::None;
+                }
+                self.drag = DragState::None;
+                self.hover = self.hit_test_hover(ms.x, ms.y, sw, sh, notes, calc, net_ui, clock, games, taskmgr, tel);
             }
             DragState::DesktopIcon { slot, ox, oy, start_x, start_y, moved: was_moved } => {
                 if left_now {
@@ -2102,14 +2760,14 @@ impl Desktop {
                     let cell = Self::icon_drop_cell(ms.x - ox, ms.y - oy, sw, sh);
                     self.place_icon(slot, cell);
                     self.save_layout();
-                    self.hover = self.hit_test_hover(ms.x, ms.y, sw, sh, games, taskmgr, tel);
+                    self.hover = self.hit_test_hover(ms.x, ms.y, sw, sh, notes, calc, net_ui, clock, games, taskmgr, tel);
                     return MouseAction::Damage(DirtyRect::new(0, 0, sw, tb_y));
                 }
                 // Plain click on an icon -> open the app
                 let w = DESKTOP_APPS[slot].0;
                 let pf = self.focused;
                 self.raise_window(w);
-                self.hover = self.hit_test_hover(ms.x, ms.y, sw, sh, games, taskmgr, tel);
+                self.hover = self.hit_test_hover(ms.x, ms.y, sw, sh, notes, calc, net_ui, clock, games, taskmgr, tel);
                 return MouseAction::Damage(
                     self.windows[w]
                         .bounds_with_shadow()
@@ -2139,13 +2797,13 @@ impl Desktop {
                 self.drag = DragState::None;
                 if was_moved {
                     self.save_taskbar();
-                    self.hover = self.hit_test_hover(ms.x, ms.y, sw, sh, games, taskmgr, tel);
+                    self.hover = self.hit_test_hover(ms.x, ms.y, sw, sh, notes, calc, net_ui, clock, games, taskmgr, tel);
                     return MouseAction::Damage(tb_rect);
                 }
                 let pf = self.focused;
                 let before = self.windows[win_idx].bounds_with_shadow();
                 self.taskbar_activate(win_idx);
-                self.hover = self.hit_test_hover(ms.x, ms.y, sw, sh, games, taskmgr, tel);
+                self.hover = self.hit_test_hover(ms.x, ms.y, sw, sh, notes, calc, net_ui, clock, games, taskmgr, tel);
                 return MouseAction::Damage(
                     before
                         .union(self.windows[win_idx].bounds_with_shadow())
@@ -2157,14 +2815,35 @@ impl Desktop {
             DragState::None => {}
         }
 
-        // ---------------- Right click -> context menus ----------------
+        // ---------------- Right click -> Mine Sweeper flag or context menus ----------------
         if right_down {
             let px = ms.x;
             let py = ms.y;
-            let target = self.hit_test_hover(px, py, sw, sh, games, taskmgr, tel);
+
+            // Direct right-click flag placement inside Mine Sweeper
+            if self.windows[7].contains(px, py)
+                && !self.start_open
+                && !self.audio_flyout
+                && !self.ctx_menu.open
+                && !games.in_hub
+                && games.active == GameTab::Mines
+                && self.top_visible_window() == Some(7)
+            {
+                let win = self.windows[7];
+                let bx = win.x + 14;
+                let by = win.y + TITLEBAR_H + 10;
+                let bw = win.w - 28;
+                let bh = win.h - TITLEBAR_H - 20;
+                let (changed, _) = games.handle_click_ext(px, py, bx, by, bw, bh, true);
+                if changed {
+                    return MouseAction::Damage(win.bounds_with_shadow());
+                }
+            }
+
+            let target = self.hit_test_hover(px, py, sw, sh, notes, calc, net_ui, clock, games, taskmgr, tel);
             let mut d = self.ctx_menu.rect();
             let was_menu_open = self.ctx_menu.open;
-            self.ctx_menu.open = false;
+            self.close_ctx_menu();
             if was_menu_open && matches!(target, HoverTarget::ContextItem(_)) {
                 self.hover = HoverTarget::None;
                 return MouseAction::Damage(d);
@@ -2179,18 +2858,18 @@ impl Desktop {
             };
             let keep_start = matches!(target, HoverTarget::StartApp(_));
             if self.start_open && !keep_start {
-                d = d.union(self.start_menu_rect(sh).expand(8));
-                self.start_open = false;
+                d = d.union(self.start_menu_rect(sh).expand(28));
+                self.set_start_open(false);
             }
             if self.audio_flyout {
-                d = d.union(self.audio_flyout_rect(sw, sh).expand(8));
-                self.audio_flyout = false;
+                d = d.union(self.audio_flyout_rect(sw, sh).expand(24));
+                self.set_audio_flyout(false);
             }
             let over_popup = (in_start && !keep_start) || in_flyout;
             if !over_popup && self.open_context_menu(target, px, py, sw, sh) {
                 d = d.union(self.ctx_menu.rect());
             }
-            self.hover = self.hit_test_hover(px, py, sw, sh, games, taskmgr, tel);
+            self.hover = self.hit_test_hover(px, py, sw, sh, notes, calc, net_ui, clock, games, taskmgr, tel);
             return MouseAction::Damage(d.union(tb_rect));
         }
 
@@ -2204,16 +2883,16 @@ impl Desktop {
             if self.ctx_menu.open {
                 let mut d = self.ctx_menu.rect();
                 let hit = self.ctx_menu.hit_test(px, py);
-                self.ctx_menu.open = false;
+                self.close_ctx_menu();
                 if let Some(i) = hit {
                     let action = self.ctx_menu.items[i].action;
                     if self.start_open {
-                        d = d.union(self.start_menu_rect(sh).expand(8));
-                        self.start_open = false;
+                        d = d.union(self.start_menu_rect(sh).expand(28));
+                        self.set_start_open(false);
                     }
                     d = d.union(self.run_context_action(action, sw, sh, games));
                 }
-                self.hover = self.hit_test_hover(px, py, sw, sh, games, taskmgr, tel);
+                self.hover = self.hit_test_hover(px, py, sw, sh, notes, calc, net_ui, clock, games, taskmgr, tel);
                 return MouseAction::Damage(d.union(tb_rect));
             }
 
@@ -2228,18 +2907,18 @@ impl Desktop {
                             2 => audio_toggle_mute(tel),
                             3 => audio_test_chime(tel),
                             _ => {
-                                self.audio_flyout = false;
+                                self.set_audio_flyout(false);
                                 self.settings_tab = SettingsTab::Sound;
                                 self.raise_window(3);
-                                self.hover = self.hit_test_hover(px, py, sw, sh, games, taskmgr, tel);
+                                self.hover = self.hit_test_hover(px, py, sw, sh, notes, calc, net_ui, clock, games, taskmgr, tel);
                                 return MouseAction::Damage(full);
                             }
                         }
                     }
-                    return MouseAction::Damage(fr.expand(8).union(tb_rect));
+                    return MouseAction::Damage(fr.expand(24).union(tb_rect));
                 }
-                self.audio_flyout = false;
-                damage = damage.union(fr.expand(8));
+                self.set_audio_flyout(false);
+                damage = damage.union(fr.expand(24));
                 if py >= tb_y + 7 && py < tb_y + 43 && px >= sw - 294 && px < sw - 254 {
                     return MouseAction::Damage(damage.union(tb_rect));
                 }
@@ -2252,23 +2931,23 @@ impl Desktop {
                     match self.start_hit(px, py, sh) {
                         HoverTarget::StartCat(i) => {
                             self.start_cat = i;
-                            return MouseAction::Damage(sm.expand(8));
+                            return MouseAction::Damage(sm.expand(12));
                         }
                         HoverTarget::StartApp(r) => {
                             let (list, n) = self.start_filtered();
                             if r < n {
                                 let w = DESKTOP_APPS[list[r]].0;
                                 self.raise_window(w);
-                                self.start_open = false;
-                                self.hover = self.hit_test_hover(px, py, sw, sh, games, taskmgr, tel);
+                                self.set_start_open(false);
+                                self.hover = self.hit_test_hover(px, py, sw, sh, notes, calc, net_ui, clock, games, taskmgr, tel);
                                 return MouseAction::Damage(full);
                             }
                         }
                         HoverTarget::StartQuick(i) => {
                             self.settings_tab = START_QUICK[i].1;
                             self.raise_window(3);
-                            self.start_open = false;
-                            self.hover = self.hit_test_hover(px, py, sw, sh, games, taskmgr, tel);
+                            self.set_start_open(false);
+                            self.hover = self.hit_test_hover(px, py, sw, sh, notes, calc, net_ui, clock, games, taskmgr, tel);
                             return MouseAction::Damage(full);
                         }
                         HoverTarget::StartReboot => return MouseAction::Power(PowerAction::Reboot),
@@ -2277,20 +2956,20 @@ impl Desktop {
                     }
                     return MouseAction::None;
                 }
-                self.start_open = false;
-                damage = damage.union(sm.expand(8));
-                if py >= tb_y + 7 && py < tb_y + 43 && px >= 12 && px < 110 {
+                self.set_start_open(false);
+                damage = damage.union(sm.expand(28));
+                if py >= tb_y + 7 && py < tb_y + 43 && px >= 12 && px < 114 {
                     return MouseAction::Damage(damage.union(tb_rect));
                 }
             }
 
             // Taskbar
             if py >= tb_y {
-                match self.hit_test_hover(px, py, sw, sh, games, taskmgr, tel) {
+                match self.hit_test_hover(px, py, sw, sh, notes, calc, net_ui, clock, games, taskmgr, tel) {
                     HoverTarget::TaskbarStart => {
-                        self.start_open = true;
+                        self.set_start_open(true);
                         return MouseAction::Damage(
-                            damage.union(self.start_menu_rect(sh).expand(8)).union(tb_rect),
+                            damage.union(self.start_menu_rect(sh).expand(28)).union(tb_rect),
                         );
                     }
                     HoverTarget::TaskbarTab(i) => {
@@ -2307,10 +2986,10 @@ impl Desktop {
                         return MouseAction::Damage(damage.union(tb_rect));
                     }
                     HoverTarget::TaskbarAudio => {
-                        self.audio_flyout = true;
+                        self.set_audio_flyout(true);
                         refresh_audio(tel);
                         return MouseAction::Damage(
-                            damage.union(self.audio_flyout_rect(sw, sh).expand(8)).union(tb_rect),
+                            damage.union(self.audio_flyout_rect(sw, sh).expand(24)).union(tb_rect),
                         );
                     }
                     HoverTarget::TaskbarNet => {
@@ -2336,23 +3015,35 @@ impl Desktop {
                 return MouseAction::Damage(damage.union(tb_rect));
             }
 
-            // Windows (top-most first)
+            // Windows (top-most first, including 3px outer resize bezel)
             let zo = self.z_order;
             for &idx in zo.iter().rev() {
-                if !self.windows[idx].contains(px, py) {
+                if !self.windows[idx].is_visible() {
                     continue;
                 }
-                if self.windows[idx].close_btn_contains(px, py) || self.windows[idx].min_btn_contains(px, py) {
-                    let wb = self.windows[idx].bounds_with_shadow();
+                let edges = self.windows[idx].resize_edges(px, py);
+                if !edges.any() && !self.windows[idx].contains(px, py) {
+                    continue;
+                }
+                if self.windows[idx].close_btn_contains(px, py)
+                    || self.windows[idx].max_btn_contains(px, py)
+                    || self.windows[idx].min_btn_contains(px, py)
+                {
+                    let wb = self.windows[idx].bounds_with_shadow().expand(26);
                     if self.windows[idx].close_btn_contains(px, py) {
                         self.close_window(idx, games);
+                    } else if self.windows[idx].max_btn_contains(px, py) {
+                        self.raise_window(idx);
+                        self.toggle_maximize(idx, sw, sh);
                     } else {
                         self.minimize_window(idx);
                     }
-                    self.hover = self.hit_test_hover(px, py, sw, sh, games, taskmgr, tel);
+                    let after = self.windows[idx].bounds_with_shadow();
+                    self.hover = self.hit_test_hover(px, py, sw, sh, notes, calc, net_ui, clock, games, taskmgr, tel);
                     return MouseAction::Damage(
                         damage
                             .union(wb)
+                            .union(after)
                             .union(self.windows[self.focused].bounds_with_shadow())
                             .union(tb_rect),
                     );
@@ -2360,11 +3051,38 @@ impl Desktop {
                 let prev_focus = self.focused;
                 self.raise_window(idx);
 
-                if self.windows[idx].titlebar_contains(px, py) {
+                if edges.any() {
+                    let w = self.windows[idx];
+                    self.drag = DragState::ResizeWindow {
+                        idx,
+                        edges,
+                        start_x: px,
+                        start_y: py,
+                        orig_x: w.x,
+                        orig_y: w.y,
+                        orig_w: w.w,
+                        orig_h: w.h,
+                    };
+                } else if self.windows[idx].titlebar_contains(px, py) {
+                    let now = sys::clock_monotonic();
+                    if self.last_title_click_win == idx
+                        && now.saturating_sub(self.last_title_click_ns) < 420_000_000
+                    {
+                        let old_b = self.windows[idx].bounds_with_shadow();
+                        self.toggle_maximize(idx, sw, sh);
+                        self.last_title_click_ns = 0;
+                        self.last_title_click_win = usize::MAX;
+                        let new_b = self.windows[idx].bounds_with_shadow();
+                        return MouseAction::Damage(damage.union(old_b).union(new_b).union(tb_rect));
+                    }
+                    self.last_title_click_ns = now;
+                    self.last_title_click_win = idx;
                     self.drag = DragState::Window {
                         idx,
                         ox: px - self.windows[idx].x,
                         oy: py - self.windows[idx].y,
+                        start_x: px,
+                        start_y: py,
                     };
                 } else {
                     let win = self.windows[idx];
@@ -2375,9 +3093,23 @@ impl Desktop {
                     match win.kind {
                         AppKind::Activity => {
                             let apps = self.app_summaries();
-                            if let Some(id) = taskmgr.hit_test(px, py, bx, by, bw, bh, &apps, tel.task_count) {
-                                if let TaskMgrAction::EndApp(w) = taskmgr.handle_click(id, &apps) {
-                                    let wb = self.windows[w].bounds_with_shadow();
+                            let rect = Rect::new(bx, by, bw, bh);
+                            let data = TaskMgrViewData {
+                                apps: &apps,
+                                sys: &tel.sys,
+                                gpu: &tel.gpu,
+                                net: &tel.net,
+                                audio: &tel.audio,
+                                tasks: &tel.tasks,
+                                task_count: tel.task_count,
+                                drivers: &tel.drivers,
+                                driver_count: tel.driver_count,
+                                devices: &tel.devices,
+                                device_count: tel.device_count,
+                            };
+                            if let Some(id) = taskmgr.hit_test(&self.style, &data, rect, px, py) {
+                                if let TaskMgrAction::EndApp(w) = taskmgr.handle_action(id, &apps) {
+                                    let wb = self.windows[w].bounds_with_shadow().expand(26);
                                     self.close_window(w, games);
                                     return MouseAction::Damage(
                                         damage
@@ -2389,8 +3121,10 @@ impl Desktop {
                             }
                         }
                         AppKind::Files => {
-                            if let Some(id) = files_app().hit_test(px, py, bx, by, bw, bh) {
-                                files_app().handle_click(id);
+                            let rect = Rect::new(bx, by, bw, bh);
+                            if let Some(id) = files_app().hit_test(&self.style, rect, px, py) {
+                                let eff = files_app().handle_action(id);
+                                damage = damage.union(self.apply_app_effect(eff, sw, sh));
                                 return MouseAction::Damage(
                                     damage.union(self.windows[2].bounds_with_shadow()),
                                 );
@@ -2402,38 +3136,60 @@ impl Desktop {
                             }
                         }
                         AppKind::Notes => {
-                            for i in 0..3 {
-                                if pt_in(px, py, bx + (i as i32) * 86, by, 78, 28) {
-                                    notes.click_button(i);
-                                    tel.refresh();
-                                }
+                            let rect = Rect::new(bx, by, bw, bh);
+                            if let Some(id) = notes.hit_test(&self.style, rect, px, py) {
+                                let eff = notes.handle_action(id);
+                                tel.refresh();
+                                damage = damage.union(self.apply_app_effect(eff, sw, sh));
                             }
                         }
                         AppKind::Calculator => {
-                            let gap = 8;
-                            let btn_w = (bw - gap * 3) / 4;
-                            let btn_h = 52;
-                            for i in 0..20 {
-                                let rx = bx + ((i % 4) as i32) * (btn_w + gap);
-                                let ry = by + 88 + ((i / 4) as i32) * (btn_h + gap);
-                                if pt_in(px, py, rx, ry, btn_w, btn_h) {
-                                    calc.press_key(i);
-                                }
+                            let rect = Rect::new(bx, by, bw, bh);
+                            if let Some(WidgetId(k)) = calc.hit_test(&self.style, rect, px, py) {
+                                calc.press_key(k);
                             }
                         }
                         AppKind::Clock => {
-                            let btn_w = (bw - 44) / 2;
-                            let ry = by + 236;
-                            if pt_in(px, py, bx + 16, ry, btn_w, 34) {
-                                clock.click_action(0);
-                            } else if pt_in(px, py, bx + 28 + btn_w, ry, btn_w, 34) {
-                                clock.click_action(1);
+                            let rect = Rect::new(bx, by, bw, bh);
+                            if let Some(id) = clock.hit_test(&self.style, &tel.rtc, rect, px, py) {
+                                clock.click_action(id);
                             }
                         }
                         AppKind::Games => {
-                            if let Some((title, accent)) = games.handle_click(px, py, bx, by, bw) {
+                            let (_, meta) = games.handle_click_ext(px, py, bx, by, bw, bh, false);
+                            if let Some((title, accent)) = meta {
                                 self.windows[7].title = title;
                                 self.windows[7].accent = accent;
+                            }
+                        }
+                        AppKind::Paint => {
+                            let rect = Rect::new(bx, by, bw, bh);
+                            if paint_app().canvas_contains(&self.style, rect, px, py) {
+                                paint_app().end_stroke();
+                                paint_app().paint_at(&self.style, rect, px, py);
+                                self.drag = DragState::PaintCanvas;
+                            } else if let Some(id) = paint_app().hit_test(&self.style, rect, px, py) {
+                                let eff = paint_app().handle_action(id);
+                                damage = damage.union(self.apply_app_effect(eff, sw, sh));
+                            }
+                        }
+                        AppKind::Security => {
+                            let rect = Rect::new(bx, by, bw, bh);
+                            if let Some(id) = security_app().hit_test(&self.style, rect, px, py) {
+                                let eff = security_app().handle_action(id);
+                                damage = damage.union(self.apply_app_effect(eff, sw, sh));
+                            }
+                        }
+                        AppKind::Calendar => {
+                            let rect = Rect::new(bx, by, bw, bh);
+                            if let Some(id) = calendar_app().hit_test(&self.style, &tel.rtc, rect, px, py) {
+                                calendar_app().handle_action(id, &tel.rtc);
+                            }
+                        }
+                        AppKind::Converter => {
+                            let rect = Rect::new(bx, by, bw, bh);
+                            if let Some(id) = converter_app().hit_test(&self.style, rect, px, py) {
+                                converter_app().handle_action(id);
                             }
                         }
                         _ => {}
@@ -2474,7 +3230,7 @@ impl Desktop {
         }
 
         if moved {
-            let new_hover = self.hit_test_hover(ms.x, ms.y, sw, sh, games, taskmgr, tel);
+            let new_hover = self.hit_test_hover(ms.x, ms.y, sw, sh, notes, calc, net_ui, clock, games, taskmgr, tel);
             if new_hover != self.hover {
                 let old_rect = self.hover_target_rect(self.hover, sw, sh);
                 let new_rect = self.hover_target_rect(new_hover, sw, sh);
@@ -2501,9 +3257,11 @@ impl Desktop {
     fn render_games_viewport_fast(&self, comp: &mut FluxCompositor, games: &mut GamesSuite) -> bool {
         if !self.windows[7].is_visible()
             || games.in_hub
-            || self.start_open
-            || self.audio_flyout
-            || self.ctx_menu.open
+            || self.start_anim.is_visible()
+            || self.audio_anim.is_visible()
+            || self.ctx_anim.is_visible()
+            || self.toast.is_visible()
+            || self.has_active_animations()
             || self.z_order[NUM_APPS - 1] != 7
         {
             return false;
@@ -2527,41 +3285,71 @@ impl Desktop {
         let pal = comp.palette();
         let win = &self.windows[w];
         let active = win.is_visible() && self.focused == w;
+        let tab_acc = if w == 3 { pal.accent } else { win.accent };
         if lifted {
-            comp.fill_rounded_rect(bx + 2, tb_y + 10, TB_TAB_W, 36, 0x000000, 70);
+            comp.fill_rounded_rect(bx + 2, tb_y + 10, TB_TAB_W, 36, 0x000000, 75);
         }
         if active || hovered || lifted || win.open {
-            comp.fill_rounded_rect(
-                bx,
-                tb_y + 7,
-                TB_TAB_W,
-                36,
-                pal.btn_base,
-                if active || lifted {
-                    225
-                } else if hovered {
-                    165
+            let base_a = if active || lifted {
+                if pal.is_light { 218 } else { 198 }
+            } else if hovered {
+                if pal.is_light { 188 } else { 158 }
+            } else if pal.is_light {
+                122
+            } else {
+                92
+            };
+            comp.fill_rounded_rect(bx, tb_y + 7, TB_TAB_W, 36, pal.btn_base, base_a);
+            if active || hovered || lifted {
+                comp.draw_glass_pill_glow(
+                    bx,
+                    tb_y + 7,
+                    TB_TAB_W,
+                    36,
+                    tab_acc,
+                    if active || lifted { 92 } else { 62 },
+                );
+            }
+            // Glossy Crystal Glass upper specular reflection
+            comp.fill_rect_alpha(
+                bx + 2,
+                tb_y + 8,
+                TB_TAB_W - 4,
+                16,
+                0xFFFFFF,
+                if active || hovered {
+                    if pal.is_light { 92 } else { 44 }
+                } else if pal.is_light {
+                    52
                 } else {
-                    105
+                    22
                 },
+            );
+            comp.fill_rect_alpha(
+                bx + 2,
+                tb_y + 8,
+                TB_TAB_W - 4,
+                1,
+                0xFFFFFF,
+                if pal.is_light { 185 } else { 88 },
             );
             comp.stroke_rect_alpha(
                 bx,
                 tb_y + 7,
                 TB_TAB_W,
                 36,
-                if lifted {
-                    pal.accent
-                } else if active {
+                if lifted || active {
+                    tab_acc
+                } else if hovered {
                     pal.btn_border
                 } else {
                     pal.divider
                 },
-                if active || lifted || hovered { 170 } else { 110 },
+                if active || lifted || hovered { 195 } else { 125 },
             );
         }
         let icol = if active {
-            pal.accent
+            tab_acc
         } else if win.open {
             pal.text_primary
         } else {
@@ -2577,16 +3365,16 @@ impl Desktop {
         );
         if win.open {
             if win.minimized {
-                comp.fill_rect_alpha(bx + TB_TAB_W / 2 - 3, tb_y + 42, 6, 2, pal.text_muted, 210);
+                comp.fill_rect_alpha(bx + TB_TAB_W / 2 - 5, tb_y + 42, 10, 2, pal.text_muted, 210);
             } else {
-                let iw = if active { 36 } else { 16 };
+                let iw = if active { 42 } else { 18 };
                 comp.fill_rect_alpha(
                     bx + (TB_TAB_W - iw) / 2,
                     tb_y + 42,
                     iw,
                     2,
-                    pal.accent,
-                    if active { 245 } else { 170 },
+                    tab_acc,
+                    if active { 250 } else { 180 },
                 );
             }
         }
@@ -2642,35 +3430,64 @@ impl Desktop {
             }
         }
 
-        // 2. Windows in Z-order
+        // 2. Windows in Z-order (with smooth open / minimize / close animations)
         for &idx in &self.z_order {
             let win = &self.windows[idx];
-            if !win.is_visible() {
+            let anim = self.win_anim[idx];
+            let visible = win.is_visible();
+            let exiting = anim.is_exiting();
+            if !visible && !exiting {
                 continue;
             }
-            let wb = win.bounds_with_shadow();
+            let (y_off, opacity) = match anim.kind {
+                WinAnimKind::Open if visible => {
+                    let p = anim.progress.clamp(40, 255);
+                    ((((255 - p) * 16) / 255) as i32, p)
+                }
+                WinAnimKind::Minimize => {
+                    let p = anim.progress.min(230);
+                    ((((230 - p) * 22) / 230) as i32, p)
+                }
+                WinAnimKind::Close => {
+                    let p = anim.progress.min(230);
+                    ((((230 - p) * 10) / 230) as i32, p)
+                }
+                _ => (0, 255),
+            };
+            if opacity == 0 {
+                continue;
+            }
+            let wy = win.y + y_off;
+            let wb = DirtyRect::new(win.x - 10, wy - 4, win.w + 20, win.h + 22);
             if !clip.intersects(wb.x0, wb.y0, wb.width(), wb.height()) {
                 continue;
             }
-            let is_focused = idx == self.focused;
+            let is_focused = visible && idx == self.focused;
             let win_accent = if idx == 3 { pal.accent } else { win.accent };
-            comp.draw_glass_window_chrome(
+            comp.draw_glass_window_chrome_alpha(
                 win.x,
-                win.y,
+                wy,
                 win.w,
                 win.h,
                 TITLEBAR_H,
                 win_accent,
                 is_focused,
-                self.hover == HoverTarget::WinTitle(idx),
-                self.hover == HoverTarget::WinMin(idx),
-                self.hover == HoverTarget::WinClose(idx),
+                win.maximized,
+                visible && self.hover == HoverTarget::WinTitle(idx),
+                visible && self.hover == HoverTarget::WinMin(idx),
+                visible && self.hover == HoverTarget::WinMax(idx),
+                visible && self.hover == HoverTarget::WinClose(idx),
                 win.icon,
                 win.title,
+                opacity,
             );
 
+            if !visible || opacity < 115 {
+                continue;
+            }
+
             let bx = win.x + 14;
-            let by = win.y + TITLEBAR_H + 10;
+            let by = wy + TITLEBAR_H + 10;
             let bw = win.w - 28;
             let bh = win.h - TITLEBAR_H - 20;
             match win.kind {
@@ -2678,59 +3495,65 @@ impl Desktop {
                 AppKind::Activity => {
                     let apps = self.app_summaries();
                     let hb = match self.hover {
-                        HoverTarget::TaskMgrBtn(i) => Some(i),
+                        HoverTarget::TaskMgrWidget(id) => Some(id),
                         _ => None,
                     };
-                    taskmgr.render(
-                        comp,
-                        bx,
-                        by,
-                        bw,
-                        bh,
-                        hb,
-                        &apps,
-                        &tel.sys,
-                        &tel.gpu,
-                        &tel.net,
-                        &tel.audio,
-                        &tel.tasks,
-                        tel.task_count,
-                        &tel.drivers,
-                        tel.driver_count,
-                        &tel.devices,
-                        tel.device_count,
-                    );
+                    let rect = Rect::new(bx, by, bw, bh);
+                    let data = TaskMgrViewData {
+                        apps: &apps,
+                        sys: &tel.sys,
+                        gpu: &tel.gpu,
+                        net: &tel.net,
+                        audio: &tel.audio,
+                        tasks: &tel.tasks,
+                        task_count: tel.task_count,
+                        drivers: &tel.drivers,
+                        driver_count: tel.driver_count,
+                        devices: &tel.devices,
+                        device_count: tel.device_count,
+                    };
+                    Ui::render(comp, rect, hb, |ui| taskmgr.view(&data, ui));
                 }
                 AppKind::Files => {
                     let hb = match self.hover {
-                        HoverTarget::FilesBtn(i) => Some(i),
+                        HoverTarget::FilesWidget(id) => Some(id),
                         _ => None,
                     };
-                    files_app().render(comp, bx, by, bw, bh, hb);
+                    let rect = Rect::new(bx, by, bw, bh);
+                    Ui::render(comp, rect, hb, |ui| files_app().view(ui));
                 }
                 AppKind::Settings => {
-                    render_settings(comp, self.settings_tab, self.hover, net_ui, tel, bx, by, bw, bh)
+                    let hb = match self.hover {
+                        HoverTarget::SettingsWidget(id) => Some(id),
+                        _ => None,
+                    };
+                    let data = self.settings_data(net_ui, tel);
+                    let rect = Rect::new(bx, by, bw, bh);
+                    Ui::render(comp, rect, hb, |ui| settings_app::view_settings(&data, ui));
                 }
                 AppKind::Notes => {
                     let hb = match self.hover {
-                        HoverTarget::NotesBtn(i) => Some(i),
+                        HoverTarget::NotesWidget(id) => Some(id),
                         _ => None,
                     };
-                    notes.render(comp, bx, by, bw, bh, is_focused, hb);
+                    let rect = Rect::new(bx, by, bw, bh);
+                    Ui::render(comp, rect, hb, |ui| notes.view(ui, is_focused));
                 }
                 AppKind::Calculator => {
                     let hk = match self.hover {
-                        HoverTarget::CalcKey(i) => Some(i),
+                        HoverTarget::CalcWidget(id) => Some(id),
                         _ => None,
                     };
-                    calc.render(comp, bx, by, bw, hk);
+                    let rect = Rect::new(bx, by, bw, bh);
+                    Ui::render(comp, rect, hk, |ui| calc.view(ui));
                 }
                 AppKind::Clock => {
                     let hb = match self.hover {
-                        HoverTarget::ClockBtn(i) => Some(i),
+                        HoverTarget::ClockWidget(id) => Some(id),
                         _ => None,
                     };
-                    clock.render(comp, &tel.rtc, bx, by, bw, hb);
+                    let rect = Rect::new(bx, by, bw, bh);
+                    Ui::render(comp, rect, hb, |ui| clock.view(&tel.rtc, ui));
                 }
                 AppKind::Games => {
                     let hb = match self.hover {
@@ -2738,6 +3561,38 @@ impl Desktop {
                         _ => None,
                     };
                     games.render(comp, bx, by, bw, bh, hb);
+                }
+                AppKind::Paint => {
+                    let hb = match self.hover {
+                        HoverTarget::PaintWidget(id) => Some(id),
+                        _ => None,
+                    };
+                    let rect = Rect::new(bx, by, bw, bh);
+                    Ui::render(comp, rect, hb, |ui| paint_app().view(ui));
+                }
+                AppKind::Security => {
+                    let hb = match self.hover {
+                        HoverTarget::SecurityWidget(id) => Some(id),
+                        _ => None,
+                    };
+                    let rect = Rect::new(bx, by, bw, bh);
+                    Ui::render(comp, rect, hb, |ui| security_app().view(ui));
+                }
+                AppKind::Calendar => {
+                    let hb = match self.hover {
+                        HoverTarget::CalendarWidget(id) => Some(id),
+                        _ => None,
+                    };
+                    let rect = Rect::new(bx, by, bw, bh);
+                    Ui::render(comp, rect, hb, |ui| calendar_app().view(&tel.rtc, ui));
+                }
+                AppKind::Converter => {
+                    let hb = match self.hover {
+                        HoverTarget::ConverterWidget(id) => Some(id),
+                        _ => None,
+                    };
+                    let rect = Rect::new(bx, by, bw, bh);
+                    Ui::render(comp, rect, hb, |ui| converter_app().view(ui));
                 }
             }
         }
@@ -2750,44 +3605,68 @@ impl Desktop {
             }
         }
 
-        // 4. Start menu
-        if self.start_open {
+        // 4. Start menu (with cubic ease-out slide + fade)
+        if self.start_anim.is_visible() {
             self.render_start_menu(comp, clip, sh);
         }
 
-        // 5. Audio flyout
-        if self.audio_flyout {
+        // 5. Audio flyout (with cubic ease-out slide + fade)
+        if self.audio_anim.is_visible() {
             self.render_audio_flyout(comp, clip, sw, sh, tel);
         }
 
-        // 6. Taskbar
+        // 6. Floating Crystal Glass notification toast
+        if self.toast.is_visible() {
+            self.render_toast(comp, clip, sw, sh);
+        }
+
+        // 7. Taskbar
         if clip.intersects(0, tb_y, sw, TASKBAR_H) {
             self.render_taskbar(comp, sw, tb_y, tel);
         }
 
-        // 7. Context menu (top-most)
-        if self.ctx_menu.open {
+        // 8. Context menu (top-most, smooth height unfurl + fade)
+        if self.ctx_anim.is_visible() && self.ctx_menu.count > 0 {
             let m = &self.ctx_menu;
-            if clip.intersects(m.x - 6, m.y - 4, m.w + 14, m.h + 14) {
-                comp.fill_rounded_rect(m.x - 3, m.y + 4, m.w + 6, m.h + 6, 0x000000, if pal.is_light { 30 } else { 72 });
-                comp.draw_glass_panel(m.x, m.y, m.w, m.h, pal.menu_tint, if pal.is_light { 236 } else { 216 }, true, pal.divider);
-                for i in 0..m.count {
-                    let it = m.items[i];
-                    let iy = m.item_y(i);
-                    if it.sep_before {
-                        comp.fill_rect_alpha(m.x + 10, iy - 4, m.w - 20, 1, pal.divider, 160);
+            let p = self.ctx_anim.progress;
+            let anim_h = ((m.h * (165 + ((p * 90) / 255) as i32)) / 255).max(16);
+            if clip.intersects(m.x - 8, m.y - 6, m.w + 18, m.h + 18) {
+                let sa = ((if pal.is_light { 34u32 } else { 78u32 }) * p) >> 8;
+                comp.fill_rounded_rect(m.x - 4, m.y + 4, m.w + 8, anim_h + 7, 0x040812, sa);
+                comp.draw_glass_panel_opacity(
+                    m.x,
+                    m.y,
+                    m.w,
+                    anim_h,
+                    pal.menu_tint,
+                    if pal.is_light { 212 } else { 196 },
+                    true,
+                    pal.divider,
+                    p,
+                );
+                if p >= 96 {
+                    for i in 0..m.count {
+                        let it = m.items[i];
+                        let iy = m.item_y(i);
+                        if iy + 24 > m.y + anim_h {
+                            break;
+                        }
+                        if it.sep_before {
+                            comp.fill_rect_alpha(m.x + 10, iy - 4, m.w - 20, 1, pal.divider, 160);
+                        }
+                        let hov = self.ctx_menu.open && self.hover == HoverTarget::ContextItem(i);
+                        if hov {
+                            comp.fill_rounded_rect(m.x + 5, iy, m.w - 10, 26, pal.accent, 230);
+                            comp.fill_rect_alpha(m.x + 7, iy + 1, m.w - 14, 11, 0xFFFFFF, 58);
+                        }
+                        comp.draw_ui_clipped(
+                            m.x + 16,
+                            iy + 4,
+                            m.x + m.w - 10,
+                            it.label,
+                            if hov { 0xFFFFFF } else { pal.text_primary },
+                        );
                     }
-                    let hov = self.hover == HoverTarget::ContextItem(i);
-                    if hov {
-                        comp.fill_rounded_rect(m.x + 5, iy, m.w - 10, 26, pal.accent, 225);
-                    }
-                    comp.draw_ui_clipped(
-                        m.x + 16,
-                        iy + 4,
-                        m.x + m.w - 10,
-                        it.label,
-                        if hov { 0xFFFFFF } else { pal.text_primary },
-                    );
                 }
             }
         }
@@ -2797,20 +3676,43 @@ impl Desktop {
 
     fn render_start_menu(&self, comp: &mut FluxCompositor, clip: DirtyRect, sh: i32) {
         let pal = comp.palette();
-        let sm = self.start_menu_rect(sh);
-        if !clip.intersects(sm.x0 - 8, sm.y0 - 8, sm.width() + 16, sm.height() + 16) {
+        let p = self.start_anim.progress;
+        if p == 0 {
             return;
         }
-        comp.fill_rounded_rect(sm.x0 - 4, sm.y0 + 4, sm.width() + 8, sm.height() + 8, 0x000000, if pal.is_light { 34 } else { 78 });
-        comp.draw_glass_panel(sm.x0, sm.y0, sm.width(), sm.height(), pal.menu_tint, if pal.is_light { 228 } else { 206 }, true, pal.divider);
+        let base = self.start_menu_rect(sh);
+        let y_off = (((255 - p) * 24) / 255) as i32;
+        let sm = DirtyRect::new(base.x0, base.y0 + y_off, base.width(), base.height());
+        if !clip.intersects(sm.x0 - 10, sm.y0 - 8, sm.width() + 20, sm.height() + 20) {
+            return;
+        }
+        let s1 = ((if pal.is_light { 20u32 } else { 42u32 }) * p) >> 8;
+        let s2 = ((if pal.is_light { 38u32 } else { 82u32 }) * p) >> 8;
+        comp.fill_rounded_rect(sm.x0 - 7, sm.y0 + 6, sm.width() + 14, sm.height() + 12, 0x040812, s1);
+        comp.fill_rounded_rect(sm.x0 - 3, sm.y0 + 3, sm.width() + 6, sm.height() + 6, 0x000000, s2);
+        comp.draw_glass_panel_opacity(
+            sm.x0,
+            sm.y0,
+            sm.width(),
+            sm.height(),
+            pal.menu_tint,
+            if pal.is_light { 196 } else { 184 },
+            true,
+            pal.divider,
+            p,
+        );
 
-        // Header (Revamped ZirvOS Architectural Monogram)
+        if p < 92 {
+            return;
+        }
+
+        // Header (ZirvOS Architectural Monogram + live running counter)
         comp.draw_zirvos_mark(sm.x0 + 16, sm.y0 + 13, 22, pal.accent, false);
         comp.draw_ui(sm.x0 + 46, sm.y0 + 16, "ZirvOS", pal.text_primary);
         let open_n = self.windows.iter().filter(|w| w.open).count();
-        let mut hb = [0u8; 32];
+        let mut hb = [0u8; 40];
         let mut hw = BufWriter::new(&mut hb);
-        let _ = write!(hw, "{} app(s) running", open_n);
+        let _ = write!(hw, "{} running  |  12 apps", open_n);
         if let Ok(s) = core::str::from_utf8(hw.as_bytes()) {
             let tw = font_ui_15().measure_str(s);
             comp.draw_ui(sm.x1 - 18 - tw, sm.y0 + 16, s, pal.text_muted);
@@ -2819,63 +3721,89 @@ impl Desktop {
 
         // Sidebar
         let side_h = sm.height() - 49 - 58;
-        comp.fill_rect_alpha(sm.x0 + 1, sm.y0 + 49, START_SIDEBAR_W, side_h, pal.sidebar_bg, 110);
+        comp.fill_rect_alpha(sm.x0 + 1, sm.y0 + 49, START_SIDEBAR_W, side_h, pal.sidebar_bg, 108);
         comp.fill_rect_alpha(sm.x0 + START_SIDEBAR_W, sm.y0 + 49, 1, side_h, pal.divider, 140);
         for (i, &label) in START_CATS.iter().enumerate() {
             let (x, y, w) = (sm.x0 + 12, sm.y0 + 60 + (i as i32) * 40, START_SIDEBAR_W - 24);
             let active = self.start_cat == i;
-            let hov = self.hover == HoverTarget::StartCat(i);
+            let hov = self.start_open && self.hover == HoverTarget::StartCat(i);
             if active || hov {
                 comp.draw_glass_button(x, y, w, 34, pal.btn_base, pal.accent, active, hov);
             }
-            comp.draw_ui(x + 14, y + 8, label, if active { 0xFFFFFF } else { pal.text_primary });
+            comp.draw_ui_clipped(x + 12, y + 8, x + w - 4, label, if active { 0xFFFFFF } else { pal.text_primary });
         }
         comp.draw_ui(sm.x0 + 20, sm.y0 + 234, "Settings", pal.text_muted);
         for (i, &(label, _)) in START_QUICK.iter().enumerate() {
             let (x, y, w) = (sm.x0 + 12, sm.y0 + 258 + (i as i32) * 36, START_SIDEBAR_W - 24);
-            let hov = self.hover == HoverTarget::StartQuick(i);
+            let hov = self.start_open && self.hover == HoverTarget::StartQuick(i);
             if hov {
-                comp.fill_rounded_rect(x, y, w, 30, pal.btn_base, 200);
-                comp.stroke_rect_alpha(x, y, w, 30, pal.btn_border, 140);
+                comp.fill_rounded_rect(x, y, w, 30, pal.btn_base, 205);
+                comp.fill_rect_alpha(x + 2, y + 1, w - 4, 13, 0xFFFFFF, 48);
+                comp.stroke_rect_alpha(x, y, w, 30, pal.btn_border, 150);
             }
             comp.draw_ui(x + 14, y + 6, label, if hov { pal.text_primary } else { pal.text_secondary });
         }
 
-        // App list
+        // Compact 2-column Crystal Glass App Grid (all 12 apps fit cleanly!)
         let (list, n) = self.start_filtered();
         let lx = sm.x0 + START_SIDEBAR_W + 12;
         let lw = START_W - START_SIDEBAR_W - 24;
+        let gap = 10;
+        let col_w = (lw - gap) / 2;
         for (r, &slot) in list.iter().take(n).enumerate() {
             let (w_idx, icon, label, sub, _cat, col) = DESKTOP_APPS[slot];
-            let ry = sm.y0 + 60 + (r as i32) * START_ROW_H;
-            let hov = self.hover == HoverTarget::StartApp(r);
-            if hov {
-                comp.fill_rounded_rect(lx, ry, lw, START_ROW_H - 4, pal.btn_base, 215);
-                comp.stroke_rect_alpha(lx, ry, lw, START_ROW_H - 4, pal.btn_border, 150);
+            let c = (r % 2) as i32;
+            let row = (r / 2) as i32;
+            let rx = lx + c * (col_w + gap);
+            let ry = sm.y0 + 60 + row * START_ROW_H;
+            let hov = self.start_open && self.hover == HoverTarget::StartApp(r);
+            let running = self.windows[w_idx].open;
+            if hov || running {
+                comp.fill_rounded_rect(
+                    rx,
+                    ry,
+                    col_w,
+                    START_ROW_H - 6,
+                    pal.btn_base,
+                    if hov { 222 } else { 118 },
+                );
+                if hov {
+                    comp.draw_glass_pill_glow(rx, ry, col_w, START_ROW_H - 6, col, 65);
+                    comp.fill_rect_alpha(rx + 2, ry + 1, col_w - 4, 19, 0xFFFFFF, if pal.is_light { 78 } else { 36 });
+                }
+                comp.stroke_rect_alpha(
+                    rx,
+                    ry,
+                    col_w,
+                    START_ROW_H - 6,
+                    if hov { col } else { pal.divider },
+                    if hov { 195 } else { 120 },
+                );
             }
             let ibg = if pal.is_light { 0xFFFFFF } else { 0x1E2534 };
             let icol = if pal.is_light { col } else { zirv_flux::blend_rgb_fast(col, 0xE2E8F0, 100) };
-            comp.fill_rounded_rect(lx + 8, ry + 5, 30, 30, ibg, 230);
-            comp.stroke_rect_alpha(lx + 8, ry + 5, 30, 30, pal.divider, 140);
-            comp.draw_icon_18(icon, lx + 14, ry + 11, icol);
-            comp.draw_ui(lx + 50, ry + 3, label, pal.text_primary);
-            comp.draw_ui_clipped(lx + 50, ry + 21, lx + lw - 84, sub, pal.text_muted);
-            if self.windows[w_idx].open {
-                comp.draw_ui(lx + lw - 74, ry + 12, "Running", pal.accent);
+            comp.fill_rounded_rect(rx + 8, ry + 8, 32, 32, ibg, 235);
+            comp.fill_rect_alpha(rx + 10, ry + 9, 28, 12, 0xFFFFFF, 72);
+            comp.stroke_rect_alpha(rx + 8, ry + 8, 32, 32, if hov { icol } else { pal.divider }, 165);
+            comp.draw_icon_18(icon, rx + 15, ry + 15, icol);
+            comp.draw_ui_clipped(rx + 48, ry + 6, rx + col_w - 18, label, pal.text_primary);
+            comp.draw_ui_clipped(rx + 48, ry + 24, rx + col_w - 10, sub, pal.text_muted);
+            if running {
+                comp.fill_circle_aa(rx + col_w - 11, ry + 14, 4, col, 245);
             } else if self.pinned_apps[w_idx] {
-                comp.draw_ui(lx + lw - 70, ry + 12, "Pinned", pal.text_muted);
+                comp.fill_circle_aa(rx + col_w - 11, ry + 14, 3, pal.text_muted, 200);
             }
         }
 
         // Footer
         let fy = sm.y1 - 50;
         comp.fill_rect_alpha(sm.x0 + 1, sm.y1 - 58, sm.width() - 2, 1, pal.divider, 150);
-        comp.draw_ui_clipped(sm.x0 + 18, fy + 8, sm.x1 - 292, "Right-click for more options", pal.text_muted);
-        let r_hov = self.hover == HoverTarget::StartReboot;
+        comp.draw_ui_clipped(sm.x0 + 18, fy + 8, sm.x1 - 292, "Right-click app to pin  |  Alt+L theme", pal.text_muted);
+        let r_hov = self.start_open && self.hover == HoverTarget::StartReboot;
         comp.draw_glass_button(sm.x1 - 280, fy, 128, 34, pal.btn_base, pal.accent, false, r_hov);
         comp.draw_icon_18(IconId::Reboot, sm.x1 - 268, fy + 8, pal.text_secondary);
         comp.draw_ui(sm.x1 - 242, fy + 8, "Restart", pal.text_primary);
-        let s_hov = self.hover == HoverTarget::StartShutdown;
+        let s_hov = self.start_open && self.hover == HoverTarget::StartShutdown;
         comp.draw_glass_button(sm.x1 - 142, fy, 128, 34, pal.btn_base, 0xB91C1C, s_hov, s_hov);
         comp.draw_icon_18(IconId::Power, sm.x1 - 130, fy + 8, if s_hov { 0xFFFFFF } else { 0xB91C1C });
         comp.draw_ui(sm.x1 - 104, fy + 8, "Shut down", if s_hov { 0xFFFFFF } else { pal.text_primary });
@@ -2883,14 +3811,35 @@ impl Desktop {
 
     fn render_audio_flyout(&self, comp: &mut FluxCompositor, clip: DirtyRect, sw: i32, sh: i32, tel: &CachedTelemetry) {
         let pal = comp.palette();
-        let fr = self.audio_flyout_rect(sw, sh);
-        if !clip.intersects(fr.x0 - 8, fr.y0 - 8, fr.width() + 16, fr.height() + 16) {
+        let p = self.audio_anim.progress;
+        if p == 0 {
+            return;
+        }
+        let base = self.audio_flyout_rect(sw, sh);
+        let y_off = (((255 - p) * 18) / 255) as i32;
+        let fr = DirtyRect::new(base.x0, base.y0 + y_off, base.width(), base.height());
+        if !clip.intersects(fr.x0 - 10, fr.y0 - 8, fr.width() + 20, fr.height() + 20) {
             return;
         }
         let a = &tel.audio;
         let muted = a.muted != 0;
-        comp.fill_rounded_rect(fr.x0 - 4, fr.y0 + 4, fr.width() + 8, fr.height() + 8, 0x000000, if pal.is_light { 30 } else { 72 });
-        comp.draw_glass_panel(fr.x0, fr.y0, fr.width(), fr.height(), pal.menu_tint, if pal.is_light { 230 } else { 210 }, true, pal.divider);
+        let sa = ((if pal.is_light { 34u32 } else { 78u32 }) * p) >> 8;
+        comp.fill_rounded_rect(fr.x0 - 5, fr.y0 + 4, fr.width() + 10, fr.height() + 8, 0x040812, sa);
+        comp.draw_glass_panel_opacity(
+            fr.x0,
+            fr.y0,
+            fr.width(),
+            fr.height(),
+            pal.menu_tint,
+            if pal.is_light { 202 } else { 190 },
+            true,
+            pal.divider,
+            p,
+        );
+
+        if p < 96 {
+            return;
+        }
 
         draw_speaker_glyph(comp, fr.x0 + 16, fr.y0 + 14, pal.accent, muted, a.volume_pct);
         comp.draw_ui(fr.x0 + 44, fr.y0 + 14, "Sound", pal.text_primary);
@@ -2920,26 +3869,58 @@ impl Desktop {
             let bx = fr.x0 + 16 + (i as i32) * (bw4 + 8);
             let by = fr.y0 + 92;
             let active = i == 2 && muted;
-            let hov = self.hover == HoverTarget::AudioFlyoutBtn(i);
+            let hov = self.audio_flyout && self.hover == HoverTarget::AudioFlyoutBtn(i);
             comp.draw_glass_button(bx, by, bw4, 32, pal.btn_base, pal.accent, active, hov);
             let lw = font_ui_15().measure_str(lbl);
             comp.draw_ui(bx + (bw4 - lw) / 2, by + 7, lbl, if active { 0xFFFFFF } else { pal.text_primary });
         }
-        let hov4 = self.hover == HoverTarget::AudioFlyoutBtn(4);
+        let hov4 = self.audio_flyout && self.hover == HoverTarget::AudioFlyoutBtn(4);
         comp.draw_glass_button(fr.x0 + 16, fr.y0 + 134, FLYOUT_W - 32, 28, pal.btn_base, pal.accent, false, hov4);
         let sl = "Sound settings";
         let slw = font_ui_15().measure_str(sl);
         comp.draw_ui(fr.x0 + 16 + (FLYOUT_W - 32 - slw) / 2, fr.y0 + 139, sl, pal.text_primary);
     }
 
+    fn render_toast(&self, comp: &mut FluxCompositor, clip: DirtyRect, sw: i32, sh: i32) {
+        let pal = comp.palette();
+        let p = self.toast.progress;
+        if p == 0 {
+            return;
+        }
+        let base = self.toast_rect(sw, sh);
+        let y_off = (((255 - p) * 20) / 255) as i32;
+        let tr = DirtyRect::new(base.x0, base.y0 + y_off, base.width(), base.height());
+        if !clip.intersects(tr.x0 - 8, tr.y0 - 8, tr.width() + 16, tr.height() + 16) {
+            return;
+        }
+        let sa = ((if pal.is_light { 30u32 } else { 76u32 }) * p) >> 8;
+        comp.fill_rounded_rect(tr.x0 - 4, tr.y0 + 4, tr.width() + 8, tr.height() + 6, 0x040812, sa);
+        comp.draw_glass_panel_opacity(
+            tr.x0,
+            tr.y0,
+            tr.width(),
+            tr.height(),
+            pal.menu_tint,
+            if pal.is_light { 216 } else { 202 },
+            true,
+            self.toast.accent,
+            p,
+        );
+        comp.fill_rounded_rect(tr.x0 + 6, tr.y0 + 8, 4, tr.height() - 16, self.toast.accent, p);
+        if p >= 90 {
+            comp.draw_ui_clipped(tr.x0 + 20, tr.y0 + 13, tr.x1 - 12, self.toast.text, pal.text_primary);
+        }
+    }
+
     fn render_taskbar(&self, comp: &mut FluxCompositor, sw: i32, tb_y: i32, tel: &CachedTelemetry) {
         let pal = comp.palette();
         comp.draw_glass_taskbar(tb_y, TASKBAR_H);
 
-        // Start button (Revamped ZirvOS Architectural Monogram)
+        // Luminous Crystal Glass Start button (ZirvOS Architectural Monogram)
         let start_hover = self.hover == HoverTarget::TaskbarStart;
+        comp.draw_glass_button(12, tb_y + 8, 102, 34, pal.btn_base, pal.accent, self.start_open, start_hover);
         if self.start_open || start_hover {
-            comp.draw_glass_button(12, tb_y + 8, 102, 34, pal.btn_base, pal.accent, self.start_open, start_hover);
+            comp.draw_glass_pill_glow(12, tb_y + 8, 102, 34, pal.accent, if self.start_open { 105 } else { 72 });
         }
         comp.draw_zirvos_mark(19, tb_y + 15, 20, pal.accent, self.start_open);
         comp.draw_ui(46, tb_y + 16, "ZirvOS", if self.start_open { 0xFFFFFF } else { pal.text_primary });
@@ -2965,31 +3946,42 @@ impl Desktop {
             self.draw_taskbar_tab(comp, drag_win, drag_left, tb_y, false, true);
         }
 
+        // Subtle glass divider before system tray
+        comp.fill_rect_alpha(sw - 302, tb_y + 11, 1, 28, pal.divider, 130);
+        comp.fill_rect_alpha(sw - 301, tb_y + 11, 1, 28, 0xFFFFFF, if pal.is_light { 120 } else { 42 });
+
         // System tray: Audio + Network + Live Clock (with seconds heartbeat) + Power
         let au_hov = self.hover == HoverTarget::TaskbarAudio;
         if au_hov || self.audio_flyout {
-            comp.fill_rounded_rect(sw - 294, tb_y + 8, 40, 34, pal.btn_base, 185);
+            comp.draw_glass_button(sw - 294, tb_y + 8, 40, 34, pal.btn_base, pal.accent, self.audio_flyout, au_hov);
         }
         let muted = tel.audio.muted != 0 || tel.audio.present == 0;
         draw_speaker_glyph(
             comp,
             sw - 285,
             tb_y + 16,
-            if muted { pal.text_muted } else { pal.text_primary },
+            if self.audio_flyout { 0xFFFFFF } else if muted { pal.text_muted } else { pal.text_primary },
             muted,
             tel.audio.volume_pct,
         );
 
         let net_online = tel.net.present != 0 && tel.net.link_up != 0 && tel.net.ip != [0; 4];
         let net_hov = self.hover == HoverTarget::TaskbarNet;
-        if net_hov || (self.windows[3].is_visible() && self.settings_tab == SettingsTab::Network) {
-            comp.fill_rounded_rect(sw - 248, tb_y + 8, 40, 34, pal.btn_base, 185);
+        let net_act = self.windows[3].is_visible() && self.settings_tab == SettingsTab::Network;
+        if net_hov || net_act {
+            comp.draw_glass_button(sw - 248, tb_y + 8, 40, 34, pal.btn_base, pal.accent, net_act, net_hov);
         }
-        comp.draw_icon_18(IconId::Network, sw - 237, tb_y + 16, if net_online { pal.text_primary } else { pal.text_muted });
+        comp.draw_icon_18(
+            IconId::Network,
+            sw - 237,
+            tb_y + 16,
+            if net_act { 0xFFFFFF } else if net_online { pal.text_primary } else { pal.text_muted },
+        );
 
         let clk_hov = self.hover == HoverTarget::TaskbarClock;
-        if clk_hov || self.windows[6].is_visible() {
-            comp.fill_rounded_rect(sw - 202, tb_y + 8, 152, 34, pal.btn_base, 185);
+        let clk_act = self.windows[6].is_visible();
+        if clk_hov || clk_act {
+            comp.draw_glass_button(sw - 202, tb_y + 8, 152, 34, pal.btn_base, pal.accent, clk_act, clk_hov);
         }
         let mut tray = [0u8; 32];
         let mut tw = BufWriter::new(&mut tray);
@@ -3000,420 +3992,24 @@ impl Desktop {
         );
         if let Ok(ts) = core::str::from_utf8(tw.as_bytes()) {
             let text_w = font_ui_15().measure_str(ts);
-            comp.draw_ui(sw - 202 + (152 - text_w) / 2, tb_y + 16, ts, pal.text_primary);
+            comp.draw_ui(
+                sw - 202 + (152 - text_w) / 2,
+                tb_y + 16,
+                ts,
+                if clk_act { 0xFFFFFF } else { pal.text_primary },
+            );
         }
 
         let pwr_hover = self.hover == HoverTarget::TaskbarPower;
         if pwr_hover {
-            comp.fill_rounded_rect(sw - 44, tb_y + 9, 34, 32, 0xB91C1C, 225);
+            comp.draw_glass_button(sw - 44, tb_y + 8, 34, 34, pal.btn_base, 0xDC2626, true, true);
         }
         comp.draw_icon_18(IconId::Power, sw - 36, tb_y + 16, if pwr_hover { 0xFFFFFF } else { pal.text_secondary });
     }
 }
 
 // =============================================================================
-// Unified Categorized Settings App Renderer
-// =============================================================================
-
-#[allow(clippy::too_many_arguments)]
-fn render_settings(
-    comp: &mut FluxCompositor,
-    active_tab: SettingsTab,
-    hover: HoverTarget,
-    net_ui: &NetUiApp,
-    tel: &CachedTelemetry,
-    x: i32,
-    y: i32,
-    w: i32,
-    h: i32,
-) {
-    let pal = comp.palette();
-
-    // Left glass category sidebar
-    comp.draw_glass_card(x, y + 4, SETTINGS_SIDEBAR_W, h - 8, pal.sidebar_bg, pal.card_border);
-    for (i, &(tab, icon, label)) in SETTINGS_TABS.iter().enumerate() {
-        let ty = y + 12 + (i as i32) * 44;
-        let active = tab == active_tab;
-        let hov = hover == HoverTarget::SettingsNav(i);
-        comp.draw_glass_button(
-            x + 8,
-            ty,
-            SETTINGS_SIDEBAR_W - 16,
-            36,
-            pal.btn_base,
-            pal.accent,
-            active,
-            hov,
-        );
-        comp.draw_icon_18(icon, x + 18, ty + 9, if active { 0xFFFFFF } else { pal.accent });
-        comp.draw_ui(
-            x + 42,
-            ty + 9,
-            label,
-            if active { 0xFFFFFF } else { pal.text_primary },
-        );
-    }
-
-    // Right category content panel
-    let cx = x + SETTINGS_SIDEBAR_W + 14;
-    let cy = y + 4;
-    let cw = w - SETTINGS_SIDEBAR_W - 14;
-
-    match active_tab {
-        SettingsTab::Personalize => render_settings_personalize(comp, tel, hover, cx, cy, cw),
-        SettingsTab::Display => render_settings_display(comp, tel, hover, cx, cy, cw),
-        SettingsTab::Sound => render_settings_sound(comp, tel, hover, cx, cy, cw),
-        SettingsTab::Network => {
-            comp.draw_ui(cx, cy + 4, "Network & Internet", pal.text_primary);
-            let hb = match hover {
-                HoverTarget::NetBtn(i) => Some(i),
-                _ => None,
-            };
-            net_ui.render(comp, &tel.net, cx, cy + 28, cw, hb);
-        }
-        SettingsTab::Devices => render_settings_devices(comp, tel, cx, cy, cw),
-        SettingsTab::About => render_settings_about(comp, tel, cx, cy, cw),
-    }
-}
-
-fn render_settings_personalize(
-    comp: &mut FluxCompositor,
-    tel: &CachedTelemetry,
-    hover: HoverTarget,
-    x: i32,
-    y: i32,
-    w: i32,
-) {
-    let pal = comp.palette();
-    comp.draw_ui(x, y + 4, "Personalize Appearance", pal.text_primary);
-    comp.draw_ui_clipped(
-        x,
-        y + 26,
-        x + w,
-        "Choose a Light or Dark theme, accent color, and glass transparency.",
-        pal.text_muted,
-    );
-
-    // 1. Light / Dark Mode Switcher
-    let mw = (w - 14) / 2;
-    let is_dark = !pal.is_light;
-    comp.draw_glass_button(
-        x,
-        y + 56,
-        mw,
-        38,
-        pal.btn_base,
-        pal.accent,
-        is_dark,
-        hover == HoverTarget::ThemeModeBtn(0),
-    );
-    let d_lbl = "Dark Mode";
-    let dw = font_ui_15().measure_str(d_lbl);
-    comp.draw_ui(x + (mw - dw) / 2, y + 66, d_lbl, if is_dark { 0xFFFFFF } else { pal.text_primary });
-
-    comp.draw_glass_button(
-        x + mw + 14,
-        y + 56,
-        mw,
-        38,
-        pal.btn_base,
-        pal.accent,
-        pal.is_light,
-        hover == HoverTarget::ThemeModeBtn(1),
-    );
-    let l_lbl = "Light Mode";
-    let lw = font_ui_15().measure_str(l_lbl);
-    comp.draw_ui(
-        x + mw + 14 + (mw - lw) / 2,
-        y + 66,
-        l_lbl,
-        if pal.is_light { 0xFFFFFF } else { pal.text_primary },
-    );
-
-    // 2. Accent Color Swatches (3 x 2 grid)
-    comp.draw_ui(x, y + 108, "Accent Color:", pal.text_secondary);
-    let aw = (w - 20) / 3;
-    let cur_idx = comp.accent_index();
-    for (i, preset) in ACCENT_PRESETS.iter().enumerate() {
-        let ax = x + ((i % 3) as i32) * (aw + 10);
-        let ay = y + 132 + ((i / 3) as i32) * 44;
-        let col = if pal.is_light { preset.light_accent } else { preset.dark_accent };
-        let active = i == cur_idx;
-        let hov = hover == HoverTarget::ThemeAccent(i);
-        comp.draw_glass_button(ax, ay, aw, 36, pal.btn_base, col, active, hov);
-        // Color swatch dot
-        comp.fill_rounded_rect(ax + 12, ay + 10, 16, 16, col, 255);
-        comp.stroke_rect_alpha(ax + 12, ay + 10, 16, 16, 0xFFFFFF, 180);
-        comp.draw_ui(ax + 38, ay + 9, preset.name, if active { 0xFFFFFF } else { pal.text_primary });
-    }
-
-    // 3. Transparent Theme toggle
-    comp.draw_ui(x, y + 228, "Window & Taskbar Effects:", pal.text_secondary);
-    let hw_ok = tel.gpu.transparency_supported != 0;
-    let tr_on = hw_ok && tel.gpu.transparency_enabled != 0;
-    comp.draw_glass_button(
-        x,
-        y + 252,
-        290,
-        36,
-        pal.btn_base,
-        if hw_ok { pal.accent } else { 0x64748B },
-        tr_on,
-        hw_ok && hover == HoverTarget::ThemeTransparent,
-    );
-    let tr_label = if !hw_ok {
-        "Transparent Theme: Unavailable"
-    } else if tr_on {
-        "Transparent Theme: On"
-    } else {
-        "Transparent Theme: Off"
-    };
-    let tw = font_ui_15().measure_str(tr_label);
-    comp.draw_ui(x + (290 - tw) / 2, y + 261, tr_label, if tr_on { 0xFFFFFF } else { pal.text_primary });
-
-    // 4. Live Preview Card
-    comp.draw_glass_card(x, y + 306, w, 92, pal.card_bg, pal.accent);
-    comp.draw_ui(x + 16, y + 318, "Current Style Preview", pal.accent);
-    let mut buf = [0u8; 96];
-    let mut bw = BufWriter::new(&mut buf);
-    let _ = write!(
-        bw,
-        "{}  |  {} Accent  |  {}",
-        if pal.is_light { "Light Mode" } else { "Dark Mode" },
-        ACCENT_PRESETS[cur_idx].name,
-        if tr_on { "Transparent Glass" } else { "Solid Surfaces" }
-    );
-    comp.draw_ui_clipped(
-        x + 16,
-        y + 344,
-        x + w - 12,
-        core::str::from_utf8(bw.as_bytes()).unwrap_or(""),
-        pal.text_primary,
-    );
-    comp.draw_ui_clipped(
-        x + 16,
-        y + 368,
-        x + w - 12,
-        "Tip: Press Alt+L anytime to quickly toggle Light & Dark Mode.",
-        pal.text_muted,
-    );
-}
-
-fn render_settings_display(
-    comp: &mut FluxCompositor,
-    tel: &CachedTelemetry,
-    hover: HoverTarget,
-    x: i32,
-    y: i32,
-    w: i32,
-) {
-    let pal = comp.palette();
-    let mut buf = [0u8; 96];
-    let g = &tel.gpu;
-
-    comp.draw_ui(x, y + 4, "Display & Brightness", pal.text_primary);
-    let mut bw = BufWriter::new(&mut buf);
-    let _ = write!(
-        bw,
-        "Current: {} x {}   |   {} Hz   |   Brightness {}%",
-        g.width, g.height, g.refresh_hz, g.brightness_pct
-    );
-    comp.draw_ui_clipped(x, y + 26, x + w, core::str::from_utf8(bw.as_bytes()).unwrap_or(""), pal.accent);
-
-    comp.draw_ui(x, y + 46, "Screen Resolution:", pal.text_secondary);
-    for i in 0..tel.mode_count.min(8) {
-        let m = tel.modes[i];
-        let rx = x + ((i % 2) as i32) * 190;
-        let ry = y + 62 + ((i / 2) as i32) * 34;
-        let active = m.width == g.width && m.height == g.height;
-        comp.draw_glass_button(rx, ry, 180, 28, pal.btn_base, pal.accent, active, hover == HoverTarget::DisplayMode(i));
-        let mut bw = BufWriter::new(&mut buf);
-        let _ = write!(bw, "{} x {}", m.width, m.height);
-        let lbl = core::str::from_utf8(bw.as_bytes()).unwrap_or("");
-        let tw = font_ui_15().measure_str(lbl);
-        comp.draw_ui(rx + (180 - tw) / 2, ry + 5, lbl, if active { 0xFFFFFF } else { pal.text_primary });
-    }
-
-    comp.draw_ui(x, y + 202, "Refresh Rate (Smoothness):", pal.text_secondary);
-    let hz_opts: [u32; 5] = [30, 60, 75, 120, 144];
-    for (i, &hz) in hz_opts.iter().enumerate() {
-        let rx = x + (i as i32) * 92;
-        let ry = y + 224;
-        let active = g.refresh_hz == hz;
-        comp.draw_glass_button(rx, ry, 84, 28, pal.btn_base, pal.accent, active, hover == HoverTarget::DisplayHz(i));
-        let mut bw = BufWriter::new(&mut buf);
-        let _ = write!(bw, "{} Hz", hz);
-        comp.draw_ui(rx + 18, ry + 5, core::str::from_utf8(bw.as_bytes()).unwrap_or(""), if active { 0xFFFFFF } else { pal.text_primary });
-    }
-
-    comp.draw_ui(x, y + 260, "Screen Brightness:", pal.text_secondary);
-    let br_opts: [u32; 4] = [40, 60, 80, 100];
-    for (i, &pct) in br_opts.iter().enumerate() {
-        let rx = x + (i as i32) * 92;
-        let ry = y + 282;
-        let active = g.brightness_pct as u32 == pct;
-        comp.draw_glass_button(rx, ry, 84, 28, pal.btn_base, 0x047857, active, hover == HoverTarget::DisplayBright(i));
-        let mut bw = BufWriter::new(&mut buf);
-        let _ = write!(bw, "{}%", pct);
-        comp.draw_ui(rx + 24, ry + 5, core::str::from_utf8(bw.as_bytes()).unwrap_or(""), if active { 0xFFFFFF } else { pal.text_primary });
-    }
-
-    let vs_on = g.vsync_enabled != 0;
-    comp.draw_glass_button(x, y + 328, 210, 32, pal.btn_base, 0x047857, vs_on, hover == HoverTarget::DisplayVsync);
-    comp.draw_ui(
-        x + 28,
-        y + 335,
-        if vs_on { "Smooth Sync: On" } else { "Smooth Sync: Off" },
-        if vs_on { 0xFFFFFF } else { pal.text_primary },
-    );
-
-    // Zirv3D v2.0 Hardware Acceleration & iGPU Capability Card
-    comp.draw_glass_card(x, y + 370, w, 64, pal.card_bg, pal.card_border);
-    let mut abuf = [0u8; 96];
-    let mut aw = BufWriter::new(&mut abuf);
-    let class_str = match g.gpu_class {
-        1 => "VBE / Virtual GPU",
-        2 => "VirtIO-GPU DMA",
-        3 => "VirtIO VirGL 3D",
-        4 => "Intel iGPU (UMA)",
-        5 => "AMD iGPU (UMA)",
-        6 => "NVIDIA dGPU",
-        _ => "UEFI Framebuffer",
-    };
-    let _ = write!(
-        aw,
-        "Zirv3D v2.0  |  {}  [{}]",
-        cstr_trim(&g.adapter_name),
-        class_str
-    );
-    comp.draw_ui_clipped(
-        x + 12,
-        y + 378,
-        x + w - 10,
-        core::str::from_utf8(aw.as_bytes()).unwrap_or("Zirv3D v2.0"),
-        pal.accent,
-    );
-    let mut fbuf = [0u8; 96];
-    let mut fw = BufWriter::new(&mut fbuf);
-    let f = g.accel_flags;
-    let _ = write!(
-        fw,
-        "Accel: {}{}{}{} | PBR + Hi-Z + ZirvUpscale Auto-DRS",
-        if (f & GpuAccelFlags::SSE2_SIMD) != 0 { "SSE2 " } else { "" },
-        if g.pat_wc_enabled != 0 { "PAT-WC " } else { "" },
-        if (f & GpuAccelFlags::VIRGL_3D_HW) != 0 {
-            "VirGL-3D "
-        } else if (f & GpuAccelFlags::VIRTIO_2D_DMA) != 0 {
-            "VirtIO-DMA "
-        } else {
-            ""
-        },
-        if (f & GpuAccelFlags::IGPU_UMA) != 0 { "UMA" } else { "" },
-    );
-    comp.draw_ui_clipped(
-        x + 12,
-        y + 402,
-        x + w - 10,
-        core::str::from_utf8(fw.as_bytes()).unwrap_or("SSE2 + PAT-WC"),
-        pal.text_secondary,
-    );
-}
-
-fn render_settings_devices(comp: &mut FluxCompositor, tel: &CachedTelemetry, x: i32, y: i32, w: i32) {
-    let pal = comp.palette();
-    let mut buf = [0u8; 96];
-
-    comp.draw_ui(x, y + 4, "Connected Devices & Drives", pal.text_primary);
-
-    comp.draw_glass_card(x, y + 32, w, 134, pal.card_bg, pal.card_border);
-    comp.draw_ui(x + 14, y + 42, "Drives & Storage", if pal.is_light { 0xB45309 } else { 0xD97706 });
-    let mut cy = y + 66;
-    for i in 0..tel.disk_count.min(4) {
-        let d = &tel.disks[i];
-        let mut bw = BufWriter::new(&mut buf);
-        let _ = write!(
-            bw,
-            "Drive {}  -  {}  ({} MB)",
-            d.index + 1,
-            cstr_trim(&d.model),
-            d.capacity_bytes / (1024 * 1024)
-        );
-        comp.draw_ui_clipped(x + 14, cy, x + w - 12, core::str::from_utf8(bw.as_bytes()).unwrap_or(""), pal.text_primary);
-        cy += 22;
-    }
-
-    comp.draw_glass_card(x, y + 180, w, 218, pal.card_bg, pal.card_border);
-    comp.draw_ui(x + 14, y + 190, "Input & System Components", pal.accent);
-    comp.draw_ui(x + 14, y + 216, "Mouse & Keyboard  -  Ready", if pal.is_light { 0x047857 } else { 0x34D399 });
-    let mut cy = y + 240;
-    for i in 0..tel.device_count.min(6) {
-        let d = &tel.devices[i];
-        let mut bw = BufWriter::new(&mut buf);
-        let _ = write!(bw, "{}  ({})", cstr_trim(&d.class_name), cstr_trim(&d.vendor_name));
-        comp.draw_ui_clipped(x + 14, cy, x + w - 12, core::str::from_utf8(bw.as_bytes()).unwrap_or(""), pal.text_secondary);
-        cy += 22;
-    }
-}
-
-fn render_settings_about(comp: &mut FluxCompositor, tel: &CachedTelemetry, x: i32, y: i32, w: i32) {
-    let pal = comp.palette();
-    let mut buf = [0u8; 96];
-    let total_mb = (tel.sys.total_ram_bytes / (1024 * 1024)).max(1);
-    let total_gb_t = (total_mb * 10) / 1024;
-    let connected = tel.net.present != 0 && tel.net.link_up != 0 && tel.net.ip != [0; 4];
-
-    comp.draw_ui(x, y + 4, "About This Computer", pal.text_primary);
-    comp.draw_glass_card(x, y + 34, w, 286, pal.card_bg, pal.card_border);
-    comp.draw_zirvos_mark(x + 18, y + 48, 44, pal.accent, false);
-    comp.draw_ui(x + 74, y + 52, "ZirvOS Workstation", pal.text_primary);
-    comp.draw_ui_clipped(x + 74, y + 72, x + w - 14, "Pure-Rust Capability Operating System", pal.text_muted);
-    comp.fill_rect_alpha(x + 18, y + 104, w - 36, 1, pal.divider, 180);
-
-    let mut row = |ry: i32, label: &str, val: &str| {
-        comp.draw_ui(x + 18, ry, label, pal.text_muted);
-        comp.draw_ui_clipped(x + 168, ry, x + w - 14, val, pal.text_primary);
-    };
-
-    row(y + 118, "Edition:", "ZirvOS 0.4 (ZirvFS + ZirvNet)");
-
-    let mut b1 = [0u8; 48];
-    let mut w1 = BufWriter::new(&mut b1);
-    let _ = write!(w1, "{} cores active", tel.sys.cpus_online);
-    row(y + 146, "Processor:", core::str::from_utf8(w1.as_bytes()).unwrap_or("-"));
-
-    let mut b2 = [0u8; 48];
-    let mut w2 = BufWriter::new(&mut b2);
-    let _ = write!(w2, "{}.{} GB", total_gb_t / 10, total_gb_t % 10);
-    row(y + 174, "Memory:", core::str::from_utf8(w2.as_bytes()).unwrap_or("-"));
-
-    let mut b3 = [0u8; 48];
-    let mut w3 = BufWriter::new(&mut b3);
-    let _ = write!(w3, "{} x {} ({} Hz)", tel.gpu.width, tel.gpu.height, tel.gpu.refresh_hz);
-    row(y + 202, "Display:", core::str::from_utf8(w3.as_bytes()).unwrap_or("-"));
-
-    let mut b4 = [0u8; 48];
-    let mut w4 = BufWriter::new(&mut b4);
-    let _ = write!(w4, "{} drive(s) connected", tel.sys.disk_count);
-    row(y + 230, "Storage:", core::str::from_utf8(w4.as_bytes()).unwrap_or("-"));
-
-    let mut b5 = [0u8; 48];
-    let mut w5 = BufWriter::new(&mut b5);
-    if connected {
-        let _ = write!(
-            w5,
-            "Connected ({}.{}.{}.{})",
-            tel.net.ip[0], tel.net.ip[1], tel.net.ip[2], tel.net.ip[3]
-        );
-    } else {
-        let _ = write!(w5, "Not Connected");
-    }
-    row(y + 258, "Network:", core::str::from_utf8(w5.as_bytes()).unwrap_or("-"));
-
-    let _ = write!(BufWriter::new(&mut buf), "");
-}
-
-// =============================================================================
-// Other Built-in Apps (Terminal, Activity Monitor, Files)
+// Terminal Renderer & System Transitions
 // =============================================================================
 
 fn render_terminal(
@@ -3468,22 +4064,19 @@ fn render_terminal(
 }
 
 fn run_welcome_splash(comp: &mut FluxCompositor) {
-    for step in 0..12usize {
-        let (pct, status) = match step {
-            0..=6 => (86 + (step as u32) * 2, "Preparing your desktop..."),
-            _ => (100, "Welcome"),
-        };
-        comp.render_loading_screen(step, pct, "ZirvOS", status, "", 0x1D4ED8, step == 0);
-        sys::thread_sleep(55_000_000);
+    for step in 0..24usize {
+        let pct = 76 + ((step as u32) * 24) / 23;
+        comp.render_loading_screen(12 + step, pct, "", "", "", 0x38BDF8, step == 0);
+        sys::thread_sleep(32_000_000);
     }
 }
 
 fn run_power_transition(comp: &mut Option<FluxCompositor>, action: PowerAction) -> ! {
     let is_reboot = matches!(action, PowerAction::Reboot);
     if let Some(ref mut c) = comp {
-        for step in 0..6usize {
+        for step in 0..12usize {
             c.render_power_screen(is_reboot, step, step == 0);
-            sys::thread_sleep(55_000_000);
+            sys::thread_sleep(36_000_000);
         }
     }
     sys::power_control(action);
@@ -3494,112 +4087,6 @@ fn panic(_info: &PanicInfo) -> ! {
     let _ = sys::fb_takeover(false);
     sys::write_str("\n[zirv-ui] PANIC!\n");
     sys::thread_exit(-1);
-}
-
-// =============================================================================
-// Settings > Sound
-// =============================================================================
-
-/// Button geometry for Settings > Sound: `0..=3` controls row, `4..=7` quick-level presets.
-fn sound_btn_rect(i: usize, cx: i32, cy: i32, cw: i32) -> (i32, i32, i32, i32) {
-    let bw = (cw - 30) / 4;
-    let col = (i % 4) as i32;
-    if i < 4 {
-        (cx + col * (bw + 10), cy + 212, bw, 34)
-    } else {
-        (cx + col * (bw + 10), cy + 284, bw, 30)
-    }
-}
-
-fn render_settings_sound(
-    comp: &mut FluxCompositor,
-    tel: &CachedTelemetry,
-    hover: HoverTarget,
-    x: i32,
-    y: i32,
-    w: i32,
-) {
-    let pal = comp.palette();
-    let a = &tel.audio;
-    let present = a.present != 0;
-    let muted = a.muted != 0;
-    let mut buf = [0u8; 96];
-
-    comp.draw_ui(x, y + 4, "Sound", pal.text_primary);
-    comp.draw_ui_clipped(x, y + 26, x + w, "Output device, master volume and system sounds.", pal.text_muted);
-
-    comp.draw_glass_card(x, y + 52, w, 96, pal.card_bg, pal.card_border);
-    draw_speaker_glyph(comp, x + 16, y + 66, pal.accent, muted, a.volume_pct);
-    let name = if present { cstr_trim(&a.device_name) } else { "No audio output device" };
-    comp.draw_ui_clipped(x + 46, y + 66, x + w - 14, name, pal.text_primary);
-    let kind = match a.controller_kind {
-        1 => "Intel High Definition Audio",
-        2 => "Intel AC'97",
-        3 => "PC Speaker (fallback)",
-        _ => "Not available",
-    };
-    let mut bw = BufWriter::new(&mut buf);
-    let _ = write!(bw, "Controller: {}", kind);
-    comp.draw_ui_clipped(x + 16, y + 92, x + w - 14, core::str::from_utf8(bw.as_bytes()).unwrap_or(""), pal.text_secondary);
-    let mut bw = BufWriter::new(&mut buf);
-    let _ = write!(
-        bw,
-        "{} Hz  |  {}-bit  |  {} ch  |  Driver: {}",
-        a.sample_rate,
-        a.bits_per_sample,
-        a.channels,
-        cstr_trim(&a.driver_name)
-    );
-    comp.draw_ui_clipped(x + 16, y + 116, x + w - 14, core::str::from_utf8(bw.as_bytes()).unwrap_or(""), pal.text_muted);
-
-    comp.draw_ui(x, y + 162, "Master volume", pal.text_secondary);
-    comp.draw_progress_bar(
-        x,
-        y + 188,
-        w - 70,
-        10,
-        (a.volume_pct as u32).max(1),
-        if muted { pal.text_muted } else { pal.accent },
-    );
-    let mut bw = BufWriter::new(&mut buf);
-    if muted {
-        let _ = write!(bw, "Muted");
-    } else {
-        let _ = write!(bw, "{}%", a.volume_pct);
-    }
-    comp.draw_ui(x + w - 58, y + 182, core::str::from_utf8(bw.as_bytes()).unwrap_or(""), pal.text_primary);
-
-    let labels = ["Volume -", "Volume +", if muted { "Unmute" } else { "Mute" }, "Test sound"];
-    for (i, &lbl) in labels.iter().enumerate() {
-        let (rx, ry, rw, rh) = sound_btn_rect(i, x, y, w);
-        let active = i == 2 && muted;
-        comp.draw_glass_button(rx, ry, rw, rh, pal.btn_base, pal.accent, active, hover == HoverTarget::SoundBtn(i));
-        let lw = font_ui_15().measure_str(lbl);
-        comp.draw_ui(rx + (rw - lw) / 2, ry + 8, lbl, if active { 0xFFFFFF } else { pal.text_primary });
-    }
-
-    comp.draw_ui(x, y + 262, "Quick levels", pal.text_secondary);
-    for (k, &p) in SOUND_PRESETS.iter().enumerate() {
-        let i = 4 + k;
-        let (rx, ry, rw, rh) = sound_btn_rect(i, x, y, w);
-        let active = !muted && a.volume_pct == p;
-        comp.draw_glass_button(rx, ry, rw, rh, pal.btn_base, pal.accent, active, hover == HoverTarget::SoundBtn(i));
-        let mut bw = BufWriter::new(&mut buf);
-        let _ = write!(bw, "{}%", p);
-        let lbl = core::str::from_utf8(bw.as_bytes()).unwrap_or("");
-        let lw = font_ui_15().measure_str(lbl);
-        comp.draw_ui(rx + (rw - lw) / 2, ry + 6, lbl, if active { 0xFFFFFF } else { pal.text_primary });
-    }
-
-    if !present {
-        comp.draw_ui_clipped(
-            x,
-            y + 332,
-            x + w,
-            "Tip: start QEMU with -device intel-hda -device hda-duplex to enable audio.",
-            pal.text_muted,
-        );
-    }
 }
 
 // =============================================================================
@@ -3627,6 +4114,9 @@ pub extern "sysv64" fn _start(_arg: u64) -> ! {
     games.init();
     let taskmgr = unsafe { &mut *core::ptr::addr_of_mut!(TASKMGR) };
     files_app().refresh();
+    paint_app().init_canvas();
+    security_app().refresh();
+    calendar_app().sync_rtc(&tel.rtc);
 
     let mut comp = if tel.gpu.width > 0 && tel.gpu.height > 0 {
         let _ = sys::fb_takeover(true);
@@ -3638,19 +4128,23 @@ pub extern "sysv64" fn _start(_arg: u64) -> ! {
     let mut sw = tel.gpu.width.max(800) as i32;
     let mut sh = tel.gpu.height.max(600) as i32;
     let mut desktop = Desktop::new(sw, sh);
+    desktop.reload_theme_file(true);
     desktop.load_persisted();
 
     sys::write_str("\n==================================================================\n");
-    sys::write_str("  ZirvUI v0.6 + ZirvFlux Userspace Graphics Driver Online\n");
-    if tel.gpu.transparency_supported != 0 {
-        sys::write_str("  Transparent Theme: ACTIVE (Hardware Supported, Low-Resource Blur)\n");
+    sys::write_str("  ZirvUI v0.7 + ZirvFlux + ZirvSDK Centralized UI Engine Online\n");
+    if desktop.style.loaded_from_file {
+        sys::write_str("  UI Governance: /etc/ui/theme.conf LOADED (Crystal Glass)\n");
     } else {
-        sys::write_str("  Transparent Theme: DISABLED (Hardware Unsupported -> Opaque Mode)\n");
+        sys::write_str("  UI Governance: Built-In Crystal Glass Profile\n");
     }
     sys::write_str("==================================================================\n");
     sys::write_str("zirv> ");
 
     if let Some(ref mut c) = comp {
+        c.set_style(desktop.style);
+        let _ = c.set_theme(desktop.theme_mode, desktop.accent_idx);
+        let _ = c.set_wallpaper(desktop.wallpaper_idx);
         run_welcome_splash(c);
         desktop.render_region(c, DirtyRect::full(sw, sh), term, notes, calc, net_ui, clock, games, taskmgr, tel);
     }
@@ -3668,8 +4162,9 @@ pub extern "sysv64" fn _start(_arg: u64) -> ! {
                 MouseAction::None => {}
                 MouseAction::CursorOnly => {
                     active_input = true;
-                    if damage.is_empty() {
+                    if damage.is_empty() && !desktop.has_active_animations() {
                         if let Some(ref mut c) = comp {
+                            c.set_cursor_shape(desktop.cursor_shape());
                             c.move_cursor_fast(desktop.mouse.x, desktop.mouse.y);
                         }
                     }
@@ -3690,22 +4185,30 @@ pub extern "sysv64" fn _start(_arg: u64) -> ! {
             if ev.code == KeyCode::Escape {
                 if desktop.ctx_menu.open {
                     damage = damage.union(desktop.ctx_menu.rect());
-                    desktop.ctx_menu.open = false;
+                    desktop.close_ctx_menu();
                 } else if desktop.audio_flyout {
-                    damage = damage.union(desktop.audio_flyout_rect(sw, sh).expand(8)).union(tb_rect);
-                    desktop.audio_flyout = false;
+                    damage = damage.union(desktop.audio_flyout_rect(sw, sh).expand(24)).union(tb_rect);
+                    desktop.set_audio_flyout(false);
                 } else {
-                    desktop.start_open = !desktop.start_open;
-                    damage = damage.union(desktop.start_menu_rect(sh).expand(8)).union(tb_rect);
+                    let next = !desktop.start_open;
+                    desktop.set_start_open(next);
+                    damage = damage.union(desktop.start_menu_rect(sh).expand(28)).union(tb_rect);
                 }
             } else if ev.code == KeyCode::Char
                 && (ev.modifiers & KeyEvent::MOD_ALT) != 0
                 && (ev.ascii == b'l' || ev.ascii == b'L')
             {
                 desktop.theme_mode = match desktop.theme_mode {
-                    ThemeMode::Dark => ThemeMode::Light,
-                    ThemeMode::Light => ThemeMode::Dark,
+                    ThemeMode::Dark => {
+                        desktop.show_toast("Switched to Light Mode", 0x38BDF8);
+                        ThemeMode::Light
+                    }
+                    ThemeMode::Light => {
+                        desktop.show_toast("Switched to Dark Mode", 0x6366F1);
+                        ThemeMode::Dark
+                    }
                 };
+                desktop.save_appearance();
                 damage = DirtyRect::full(sw, sh);
             } else if ev.code == KeyCode::Char
                 && (ev.modifiers & KeyEvent::MOD_ALT) != 0
@@ -3715,7 +4218,7 @@ pub extern "sysv64" fn _start(_arg: u64) -> ! {
                 desktop.raise_window(0);
                 damage = damage
                     .union(desktop.windows[pf].bounds_with_shadow())
-                    .union(desktop.windows[0].bounds_with_shadow())
+                    .union(desktop.windows[0].bounds_with_shadow().expand(26))
                     .union(tb_rect);
             } else if ev.code == KeyCode::Char
                 && (ev.modifiers & KeyEvent::MOD_ALT) != 0
@@ -3725,7 +4228,107 @@ pub extern "sysv64" fn _start(_arg: u64) -> ! {
                 desktop.raise_window(7);
                 damage = damage
                     .union(desktop.windows[pf].bounds_with_shadow())
-                    .union(desktop.windows[7].bounds_with_shadow())
+                    .union(desktop.windows[7].bounds_with_shadow().expand(26))
+                    .union(tb_rect);
+            } else if ev.code == KeyCode::Char
+                && (ev.modifiers & KeyEvent::MOD_ALT) != 0
+                && (ev.ascii == b'p' || ev.ascii == b'P')
+            {
+                let pf = desktop.focused;
+                desktop.raise_window(8);
+                damage = damage
+                    .union(desktop.windows[pf].bounds_with_shadow())
+                    .union(desktop.windows[8].bounds_with_shadow().expand(26))
+                    .union(tb_rect);
+            } else if ev.code == KeyCode::Char
+                && (ev.modifiers & KeyEvent::MOD_ALT) != 0
+                && (ev.ascii == b'f' || ev.ascii == b'F')
+            {
+                let pf = desktop.focused;
+                files_app().refresh();
+                desktop.raise_window(2);
+                damage = damage
+                    .union(desktop.windows[pf].bounds_with_shadow())
+                    .union(desktop.windows[2].bounds_with_shadow().expand(26))
+                    .union(tb_rect);
+            } else if ev.code == KeyCode::Char
+                && (ev.modifiers & KeyEvent::MOD_ALT) != 0
+                && (ev.ascii == b'e' || ev.ascii == b'E')
+            {
+                let pf = desktop.focused;
+                desktop.raise_window(3);
+                damage = damage
+                    .union(desktop.windows[pf].bounds_with_shadow())
+                    .union(desktop.windows[3].bounds_with_shadow().expand(26))
+                    .union(tb_rect);
+            } else if ev.code == KeyCode::Char
+                && (ev.modifiers & KeyEvent::MOD_ALT) != 0
+                && (ev.ascii == b'r' || ev.ascii == b'R')
+            {
+                desktop.reload_theme_file(false);
+                desktop.show_toast("Theme reloaded from config", desktop.tone_color(Tone::Positive));
+                damage = DirtyRect::full(sw, sh);
+            } else if ev.code == KeyCode::Char
+                && (ev.modifiers & KeyEvent::MOD_ALT) != 0
+                && (ev.ascii == b'w' || ev.ascii == b'W')
+            {
+                desktop.wallpaper_idx = (desktop.wallpaper_idx + 1) % WALLPAPER_PRESETS.len();
+                desktop.save_appearance();
+                desktop.show_toast(
+                    wallpaper_toast(desktop.wallpaper_idx),
+                    desktop.tone_color(Tone::Accent),
+                );
+                damage = DirtyRect::full(sw, sh);
+            } else if ev.code == KeyCode::Char
+                && (ev.modifiers & KeyEvent::MOD_ALT) != 0
+                && (ev.ascii == b'm' || ev.ascii == b'M')
+            {
+                let pf = desktop.focused;
+                desktop.raise_window(1);
+                damage = damage
+                    .union(desktop.windows[pf].bounds_with_shadow())
+                    .union(desktop.windows[1].bounds_with_shadow().expand(26))
+                    .union(tb_rect);
+            } else if ev.code == KeyCode::Char
+                && (ev.modifiers & KeyEvent::MOD_ALT) != 0
+                && (ev.ascii == b'x' || ev.ascii == b'X')
+            {
+                let fi = desktop.focused;
+                if desktop.windows[fi].is_visible() {
+                    let old_b = desktop.windows[fi].bounds_with_shadow();
+                    desktop.toggle_maximize(fi, sw, sh);
+                    let new_b = desktop.windows[fi].bounds_with_shadow();
+                    damage = damage.union(old_b).union(new_b).union(tb_rect);
+                }
+            } else if ev.code == KeyCode::Char
+                && (ev.modifiers & KeyEvent::MOD_ALT) != 0
+                && (ev.ascii == b's' || ev.ascii == b'S')
+            {
+                let pf = desktop.focused;
+                desktop.raise_window(9);
+                damage = damage
+                    .union(desktop.windows[pf].bounds_with_shadow())
+                    .union(desktop.windows[9].bounds_with_shadow().expand(26))
+                    .union(tb_rect);
+            } else if ev.code == KeyCode::Char
+                && (ev.modifiers & KeyEvent::MOD_ALT) != 0
+                && (ev.ascii == b'c' || ev.ascii == b'C')
+            {
+                let pf = desktop.focused;
+                desktop.raise_window(10);
+                damage = damage
+                    .union(desktop.windows[pf].bounds_with_shadow())
+                    .union(desktop.windows[10].bounds_with_shadow().expand(26))
+                    .union(tb_rect);
+            } else if ev.code == KeyCode::Char
+                && (ev.modifiers & KeyEvent::MOD_ALT) != 0
+                && (ev.ascii == b'u' || ev.ascii == b'U')
+            {
+                let pf = desktop.focused;
+                desktop.raise_window(11);
+                damage = damage
+                    .union(desktop.windows[pf].bounds_with_shadow())
+                    .union(desktop.windows[11].bounds_with_shadow().expand(26))
                     .union(tb_rect);
             } else if ev.code == KeyCode::Tab && (ev.modifiers & KeyEvent::MOD_ALT) != 0 {
                 // Cycle through open windows only (restores minimized ones)
@@ -3742,7 +4345,7 @@ pub extern "sysv64" fn _start(_arg: u64) -> ! {
                     desktop.raise_window(next);
                     damage = damage
                         .union(desktop.windows[prev].bounds_with_shadow())
-                        .union(desktop.windows[next].bounds_with_shadow())
+                        .union(desktop.windows[next].bounds_with_shadow().expand(26))
                         .union(tb_rect);
                 }
             } else if desktop.focused == 4 && desktop.windows[4].is_visible() {
@@ -3753,9 +4356,14 @@ pub extern "sysv64" fn _start(_arg: u64) -> ! {
                 if calc.handle_key(ev) {
                     damage = damage.union(desktop.windows[5].bounds_with_shadow());
                 }
+            } else if desktop.focused == 11 && desktop.windows[11].is_visible() {
+                if converter_app().handle_key(ev) {
+                    damage = damage.union(desktop.windows[11].bounds_with_shadow());
+                }
             } else if desktop.focused == 7 && desktop.windows[7].is_visible() {
                 let gw = desktop.windows[7].w - 28;
-                let (changed, meta) = games.handle_key_event(ev, gw);
+                let gh = desktop.windows[7].h - TITLEBAR_H - 20;
+                let (changed, meta) = games.handle_key_event(ev, gw, gh);
                 if let Some((title, accent)) = meta {
                     desktop.windows[7].title = title;
                     desktop.windows[7].accent = accent;
@@ -3783,10 +4391,20 @@ pub extern "sysv64" fn _start(_arg: u64) -> ! {
             damage = DirtyRect::full(sw, sh);
         }
 
-        // Sync live theme mode, accent color and transparency state
+        // Sync live centralized UI style, theme mode, accent color, wallpaper, cursor & transparency
         if let Some(ref mut c) = comp {
+            if *c.style() != desktop.style {
+                c.set_style(desktop.style);
+                damage = DirtyRect::full(sw, sh);
+            }
             if c.set_theme(desktop.theme_mode, desktop.accent_idx) {
                 damage = DirtyRect::full(sw, sh);
+            }
+            if c.set_wallpaper(desktop.wallpaper_idx) {
+                damage = DirtyRect::full(sw, sh);
+            }
+            if c.set_cursor_shape(desktop.cursor_shape()) && damage.is_empty() && !desktop.has_active_animations() {
+                c.move_cursor_fast(desktop.mouse.x, desktop.mouse.y);
             }
             if c.sync_gpu_state(&tel.gpu) {
                 damage = DirtyRect::full(sw, sh);
@@ -3794,14 +4412,21 @@ pub extern "sysv64" fn _start(_arg: u64) -> ! {
         }
 
         let now = sys::clock_monotonic();
-        // Game loop only runs while a game is launched and its window is visible
+
+        // Advance 60 FPS popup, window & toast animations
+        let anim_dirty = desktop.tick_animations(now, sw, sh);
+        if !anim_dirty.is_empty() {
+            damage = damage.union(anim_dirty);
+        }
+
+        // Game loop only runs while an active realtime game is launched and its window is visible
         let mut game_only_dirty = false;
-        let game_playing = desktop.windows[7].is_visible() && !games.in_hub;
+        let game_playing = desktop.windows[7].is_visible() && games.needs_realtime_tick();
         let hz = (tel.gpu.refresh_hz as u64).clamp(60, 144);
         let game_interval_ns = if matches!(games.active, GameTab::Velocity3D | GameTab::TheftRun) {
             1_000_000_000 / hz // Sync Zirv3D v2 AAA pacing to display refresh (60..144 Hz)
         } else {
-            35_000_000 // ~28 FPS target for 2D games
+            32_000_000 // ~30 FPS target for 2D arcade games
         };
         if game_playing && now.saturating_sub(last_game_ns) >= game_interval_ns {
             last_game_ns = now;
@@ -3823,6 +4448,10 @@ pub extern "sysv64" fn _start(_arg: u64) -> ! {
         if now.saturating_sub(last_refresh_ns) >= 1_000_000_000 {
             last_refresh_ns = now;
             tel.refresh();
+            calendar_app().sync_rtc(&tel.rtc);
+            if desktop.windows[9].is_visible() {
+                security_app().refresh();
+            }
             let open_n = desktop.windows.iter().filter(|w| w.open).count();
             taskmgr.record_sample(&tel.sys, &tel.net, open_n, game_playing);
             if let Some(ref mut c) = comp {
@@ -3831,13 +4460,13 @@ pub extern "sysv64" fn _start(_arg: u64) -> ! {
                 }
             }
             damage = damage.union(DirtyRect::new(0, sh - TASKBAR_H, sw, TASKBAR_H));
-            for &idx in &[1usize, 3, 6] {
+            for &idx in &[1usize, 3, 6, 9, 10] {
                 if desktop.windows[idx].is_visible() {
                     damage = damage.union(desktop.windows[idx].bounds_with_shadow());
                 }
             }
             if desktop.audio_flyout {
-                damage = damage.union(desktop.audio_flyout_rect(sw, sh).expand(8));
+                damage = damage.union(desktop.audio_flyout_rect(sw, sh).expand(24));
             }
         }
 
@@ -3867,6 +4496,8 @@ pub extern "sysv64" fn _start(_arg: u64) -> ! {
 
         if game_playing {
             sys::thread_sleep(2_000_000);
+        } else if desktop.has_active_animations() {
+            sys::thread_sleep(10_000_000);
         } else if active_input || desktop.drag != DragState::None {
             sys::thread_sleep(8_000_000);
         } else {

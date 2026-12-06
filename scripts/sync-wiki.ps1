@@ -22,6 +22,7 @@ foreach ($old in $Obsolete) {
 $DocsMap = [ordered]@{
     "docs\getting-started.md"        = "Getting-Started.md"
     "docs\user-guide.md"             = "User-Guide.md"
+    "docs\zirvsdk-guide.md"          = "ZirvSDK-and-UI-Architecture.md"
     "docs\developer-guide.md"        = "Developer-and-Kernel-Manual.md"
     "docs\architecture-reference.md" = "Architecture-and-Syscall-ABI.md"
     "docs\zirvfs-guide.md"           = "ZirvFS-and-Disk-Administration.md"
@@ -34,6 +35,7 @@ $DocsMap = [ordered]@{
 $LinkRewrites = [ordered]@{
     "getting-started.md"        = "Getting-Started"
     "user-guide.md"             = "User-Guide"
+    "zirvsdk-guide.md"          = "ZirvSDK-and-UI-Architecture"
     "developer-guide.md"        = "Developer-and-Kernel-Manual"
     "architecture-reference.md" = "Architecture-and-Syscall-ABI"
     "zirvfs-guide.md"           = "ZirvFS-and-Disk-Administration"

@@ -2,17 +2,17 @@
 (() => {
   const REPO = "gauthamnair2005/ZirvOS";
   const FALLBACK_MANIFEST = {
-    version: "v0.6.0",
-    commit: "f3ff27f",
-    total_bytes: 1909696,
+    version: "v0.7.0",
+    commit: "main",
+    total_bytes: 2150000,
     binaries: {
-      "ZIRVUI.ELF": 964168,
-      "ZIRVIUM.ELF": 670800,
+      "ZIRVUI.ELF": 1190280,
+      "ZIRVIUM.ELF": 698720,
       "ZIRVSHELL.ELF": 233840,
       "INIT.ELF": 30128,
-      "BOOTX64.EFI": 10752,
+      "BOOTX64.EFI": 11776,
     },
-    codebase: { crate_count: 8, rs_files: 98, loc: 42569, external_crates: 0 },
+    codebase: { crate_count: 9, rs_files: 112, loc: 53000, external_crates: 0 },
   };
 
   /* ---------------- Theme Toggle ---------------- */
@@ -58,15 +58,21 @@
     const info = {
       zirvui: {
         title: "ZirvUI Workstation",
-        badges: ["crates/zirv-ui", "Ring-3", "941.6 KiB"],
-        body: "Default desktop environment featuring Executive Light & Dark modes, 6 accents, Start menu, taskbar, Files (ZirvFS), Task Manager, Settings, Notes, Calculator, Clock, and Terminal.",
+        badges: ["crates/zirv-ui", "Ring-3", "12 Apps · 8 Games"],
+        body: "Crystal Glass desktop environment with live 8-way window resizing, titlebar maximize/restore, 9 procedural & scenic nature wallpapers, 12 everyday apps, and an 8-title Game Library.",
         link: "docs.html?doc=user-guide",
       },
+      zirvsdk: {
+        title: "ZirvSDK Centralized UI Framework",
+        badges: ["crates/zirv-sdk", "#![no_std]", "/etc/ui/theme.conf"],
+        body: "Declarative single-source Ui::hit_test + Ui::render application SDK. Developers describe content and semantic intent while ZirvOS centrally governs layout tokens, glass effects, and hot-reloadable themes.",
+        link: "docs.html?doc=zirvsdk-guide",
+      },
       zirvflux: {
-        title: "ZirvFlux Compositor",
-        badges: ["crates/zirv-flux", "Zero-Copy VMO", "Dirty-Rects"],
-        body: "Ring-3 VMO-backed ARGB32 compositor with pre-blurred 1/4-res backdrop sampling, 64-bit span blits, clipped dirty-rectangle presentation, and instant cursor patch restore.",
-        link: "docs.html?doc=developer-guide",
+        title: "ZirvFlux Crystal Glass Compositor",
+        badges: ["crates/zirv-flux", "9 Wallpapers", "60 FPS Eased"],
+        body: "Ring-3 VMO-backed ARGB32 compositor with 2-pass blurred frosted glass, 4 native-HD scenic landscape renderers (Pine Forest, River Valley, Lush Meadow, Alpine Lake), dynamic resize cursors, and pure-black boot splash.",
+        link: "docs.html?doc=zirvsdk-guide",
       },
       zirv3d: {
         title: "Zirv3D v2.0 Engine",

@@ -1,30 +1,45 @@
 # ZirvUI and Graphics Stack
 
-ZirvOS features a zero-dependency Ring-3 graphical stack built on **ZirvFlux** (compositor &amp; theme engine), **Zirv3D v2.0** (SIMD PBR engine), and **ZirvUI** (default workstation desktop).
+ZirvOS `v0.7.0` features a zero-dependency, pure-Rust Ring-3 graphical stack built on **ZirvFlux** (Crystal Glass compositor &amp; scenic wallpaper engine), **ZirvSDK** (centralized declarative UI framework), **Zirv3D v2.0** (SIMD PBR engine), and **ZirvUI** (default workstation desktop).
 
 ---
 
-## 1. ZirvFlux Compositor & Executive Theme (`crates/zirv-flux`)
+## 1. Pure-Black Boot Splash &amp; Dual-Orbital Buffer Progress Circle
 
-- **Revamped Brand Identity:** Unified **ZirvOS Architectural Monogram** rendered cleanly across early kernel bootsplash (`84px`), Welcome/Power screens, Taskbar Start button (`20px`), Start Menu header (`22px`), and Settings → About (`44px`).
-- **Executive Light (Default) &amp; Dark Modes:** Switch instantaneously via `Alt + L` or **Settings → Personalize**. Includes 6 restrained corporate accents: **Navy**, **Slate**, **Forest**, **Teal**, **Amber**, and **Burgundy**.
-- **Low-Resource High-FPS Compositing:** Pre-computes a 1/4-res blurred backdrop VMO once per theme/modeset, clips every frame to tight `DirtyRect` bounds, and restores a `16×18` cursor patch (~1 KiB blit) during pointer movement.
-
----
-
-## 2. ZirvUI Workstation Applications (`crates/zirv-ui`)
-
-| App | Capabilities |
-| :--- | :--- |
-| **Files - ZirvFS** | 3-tab Explorer, Version History/Branch Checkout/Rollback, and SSD Wear + HDD C-LOOK Health &amp; Scrub dashboard |
-| **Task Manager** | Active Ring-3/Ring-0 tasks, real-time CPU/RAM/Network graphs, and PCIe hardware device list |
-| **Settings** | Personalize (Light/Dark, 6 accents, glass toggle), Display (resolution/Hz/brightness/VSync), Sound (Intel HDA), Network, Devices, About |
-| **Terminal** | Full embedded ZirvShell with native pipes and command history |
-| **Notes / Calculator / Clock** | ZirvFS-backed versioned notes, desktop calculator, RTC world clock &amp; stopwatch |
-| **Games Suite** | Zirv3D v2.0 interactive showcase titles (*Neon Velocity 3D*, *Theft Run 3D*, *Snake*, *Brick Breaker*) |
+Both the early kernel splash (`crates/zirvos-kernel/src/drivers/splash.rs`) and Ring-3 handoff splash (`crates/zirv-flux/src/splash.rs`) share identical geometry on a pure `#000000` full-screen canvas:
+- Centered `92×92` **ZirvOS** architectural monogram logo with a subtle luminous rim.
+- Signature **Dual-Orbital Buffer Progress Circle** underneath: precision track ring, progress-filling outer sapphire arc, 72-step smooth tapered luminous outer comet, counter-rotating inner micro-orbital trail, and breathing central diamond core — updated via compact `80×80` partial dirty-rect VRAM blits.
 
 ---
 
-## 3. Zirv3D v2.0 Engine (`crates/zirv-3d`)
+## 2. ZirvFlux Crystal Glass Compositor &amp; 9 Wallpapers (`crates/zirv-flux`)
+
+- **File-Governed Design Language (`/etc/ui/theme.conf`):** Spacing, control heights, animation durations, Crystal Glass diffusion strength, default wallpaper, and semantic status colors are governed centrally and hot-reloadable via `Alt + R` (supporting live `/tmp/ui-theme.conf` overrides). See [[ZirvSDK and UI Architecture]].
+- **Crystal Glass (`ZirvGlass`) Refraction:** Pre-computes a 2-pass blurred 1/4-resolution `frosted` backdrop VMO for O(1) per-pixel frosted glass, diagonal crystal reflections, double-bevel rims, 3-layer floating shadows, connected 3-button **Minimize | Maximize/Restore | Close** caption pills, and 60 FPS integer cubic ease-out animations.
+- **9 Procedural Wallpapers (Light &amp; Dark Adaptive):**
+  - **4 Native-HD Scenic Natural Landscapes (`scenic.rs`):** **Pine Forest**, **River Valley**, **Lush Meadow**, and **Alpine Lake** (with true pixel-mirrored mountain/sky reflections).
+  - **5 Atmospheric &amp; Crystal Themes:** **Crystal Prism**, **Aurora Veil**, **Sunset Horizon**, **Amethyst Silk**, and **Obsidian Wave**.
+- **Live 8-Way Window Resizing &amp; Maximize / Restore:** Grab any window edge, corner, or the bottom-right resize grip to resize live with dynamic hardware-style resize cursors (`↔`, `↕`, `⤡`, `⤢`); toggle edge-to-edge maximize/restore via the titlebar pill, titlebar double-click, drag-to-unmaximize, or `Alt + X`.
+
+---
+
+## 3. ZirvUI Workstation Applications (`crates/zirv-ui` + `crates/zirv-sdk`)
+
+| App | Shortcut | Capabilities |
+| :--- | :---: | :--- |
+| **Files** | `Alt + F` | Clean 2-tab personal file manager (*My Files* &amp; *Saved Copies*) with live preview, save copy &amp; one-click restore |
+| **Security** | `Alt + S` | Everyday safety status dashboard (*System Protection*, *Safe Storage*, *Safe Startup*) + **Run Safety Check** |
+| **Settings** | `Alt + E` | *Personalize* (Light/Dark, 3×3 9-wallpaper visual gallery, 6 accents, Crystal Glass, Reload Theme), *Display*, *Sound*, *Network*, *Devices*, *About* |
+| **Task Manager** | `Alt + M` | Unified ZirvSDK *Apps* (close open apps cleanly), *Performance* (live CPU/RAM/Network sparklines), and *Devices* |
+| **Paint Studio** | `Alt + P` | Interactive drawing canvas with brush sizes, palette swatches &amp; clear action |
+| **Calendar** | `Alt + C` | Interactive RTC-synced month calendar with today highlight &amp; month navigation |
+| **Unit Converter** | `Alt + U` | Instant Temperature, Length, Weight, and Data size conversions |
+| **Notes / Calculator / Clock** | — | Persistent saved notes, desktop calculator, live wall clock &amp; stopwatch |
+| **Terminal** | `Alt + T` | Full embedded **ZirvShell** with native kernel pipes and command history |
+| **Games Library** | `Alt + G` | 8 built-in titles: *Neon Velocity 3D*, *Theft Run 3D*, *Neon Snake*, *Brick Breaker*, *Prism Blocks*, *Crystal 2048*, *Cyber Pong*, *Mine Sweeper* |
+
+---
+
+## 4. Zirv3D v2.0 Engine (`crates/zirv-3d`)
 
 Pure-Rust `#![no_std]` graphics pipeline with inline-ASM **SSE2** span rasterizer &amp; vector math, Cook-Torrance **PBR** (8 dynamic point lights), `16×16` **Hi-Z** early occlusion, mipmapped procedural texture atlas, HDR Bloom + ACES tone mapping, **Auto-DRS**, and **PAT-WC** / **VirtIO-GPU 1.0** presentation.

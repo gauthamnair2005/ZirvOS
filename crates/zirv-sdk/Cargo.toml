@@ -1,0 +1,10 @@
+[package]
+name = "zirv-sdk"
+version.workspace = true
+edition.workspace = true
+description = "ZirvOS Declarative App SDK — Content-first UI framework governed centrally by ZirvFlux and /etc/ui/theme.conf"
+
+[dependencies]
+zirvos-abi = { path = "../zirvos-abi" }
+zirv-shell = { path = "../zirv-shell" }
+zirv-flux = { path = "../zirv-flux" }

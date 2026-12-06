@@ -13,9 +13,10 @@ This standalone architecture manual documents the **x86_64 UEFI boot handoff**, 
 | `crates/zirvos-kernel` | `ZIRVIUM.ELF` | Ring-0 | Frame allocator, 61 TiB heap, UC MMIO arena, SMP, xAPIC-UC/x2APIC, 250 Hz LAPIC, SMAP/SMEP/UMIP, ZirvFS v2.0 + exFAT + tmpfs, ZirvNet v1.0, USB xHCI + Intel I2C-HID + PCIe drivers |
 | `crates/zirvos-init` | `INIT.ELF` | Ring-3 | Boot-time self-test verifying channels, rights attenuation, VMOs, and pipes (loaded from `/bin/init.elf`) |
 | `crates/zirv-shell` | `ZIRVSHELL.ELF` + `lib` | Ring-3 | Non-POSIX structured command interpreter &amp; Ring-3 `sys` syscall wrappers (loaded from `/bin/zirvshell.elf`) |
-| `crates/zirv-flux` | `lib` | Ring-3 | VMO-backed ARGB32 compositor, Executive Light/Dark theme engine, dirty-rect blitter |
+| `crates/zirv-flux` | `lib` | Ring-3 | VMO-backed Crystal Glass compositor, `/etc/ui/theme.conf` style engine, 9 procedural &amp; HD scenic wallpapers, dynamic cursors, pure-black boot splash |
+| `crates/zirv-sdk` | `lib` | Ring-3 | Centralized declarative `#![no_std]` application SDK (`Ui::hit_test` + `Ui::render` single-source layout &amp; semantic intents) |
 | `crates/zirv-3d` | `lib` | Ring-3 | Inline-ASM SSE2 PBR rasterizer, 16×16 Hi-Z, mipmapped texture atlas, HDR Bloom, Auto-DRS |
-| `crates/zirv-ui` | `ZIRVUI.ELF` | Ring-3 | Default workstation desktop, window manager, Files (ZirvFS), Task Manager, Settings, Apps (loaded from `/bin/zirvui.elf`) |
+| `crates/zirv-ui` | `ZIRVUI.ELF` | Ring-3 | Default desktop environment, live-resizing window manager, 12 built-in apps &amp; 8 games (loaded from `/bin/zirvui.elf`) |
 
 ---
 

@@ -389,7 +389,7 @@ def build_bootable_uefi_iso(esp_img: bytes, out_iso: Path) -> None:
 
 def main() -> None:
     profile = sys.argv[1] if len(sys.argv) > 1 else "release"
-    tag = sys.argv[2] if len(sys.argv) > 2 else "v0.6.0"
+    tag = sys.argv[2] if len(sys.argv) > 2 else "v0.7.0"
     repo = Path(__file__).resolve().parent.parent
     esp = repo / "build" / "esp"
     dist = repo / "build" / "dist"
@@ -425,10 +425,36 @@ def main() -> None:
         "Mounts: / (ZirvFS-RO), /tmp & /run (RAM tmpfs), /mnt/* (ZirvFS v2.0 or exFAT)\n"
     ).encode("utf-8")
 
+    ui_theme_conf = (
+        "# ZirvOS Centralized UI Design Language Governance (/etc/ui/theme.conf)\n"
+        "# Governed by ZirvFlux + ZirvSDK: upgrading this file updates every OS & SDK app automatically.\n"
+        "ui.theme = light\n"
+        "ui.accent = navy\n"
+        "ui.wallpaper = crystal\n"
+        "ui.glass.strength = 205\n"
+        "ui.spacing.sm = 6\n"
+        "ui.spacing.md = 10\n"
+        "ui.spacing.lg = 14\n"
+        "ui.card.pad = 12\n"
+        "ui.control.button_h = 32\n"
+        "ui.control.tab_h = 30\n"
+        "ui.control.row_h = 28\n"
+        "ui.anim.popup_ms = 185\n"
+        "ui.anim.window_ms = 175\n"
+        "ui.color.positive.light = #059669\n"
+        "ui.color.positive.dark  = #34D399\n"
+        "ui.color.caution.light  = #B45309\n"
+        "ui.color.caution.dark   = #F59E0B\n"
+        "ui.color.danger.light   = #DC2626\n"
+        "ui.color.danger.dark    = #F87171\n"
+        "ui.color.info.light     = #0284C7\n"
+        "ui.color.info.dark      = #38BDF8\n"
+    ).encode("utf-8")
+
     rootfs_out = esp / "boot" / "rootfs.zirvfs"
     merkle_out = esp / "boot" / "rootfs.sha256"
     merkle_hex = build_zirvfs_root_image(
-        ["bin", "etc", "usr", "usr/share"],
+        ["bin", "etc", "etc/ui", "usr", "usr/share"],
         [
             ("bin/init.elf", init_elf),
             ("bin/zirvui.elf", ui_elf),
@@ -436,6 +462,7 @@ def main() -> None:
             ("etc/os-release", os_release),
             ("etc/fstab", fstab),
             ("etc/security.conf", sec_conf),
+            ("etc/ui/theme.conf", ui_theme_conf),
             ("usr/share/README.txt", readme),
         ],
         rootfs_out,

@@ -2,7 +2,7 @@
 # Pure PowerShell 5.1 / .NET — Zero external tools (no xorriso / mkisofs / python required!)
 param(
     [string]$ProfileDir = "release",
-    [string]$Tag = "v0.6.0"
+    [string]$Tag = "v0.7.0"
 )
 
 $ErrorActionPreference = "Stop"
@@ -684,7 +684,33 @@ Try in ZirvShell:
   sec status | sec audit | sec verify
 "@
 
-$dirs = @("bin", "etc", "usr", "usr/share")
+$uiThemeConf = @"
+# ZirvOS Centralized UI Design Language Governance (/etc/ui/theme.conf)
+# Governed by ZirvFlux + ZirvSDK: upgrading this file updates every OS & SDK app automatically.
+ui.theme = light
+ui.accent = navy
+ui.wallpaper = crystal
+ui.glass.strength = 205
+ui.spacing.sm = 6
+ui.spacing.md = 10
+ui.spacing.lg = 14
+ui.card.pad = 12
+ui.control.button_h = 32
+ui.control.tab_h = 30
+ui.control.row_h = 28
+ui.anim.popup_ms = 185
+ui.anim.window_ms = 175
+ui.color.positive.light = #059669
+ui.color.positive.dark  = #34D399
+ui.color.caution.light  = #B45309
+ui.color.caution.dark   = #F59E0B
+ui.color.danger.light   = #DC2626
+ui.color.danger.dark    = #F87171
+ui.color.info.light     = #0284C7
+ui.color.info.dark      = #38BDF8
+"@
+
+$dirs = @("bin", "etc", "etc/ui", "usr", "usr/share")
 $filePaths = @(
     "bin/init.elf",
     "bin/zirvui.elf",
@@ -692,6 +718,7 @@ $filePaths = @(
     "etc/os-release",
     "etc/fstab",
     "etc/security.conf",
+    "etc/ui/theme.conf",
     "usr/share/README.txt"
 )
 $fileDatas = [byte[][]]@(
@@ -701,6 +728,7 @@ $fileDatas = [byte[][]]@(
     [System.Text.Encoding]::UTF8.GetBytes($osRelease),
     [System.Text.Encoding]::UTF8.GetBytes($fstab),
     [System.Text.Encoding]::UTF8.GetBytes($secConf),
+    [System.Text.Encoding]::UTF8.GetBytes($uiThemeConf),
     [System.Text.Encoding]::UTF8.GetBytes($readmeTxt)
 )
 

@@ -1,6 +1,6 @@
 # Security Policy & Notices
 
-**ZirvOS** (**Zirvium Kernel**, **ZirvFS v2.0**, **ZirvNet v1.0**, **ZirvFlux**, **Zirv3D v2.0**, **ZirvShell**, and **ZirvUI Workstation**) is an experimental, non-POSIX, capability-based x86_64 operating system written from scratch in 100% pure Rust with **0 external crates**. We treat Ring-0/Ring-3 isolation, hardware memory protection (`SMEP`/`SMAP`/`NXE`/`UMIP`), capability enforcement, authenticated storage encryption, sealed read-only boot verification, network parser safety, and supply-chain verifiability as first-class engineering requirements.
+**ZirvOS** (**Zirvium Kernel**, **ZirvFS v2.0**, **ZirvNet v1.0**, **ZirvFlux**, **ZirvSDK**, **Zirv3D v2.0**, **ZirvShell**, and **ZirvUI Workstation**) is an experimental, non-POSIX, capability-based x86_64 operating system written from scratch in 100% pure Rust with **0 external crates**. We treat Ring-0/Ring-3 isolation, hardware memory protection (`SMEP`/`SMAP`/`NXE`/`UMIP`), capability enforcement, authenticated storage encryption, sealed read-only boot verification, network parser safety, and supply-chain verifiability as first-class engineering requirements.
 
 ---
 
@@ -10,9 +10,9 @@ Security fixes land on `main` and are published automatically via GitHub Actions
 
 | Version | Status | Security Support |
 | :--- | :---: | :--- |
-| **`v0.6.x`** (current `main`) | :white_check_mark: Active | Full security patches, `CR4.SMAP`, RFC 8439 ChaCha20-Poly1305 AEAD, Sealed RO RootFS Merkle verify, CodeQL (`security-extended`), zero-crate audit |
-| **`v0.5.x`** | :white_check_mark: Maintenance | Critical Ring-0, ZirvFS, and ZirvNet fixes backported via upgrade to latest `main` |
-| **`<= v0.4.x`** | :x: End of Life | Upgrade to the [latest release](https://github.com/gauthamnair2005/ZirvOS/releases/latest) |
+| **`v0.7.x`** (current `main`) | :white_check_mark: Active | Full security patches, `CR4.SMAP`, RFC 8439 ChaCha20-Poly1305 AEAD, Sealed RO RootFS Merkle verify, centralized UI governance, CodeQL (`security-extended`), zero-crate audit |
+| **`v0.6.x`** | :white_check_mark: Maintenance | Critical Ring-0, ZirvFS v2.0, and ZirvNet fixes backported via upgrade to latest `main` |
+| **`<= v0.5.x`** | :x: End of Life | Upgrade to the [latest release](https://github.com/gauthamnair2005/ZirvOS/releases/latest) |
 
 ---
 

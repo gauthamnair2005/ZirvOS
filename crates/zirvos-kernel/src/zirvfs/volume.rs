@@ -468,17 +468,17 @@ impl ZirvFsVolume {
             vol.mkdir_inner("docs")?;
             vol.write_file_inner(
                 "welcome.txt",
-                b"Welcome to ZirvFS v2.0!\n\nThis volume persists all files, versions, commits & branches to disk with:\n- On-disk ZIRVMET1 metadata checkpoints + 4-way CRC32C Uberblock ring\n- Optional RFC 8439 ChaCha20-Poly1305 AEAD block encryption\n- Cross-zone Mirror2 / 3+1 XOR Parity self-healing & SHA-256 Merkle root\n- Per-file READ_ONLY / IMMUTABLE (WORM) protection & SSD/HDD tuning\n",
+                b"Welcome to ZirvOS!\n\nThis is your personal Files folder.\n\n- Click New File to create a document anytime.\n- Click Save Copy to keep an earlier version of a file.\n- Open Saved Copies to restore any previous version with one click.\n",
             )?;
             vol.write_file_inner(
-                "system.cfg",
-                b"fs=ZirvFS-2.0\npersistence=ZIRVMET1\ncow=enabled\nsecurity=ChaCha20-Poly1305+SHA256+CRC32C\n",
+                "preferences.txt",
+                b"desktop=ZirvOS\nappearance=Crystal Glass\nautomatic_backups=on\n",
             )?;
             vol.write_file_inner(
-                "docs/zirvfs_guide.txt",
-                b"ZirvFS v2.0 Commands:\n  mount / df / ls / /tmp /mnt/...\n  mkfs.zirvfs sata0 corpdata parity hdd --encrypt mysecret\n  mkfs.exfat sata1 EXFATDRV\n  fs lock / fs unlock <pass> / fs protect <file> immutable\n  sec status / sec audit / sec verify\n",
+                "docs/getting_started.txt",
+                b"Getting Started with ZirvOS:\n\n- Press Esc or click ZirvOS to open the app menu.\n- Press Alt+L anytime to switch Light and Dark mode.\n- Open Settings to personalize colors, display, and sound.\n- Open Games to play 8 built-in titles.\n",
             )?;
-            let _ = vol.commit_inner("Initial ZirvFS v2.0 volume snapshot")?;
+            let _ = vol.commit_inner("Initial backup")?;
         } else {
             let _ = vol.flush_txg_and_uberblock()?;
         }

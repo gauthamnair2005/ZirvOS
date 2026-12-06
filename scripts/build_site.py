@@ -25,7 +25,8 @@ OUT_DIR = REPO_ROOT / "_site"
 DOC_SPECS = [
     ("getting-started", "Getting Started & Troubleshooting", REPO_ROOT / "docs" / "getting-started.md"),
     ("user-guide", "User Guide", REPO_ROOT / "docs" / "user-guide.md"),
-    ("zirvfs-guide", "ZirvFS v1.0 & Disk Admin Manual", REPO_ROOT / "docs" / "zirvfs-guide.md"),
+    ("zirvsdk-guide", "ZirvSDK & Crystal Glass UI Architecture", REPO_ROOT / "docs" / "zirvsdk-guide.md"),
+    ("zirvfs-guide", "ZirvFS v2.0 & Disk Admin Manual", REPO_ROOT / "docs" / "zirvfs-guide.md"),
     ("zirvnet-guide", "ZirvNet v1.0 Networking Manual", REPO_ROOT / "docs" / "zirvnet-guide.md"),
     ("zirvshell-reference", "ZirvShell Command Reference", REPO_ROOT / "docs" / "zirvshell-reference.md"),
     ("architecture-reference", "Architecture & Syscall ABI Reference", REPO_ROOT / "docs" / "architecture-reference.md"),
@@ -65,6 +66,7 @@ def render_inline(text: str) -> str:
         for slug, fname in (
             ("getting-started", "getting-started.md"),
             ("user-guide", "user-guide.md"),
+            ("zirvsdk-guide", "zirvsdk-guide.md"),
             ("zirvfs-guide", "zirvfs-guide.md"),
             ("zirvnet-guide", "zirvnet-guide.md"),
             ("zirvshell-reference", "zirvshell-reference.md"),

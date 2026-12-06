@@ -1,0 +1,890 @@
+//! Centralized OS-Governed Declarative UI Builder (`Ui`).
+//!
+//! Apps call high-level semantic methods (`page_header`, `tabs`, `status_banner`, `card`,
+//! `button_row`, `list_row`, `status_pills`, `progress`, `chip_grid`, `split_h`, `canvas`).
+//! The exact same `view(ui)` closure drives BOTH hit-testing (`Ui::hit_test`) and Crystal Glass
+//! rendering (`Ui::render`) using `UiStyleSpec` tokens loaded from `/etc/ui/theme.conf`.
+
+use zirv_flux::{
+    blend_rgb_fast, font_mono_14, font_ui_15, font_ui_28, FluxCompositor, IconId, ThemePalette,
+    UiStyleSpec, ACCENT_PRESETS, WALLPAPER_PRESETS,
+};
+
+/// Opaque interactive widget identifier returned on hover and click.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct WidgetId(pub usize);
+
+/// Logical screen rectangle allocated by the ZirvOS layout engine.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Rect {
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+}
+
+impl Rect {
+    #[inline]
+    pub const fn new(x: i32, y: i32, w: i32, h: i32) -> Self {
+        Self { x, y, w, h }
+    }
+
+    #[inline]
+    pub const fn contains(&self, px: i32, py: i32) -> bool {
+        px >= self.x && px < self.x + self.w && py >= self.y && py < self.y + self.h
+    }
+}
+
+/// Semantic visual intent resolved centrally by the OS `ThemePalette` & `UiStyleSpec`.
+/// App developers NEVER specify raw RGB hex colors.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Tone {
+    Neutral,
+    Secondary,
+    Muted,
+    Accent,
+    Positive,
+    Caution,
+    Danger,
+    Info,
+}
+
+/// Semantic button hierarchy governed centrally by ZirvOS.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ButtonKind {
+    Primary,
+    Secondary,
+    Subtle,
+    Positive,
+    Danger,
+}
+
+enum UiBackend<'a> {
+    Render {
+        comp: &'a mut FluxCompositor,
+        hovered: Option<WidgetId>,
+    },
+    HitTest {
+        px: i32,
+        py: i32,
+        hit: Option<WidgetId>,
+    },
+}
+
+/// Declarative UI surface passed to every app's `view(&self, ui: &mut Ui)` method.
+pub struct Ui<'a> {
+    backend: UiBackend<'a>,
+    style: UiStyleSpec,
+    x: i32,
+    y: i32,
+    w: i32,
+    bottom: i32,
+}
+
+impl<'a> Ui<'a> {
+    /// Render a declarative `view` closure using the active OS compositor, palette, and style tokens.
+    pub fn render(
+        comp: &'a mut FluxCompositor,
+        bounds: Rect,
+        hovered: Option<WidgetId>,
+        build: impl FnOnce(&mut Ui),
+    ) {
+        let style = *comp.style();
+        let mut ui = Ui {
+            backend: UiBackend::Render { comp, hovered },
+            style,
+            x: bounds.x,
+            y: bounds.y,
+            w: bounds.w.max(0),
+            bottom: bounds.y + bounds.h.max(0),
+        };
+        build(&mut ui);
+    }
+
+    /// Run the exact same declarative `view` closure in zero-draw Hit-Test mode to locate
+    /// which `WidgetId` (if any) sits under screen coordinate `(px, py)`.
+    pub fn hit_test(
+        style: &UiStyleSpec,
+        bounds: Rect,
+        px: i32,
+        py: i32,
+        build: impl FnOnce(&mut Ui),
+    ) -> Option<WidgetId> {
+        let mut ui = Ui {
+            backend: UiBackend::HitTest { px, py, hit: None },
+            style: *style,
+            x: bounds.x,
+            y: bounds.y,
+            w: bounds.w.max(0),
+            bottom: bounds.y + bounds.h.max(0),
+        };
+        build(&mut ui);
+        match ui.backend {
+            UiBackend::HitTest { hit, .. } => hit,
+            UiBackend::Render { .. } => None,
+        }
+    }
+
+    #[inline]
+    pub fn style(&self) -> UiStyleSpec {
+        self.style
+    }
+
+    #[inline]
+    pub fn width(&self) -> i32 {
+        self.w
+    }
+
+    #[inline]
+    pub fn remaining_height(&self) -> i32 {
+        (self.bottom - self.y).max(0)
+    }
+
+    #[inline]
+    pub fn cursor_rect(&self, h: i32) -> Rect {
+        Rect::new(self.x, self.y, self.w, h.max(0))
+    }
+
+    fn register_hit(&mut self, id: WidgetId, rect: Rect) {
+        if let UiBackend::HitTest { px, py, ref mut hit } = self.backend {
+            if rect.contains(px, py) {
+                *hit = Some(id);
+            }
+        }
+    }
+
+    #[inline]
+    fn resolve_tone(pal: &ThemePalette, tone: Tone) -> u32 {
+        match tone {
+            Tone::Neutral => pal.text_primary,
+            Tone::Secondary => pal.text_secondary,
+            Tone::Muted => pal.text_muted,
+            Tone::Accent => pal.accent,
+            Tone::Positive => pal.positive,
+            Tone::Caution => pal.caution,
+            Tone::Danger => pal.danger,
+            Tone::Info => pal.info,
+        }
+    }
+
+    #[inline]
+    fn resolve_button_accent(pal: &ThemePalette, kind: ButtonKind) -> u32 {
+        match kind {
+            ButtonKind::Primary | ButtonKind::Secondary | ButtonKind::Subtle => pal.accent,
+            ButtonKind::Positive => pal.positive,
+            ButtonKind::Danger => pal.danger,
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Spacing & Dividers
+    // -------------------------------------------------------------------------
+
+    pub fn spacer(&mut self, px: i32) {
+        self.y += px;
+    }
+
+    pub fn space_sm(&mut self) {
+        self.y += self.style.spacing_sm;
+    }
+
+    pub fn space_md(&mut self) {
+        self.y += self.style.spacing_md;
+    }
+
+    pub fn divider(&mut self) {
+        let y = self.y + 3;
+        if let UiBackend::Render { ref mut comp, .. } = self.backend {
+            let pal = comp.palette();
+            comp.fill_rect_alpha(self.x, y, self.w, 1, pal.divider, 170);
+        }
+        self.y += 9;
+    }
+
+    // -------------------------------------------------------------------------
+    // Typography & Headers
+    // -------------------------------------------------------------------------
+
+    pub fn page_header(&mut self, title: &str, subtitle: &str) {
+        if let UiBackend::Render { ref mut comp, .. } = self.backend {
+            let pal = comp.palette();
+            comp.draw_ui_clipped(self.x, self.y + 2, self.x + self.w, title, pal.text_primary);
+            if !subtitle.is_empty() {
+                comp.draw_ui_clipped(self.x, self.y + 23, self.x + self.w, subtitle, pal.text_muted);
+            }
+        }
+        self.y += if subtitle.is_empty() { 26 } else { 46 };
+    }
+
+    pub fn section_title(&mut self, title: &str, tone: Tone) {
+        if let UiBackend::Render { ref mut comp, .. } = self.backend {
+            let pal = comp.palette();
+            let col = Self::resolve_tone(&pal, tone);
+            comp.draw_ui_clipped(self.x, self.y, self.x + self.w, title, col);
+        }
+        self.y += 22;
+    }
+
+    pub fn heading(&mut self, text: &str, tone: Tone) {
+        if let UiBackend::Render { ref mut comp, .. } = self.backend {
+            let pal = comp.palette();
+            let col = Self::resolve_tone(&pal, tone);
+            comp.draw_heading(self.x, self.y, text, col);
+        }
+        self.y += 32;
+    }
+
+    pub fn heading_centered(&mut self, text: &str, tone: Tone) {
+        if let UiBackend::Render { ref mut comp, .. } = self.backend {
+            let pal = comp.palette();
+            let col = Self::resolve_tone(&pal, tone);
+            let tw = font_ui_28().measure_str(text);
+            comp.draw_heading(self.x + (self.w - tw) / 2, self.y, text, col);
+        }
+        self.y += 34;
+    }
+
+    pub fn heading_right(&mut self, text: &str, tone: Tone) {
+        if let UiBackend::Render { ref mut comp, .. } = self.backend {
+            let pal = comp.palette();
+            let col = Self::resolve_tone(&pal, tone);
+            let tw = font_ui_28().measure_str(text);
+            comp.draw_heading((self.x + self.w - tw).max(self.x), self.y, text, col);
+        }
+        self.y += 32;
+    }
+
+    pub fn text(&mut self, text: &str, tone: Tone) {
+        if let UiBackend::Render { ref mut comp, .. } = self.backend {
+            let pal = comp.palette();
+            let col = Self::resolve_tone(&pal, tone);
+            comp.draw_ui_clipped(self.x, self.y, self.x + self.w, text, col);
+        }
+        self.y += 20;
+    }
+
+    pub fn text_centered(&mut self, text: &str, tone: Tone) {
+        if let UiBackend::Render { ref mut comp, .. } = self.backend {
+            let pal = comp.palette();
+            let col = Self::resolve_tone(&pal, tone);
+            let tw = font_ui_15().measure_str(text);
+            comp.draw_ui(self.x + (self.w - tw) / 2, self.y, text, col);
+        }
+        self.y += 20;
+    }
+
+    pub fn text_right(&mut self, text: &str, tone: Tone) {
+        if let UiBackend::Render { ref mut comp, .. } = self.backend {
+            let pal = comp.palette();
+            let col = Self::resolve_tone(&pal, tone);
+            let tw = font_ui_15().measure_str(text);
+            comp.draw_ui((self.x + self.w - tw).max(self.x), self.y, text, col);
+        }
+        self.y += 20;
+    }
+
+    pub fn mono_line(&mut self, text: &str, tone: Tone) {
+        if let UiBackend::Render { ref mut comp, .. } = self.backend {
+            let pal = comp.palette();
+            let col = Self::resolve_tone(&pal, tone);
+            comp.draw_font_text(&font_mono_14(), self.x, self.y, self.x + self.w, text, col);
+        }
+        self.y += 20;
+    }
+
+    pub fn text_lines(&mut self, text: &str, max_lines: usize, tone: Tone) {
+        let mut drawn = 0usize;
+        if let UiBackend::Render { ref mut comp, .. } = self.backend {
+            let pal = comp.palette();
+            let col = Self::resolve_tone(&pal, tone);
+            for line in text.lines() {
+                if drawn >= max_lines {
+                    break;
+                }
+                comp.draw_ui_clipped(self.x, self.y + (drawn as i32) * 19, self.x + self.w, line, col);
+                drawn += 1;
+            }
+        } else {
+            for _ in text.lines() {
+                if drawn >= max_lines {
+                    break;
+                }
+                drawn += 1;
+            }
+        }
+        self.y += (drawn.max(1) as i32) * 19;
+    }
+
+    pub fn key_value(&mut self, label: &str, value: &str, value_tone: Tone) {
+        self.key_value_wide(136, label, value, value_tone);
+    }
+
+    pub fn key_value_wide(&mut self, label_w: i32, label: &str, value: &str, value_tone: Tone) {
+        if let UiBackend::Render { ref mut comp, .. } = self.backend {
+            let pal = comp.palette();
+            let col = Self::resolve_tone(&pal, value_tone);
+            comp.draw_ui_clipped(self.x, self.y, self.x + label_w - 6, label, pal.text_muted);
+            comp.draw_ui_clipped(self.x + label_w, self.y, self.x + self.w, value, col);
+        }
+        self.y += 24;
+    }
+
+    // -------------------------------------------------------------------------
+    // Navigation Tabs & Sidebars
+    // -------------------------------------------------------------------------
+
+    pub fn tabs(&mut self, labels: &[&str], active_idx: usize, base_id: usize) {
+        self.tabs_with_caption(labels, active_idx, base_id, "");
+    }
+
+    pub fn tabs_with_caption(
+        &mut self,
+        labels: &[&str],
+        active_idx: usize,
+        base_id: usize,
+        right_caption: &str,
+    ) {
+        let th = self.style.tab_h;
+        let gap = self.style.spacing_sm;
+        let mut cx = self.x;
+        let f = font_ui_15();
+        for (i, &lbl) in labels.iter().enumerate() {
+            let bw = (f.measure_str(lbl) + 30).clamp(92, 168);
+            let rect = Rect::new(cx, self.y, bw, th);
+            let id = WidgetId(base_id + i);
+            self.register_hit(id, rect);
+            if let UiBackend::Render { ref mut comp, hovered } = self.backend {
+                let pal = comp.palette();
+                let active = i == active_idx;
+                let hov = hovered == Some(id);
+                comp.draw_glass_button(rect.x, rect.y, rect.w, rect.h, pal.btn_base, pal.accent, active, hov);
+                let tw = f.measure_str(lbl);
+                comp.draw_ui(
+                    rect.x + (rect.w - tw) / 2,
+                    rect.y + (rect.h - 16) / 2,
+                    lbl,
+                    if active { 0xFFFFFF } else { pal.text_primary },
+                );
+            }
+            cx += bw + gap;
+        }
+        if !right_caption.is_empty() {
+            if let UiBackend::Render { ref mut comp, .. } = self.backend {
+                let pal = comp.palette();
+                let cw = f.measure_str(right_caption);
+                let rx = (self.x + self.w - cw - 2).max(cx + 8);
+                comp.draw_ui_clipped(rx, self.y + (th - 16) / 2, self.x + self.w, right_caption, pal.text_muted);
+            }
+        }
+        self.y += th + self.style.spacing_md;
+    }
+
+    pub fn sidebar_nav(&mut self, items: &[(IconId, &str)], active_idx: usize, base_id: usize) {
+        let item_h = (self.style.button_h + 4).clamp(34, 42);
+        let gap = self.style.spacing_sm + 2;
+        for (i, &(icon, label)) in items.iter().enumerate() {
+            let rect = Rect::new(self.x, self.y, self.w, item_h);
+            let id = WidgetId(base_id + i);
+            self.register_hit(id, rect);
+            if let UiBackend::Render { ref mut comp, hovered } = self.backend {
+                let pal = comp.palette();
+                let active = i == active_idx;
+                let hov = hovered == Some(id);
+                comp.draw_glass_button(rect.x, rect.y, rect.w, rect.h, pal.btn_base, pal.accent, active, hov);
+                comp.draw_icon_18(
+                    icon,
+                    rect.x + 10,
+                    rect.y + (rect.h - 18) / 2,
+                    if active { 0xFFFFFF } else { pal.accent },
+                );
+                comp.draw_ui_clipped(
+                    rect.x + 34,
+                    rect.y + (rect.h - 16) / 2,
+                    rect.x + rect.w - 6,
+                    label,
+                    if active { 0xFFFFFF } else { pal.text_primary },
+                );
+            }
+            self.y += item_h + gap;
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Cards & Containers
+    // -------------------------------------------------------------------------
+
+    pub fn card(&mut self, height: i32, body: impl FnOnce(&mut Ui)) {
+        self.card_inner(height, None, body);
+    }
+
+    pub fn card_tone(&mut self, height: i32, border_tone: Tone, body: impl FnOnce(&mut Ui)) {
+        self.card_inner(height, Some(border_tone), body);
+    }
+
+    pub fn card_fill(&mut self, body: impl FnOnce(&mut Ui)) {
+        let h = self.remaining_height().max(48);
+        self.card_inner(h, None, body);
+    }
+
+    fn card_inner(&mut self, height: i32, border_tone: Option<Tone>, body: impl FnOnce(&mut Ui)) {
+        let h = height.max(32);
+        let pad = self.style.card_pad;
+        let rect = Rect::new(self.x, self.y, self.w, h);
+        if let UiBackend::Render { ref mut comp, .. } = self.backend {
+            let pal = comp.palette();
+            let border = match border_tone {
+                Some(t) => Self::resolve_tone(&pal, t),
+                None => pal.card_border,
+            };
+            comp.draw_glass_card(rect.x, rect.y, rect.w, rect.h, pal.card_bg, border);
+        }
+        let saved = (self.x, self.y, self.w, self.bottom);
+        self.x = rect.x + pad;
+        self.y = rect.y + pad;
+        self.w = (rect.w - pad * 2).max(0);
+        self.bottom = rect.y + rect.h - pad;
+        body(self);
+        self.x = saved.0;
+        self.w = saved.2;
+        self.bottom = saved.3;
+        self.y = rect.y + rect.h + self.style.spacing_md;
+    }
+
+    pub fn split_h(
+        &mut self,
+        left_pct: i32,
+        height: i32,
+        left: impl FnOnce(&mut Ui),
+        right: impl FnOnce(&mut Ui),
+    ) {
+        let gap = self.style.spacing_md;
+        let lw = ((self.w - gap) * left_pct.clamp(15, 85)) / 100;
+        self.split_fixed_left(lw, height, left, right);
+    }
+
+    pub fn split_fixed_left(
+        &mut self,
+        left_w: i32,
+        height: i32,
+        left: impl FnOnce(&mut Ui),
+        right: impl FnOnce(&mut Ui),
+    ) {
+        let gap = self.style.spacing_md;
+        let lw = left_w.clamp(60, (self.w - gap - 60).max(60));
+        let rw = (self.w - lw - gap).max(60);
+        let h = height.max(40);
+        let saved = (self.x, self.y, self.w, self.bottom);
+
+        // Left column
+        self.x = saved.0;
+        self.y = saved.1;
+        self.w = lw;
+        self.bottom = saved.1 + h;
+        left(self);
+
+        // Right column
+        self.x = saved.0 + lw + gap;
+        self.y = saved.1;
+        self.w = rw;
+        self.bottom = saved.1 + h;
+        right(self);
+
+        self.x = saved.0;
+        self.w = saved.2;
+        self.bottom = saved.3;
+        self.y = saved.1 + h + self.style.spacing_md;
+    }
+
+    // -------------------------------------------------------------------------
+    // Status Banners, Protection Pills & Progress Meters
+    // -------------------------------------------------------------------------
+
+    pub fn status_banner(&mut self, title: &str, detail: &str, tone: Tone) {
+        let h = 66;
+        let rect = Rect::new(self.x, self.y, self.w, h);
+        if let UiBackend::Render { ref mut comp, .. } = self.backend {
+            let pal = comp.palette();
+            let col = Self::resolve_tone(&pal, tone);
+            comp.draw_glass_card(rect.x, rect.y, rect.w, rect.h, pal.card_bg, col);
+            comp.fill_rounded_rect(rect.x + 14, rect.y + 16, 34, 34, col, if pal.is_light { 34 } else { 60 });
+            comp.stroke_rect_alpha(rect.x + 14, rect.y + 16, 34, 34, col, 185);
+            comp.fill_circle_aa(rect.x + 31, rect.y + 33, 7, col, 255);
+            comp.fill_circle_aa(rect.x + 31, rect.y + 33, 3, 0xFFFFFF, 235);
+            comp.draw_ui_clipped(rect.x + 60, rect.y + 14, rect.x + rect.w - 12, title, pal.text_primary);
+            comp.draw_ui_clipped(rect.x + 60, rect.y + 37, rect.x + rect.w - 12, detail, pal.text_muted);
+        }
+        self.y += h + self.style.spacing_md;
+    }
+
+    pub fn status_banner_icon(&mut self, icon: IconId, title: &str, detail: &str, tone: Tone) {
+        let h = 66;
+        let rect = Rect::new(self.x, self.y, self.w, h);
+        if let UiBackend::Render { ref mut comp, .. } = self.backend {
+            let pal = comp.palette();
+            let col = Self::resolve_tone(&pal, tone);
+            comp.draw_glass_card(rect.x, rect.y, rect.w, rect.h, pal.card_bg, col);
+            comp.draw_icon_28(icon, rect.x + 14, rect.y + 18, col);
+            comp.draw_ui_clipped(rect.x + 54, rect.y + 14, rect.x + rect.w - 12, title, pal.text_primary);
+            comp.draw_ui_clipped(rect.x + 54, rect.y + 37, rect.x + rect.w - 12, detail, pal.text_muted);
+        }
+        self.y += h + self.style.spacing_md;
+    }
+
+    pub fn status_pills(&mut self, items: &[(&str, bool)], cols: usize) {
+        if items.is_empty() || cols == 0 {
+            return;
+        }
+        let gap = self.style.spacing_sm + 2;
+        let pill_w = (self.w - gap * (cols as i32 - 1)) / cols as i32;
+        let pill_h = 30;
+        let rows = (items.len() + cols - 1) / cols;
+        if let UiBackend::Render { ref mut comp, .. } = self.backend {
+            let pal = comp.palette();
+            for (i, &(label, ok)) in items.iter().enumerate() {
+                let c = (i % cols) as i32;
+                let r = (i / cols) as i32;
+                let px = self.x + c * (pill_w + gap);
+                let py = self.y + r * (pill_h + gap);
+                let col = if ok { pal.positive } else { pal.caution };
+                comp.fill_rounded_rect(px, py, pill_w, pill_h, col, if pal.is_light { 30 } else { 52 });
+                comp.stroke_rect_alpha(px, py, pill_w, pill_h, col, 168);
+                comp.fill_circle_aa(px + 13, py + pill_h / 2, 4, col, 255);
+                comp.draw_ui_clipped(px + 24, py + 7, px + pill_w - 6, label, pal.text_primary);
+            }
+        }
+        self.y += (rows as i32) * (pill_h + gap);
+    }
+
+    pub fn progress(&mut self, label: &str, value_text: &str, pct: u32, tone: Tone) {
+        if !label.is_empty() {
+            self.section_title(label, Tone::Secondary);
+        }
+        let bh = self.style.progress_h;
+        if let UiBackend::Render { ref mut comp, .. } = self.backend {
+            let pal = comp.palette();
+            let col = Self::resolve_tone(&pal, tone);
+            let bar_w = if value_text.is_empty() { self.w } else { (self.w - 66).max(60) };
+            comp.draw_progress_bar(self.x, self.y + 4, bar_w, bh, pct.clamp(1, 100), col);
+            if !value_text.is_empty() {
+                comp.draw_ui(self.x + self.w - 56, self.y - 1, value_text, pal.text_primary);
+            }
+        }
+        self.y += bh + 14;
+    }
+
+    // -------------------------------------------------------------------------
+    // Buttons, Toggles, Choice Chips, Accent Swatches & List Rows
+    // -------------------------------------------------------------------------
+
+    pub fn button(&mut self, id: WidgetId, label: &str, kind: ButtonKind, active: bool) {
+        self.button_row(&[(id, label, kind, active)]);
+    }
+
+    pub fn button_row(&mut self, items: &[(WidgetId, &str, ButtonKind, bool)]) {
+        self.button_row_h(self.style.button_h, items);
+    }
+
+    pub fn button_row_h(&mut self, height: i32, items: &[(WidgetId, &str, ButtonKind, bool)]) {
+        if items.is_empty() {
+            return;
+        }
+        let gap = self.style.spacing_sm + 2;
+        let bw = (self.w - gap * (items.len() as i32 - 1)) / items.len() as i32;
+        let f = font_ui_15();
+        for (i, &(id, label, kind, active)) in items.iter().enumerate() {
+            let rect = Rect::new(self.x + (i as i32) * (bw + gap), self.y, bw, height);
+            self.register_hit(id, rect);
+            if let UiBackend::Render { ref mut comp, hovered } = self.backend {
+                let pal = comp.palette();
+                let hov = hovered == Some(id);
+                let filled = active || matches!(kind, ButtonKind::Primary);
+                let acc = Self::resolve_button_accent(&pal, kind);
+                let base = if matches!(kind, ButtonKind::Subtle) && !active && !hov {
+                    pal.card_bg
+                } else {
+                    pal.btn_base
+                };
+                comp.draw_glass_button(rect.x, rect.y, rect.w, rect.h, base, acc, filled, hov);
+                let lw = f.measure_str(label);
+                let fg = if filled {
+                    0xFFFFFF
+                } else if matches!(kind, ButtonKind::Danger) {
+                    pal.danger
+                } else {
+                    pal.text_primary
+                };
+                comp.draw_ui(rect.x + (rect.w - lw) / 2, rect.y + (rect.h - 16) / 2, label, fg);
+            }
+        }
+        self.y += height + self.style.spacing_md;
+    }
+
+    pub fn toggle_button(&mut self, id: WidgetId, label: &str, enabled: bool, width: i32) {
+        let h = self.style.button_h + 2;
+        let rect = Rect::new(self.x, self.y, width.min(self.w), h);
+        self.register_hit(id, rect);
+        if let UiBackend::Render { ref mut comp, hovered } = self.backend {
+            let pal = comp.palette();
+            let hov = hovered == Some(id);
+            comp.draw_glass_button(rect.x, rect.y, rect.w, rect.h, pal.btn_base, pal.accent, enabled, hov);
+            let lw = font_ui_15().measure_str(label);
+            comp.draw_ui(
+                rect.x + (rect.w - lw) / 2,
+                rect.y + (rect.h - 16) / 2,
+                label,
+                if enabled { 0xFFFFFF } else { pal.text_primary },
+            );
+        }
+        self.y += h + self.style.spacing_md;
+    }
+
+    pub fn chip_grid(&mut self, items: &[(WidgetId, &str, bool)], cols: usize, tone: Tone) {
+        if items.is_empty() || cols == 0 {
+            return;
+        }
+        let gap = self.style.spacing_sm + 2;
+        let ch = (self.style.button_h - 2).max(26);
+        let cw = (self.w - gap * (cols as i32 - 1)) / cols as i32;
+        let f = font_ui_15();
+        let rows = (items.len() + cols - 1) / cols;
+        for (i, &(id, label, active)) in items.iter().enumerate() {
+            let c = (i % cols) as i32;
+            let r = (i / cols) as i32;
+            let rect = Rect::new(self.x + c * (cw + gap), self.y + r * (ch + gap), cw, ch);
+            self.register_hit(id, rect);
+            if let UiBackend::Render { ref mut comp, hovered } = self.backend {
+                let pal = comp.palette();
+                let acc = Self::resolve_tone(&pal, tone);
+                let hov = hovered == Some(id);
+                comp.draw_glass_button(rect.x, rect.y, rect.w, rect.h, pal.btn_base, acc, active, hov);
+                let lw = f.measure_str(label);
+                comp.draw_ui(
+                    rect.x + (rect.w - lw) / 2,
+                    rect.y + (rect.h - 16) / 2,
+                    label,
+                    if active { 0xFFFFFF } else { pal.text_primary },
+                );
+            }
+        }
+        self.y += (rows as i32) * (ch + gap) + 2;
+    }
+
+    pub fn accent_swatch_grid(&mut self, base_id: usize, selected_idx: usize, cols: usize) {
+        let cols = cols.max(1);
+        let gap = self.style.spacing_sm + 2;
+        let cw = (self.w - gap * (cols as i32 - 1)) / cols as i32;
+        let ch = self.style.button_h.clamp(28, 34);
+        let rows = (ACCENT_PRESETS.len() + cols - 1) / cols;
+        for (i, preset) in ACCENT_PRESETS.iter().enumerate() {
+            let c = (i % cols) as i32;
+            let r = (i / cols) as i32;
+            let rect = Rect::new(self.x + c * (cw + gap), self.y + r * (ch + gap), cw, ch);
+            let id = WidgetId(base_id + i);
+            self.register_hit(id, rect);
+            if let UiBackend::Render { ref mut comp, hovered } = self.backend {
+                let pal = comp.palette();
+                let col = if pal.is_light { preset.light_accent } else { preset.dark_accent };
+                let active = i == selected_idx;
+                let hov = hovered == Some(id);
+                comp.draw_glass_button(rect.x, rect.y, rect.w, rect.h, pal.btn_base, col, active, hov);
+                comp.fill_rounded_rect(rect.x + 10, rect.y + (rect.h - 14) / 2, 14, 14, col, 255);
+                comp.stroke_rect_alpha(rect.x + 10, rect.y + (rect.h - 14) / 2, 14, 14, 0xFFFFFF, 185);
+                comp.draw_ui(
+                    rect.x + 32,
+                    rect.y + (rect.h - 16) / 2,
+                    preset.name,
+                    if active { 0xFFFFFF } else { pal.text_primary },
+                );
+            }
+        }
+        self.y += (rows as i32) * (ch + gap);
+    }
+
+    /// Render a live visual thumbnail grid of ZirvOS curated wallpapers (`WALLPAPER_PRESETS`).
+    /// Scenic nature cards include miniature landscape motifs (pines, winding river, green hills,
+    /// snow-capped alpine peaks) alongside their Light/Dark gradient preview and active badge.
+    pub fn wallpaper_grid(&mut self, base_id: usize, selected_idx: usize, cols: usize) {
+        let cols = cols.max(1);
+        let gap = self.style.spacing_sm + 2;
+        let cw = (self.w - gap * (cols as i32 - 1)) / cols as i32;
+        let ch = if WALLPAPER_PRESETS.len() > 6 { 44 } else { 54 };
+        let rows = (WALLPAPER_PRESETS.len() + cols - 1) / cols;
+        for (i, wp) in WALLPAPER_PRESETS.iter().enumerate() {
+            let c = (i % cols) as i32;
+            let r = (i / cols) as i32;
+            let rect = Rect::new(self.x + c * (cw + gap), self.y + r * (ch + gap), cw, ch);
+            let id = WidgetId(base_id + i);
+            self.register_hit(id, rect);
+            if let UiBackend::Render { ref mut comp, hovered } = self.backend {
+                let pal = comp.palette();
+                let active = i == selected_idx % WALLPAPER_PRESETS.len();
+                let hov = hovered == Some(id);
+                let (c_top, c_mid, c_bot) = if pal.is_light {
+                    (wp.light_top, wp.light_mid, wp.light_bot)
+                } else {
+                    (wp.dark_top, wp.dark_mid, wp.dark_bot)
+                };
+
+                // Mini 3-stop smooth vertical wallpaper preview gradient
+                let inner_x = rect.x + 2;
+                let inner_y = rect.y + 2;
+                let inner_w = (rect.w - 4).max(4);
+                let inner_h = (rect.h - 4).max(4);
+                let strip_h = 18;
+                let art_h = (inner_h - strip_h + 1).max(12);
+                for dy in 0..art_h {
+                    let ty = ((dy * 510) / art_h.max(1)).clamp(0, 510);
+                    let row_col = if ty < 255 {
+                        blend_rgb_fast(c_top, c_mid, ty as u32)
+                    } else {
+                        blend_rgb_fast(c_mid, c_bot, (ty - 255) as u32)
+                    };
+                    comp.fill_rect(inner_x, inner_y + dy, inner_w, 1, row_col);
+                }
+
+                // Miniature scenic landscape silhouette motifs for scenic nature presets
+                let art_bot = inner_y + art_h;
+                match i {
+                    1 => {
+                        // Pine Forest thumbnail: mini sun + evergreen pine silhouettes
+                        comp.fill_circle_aa(inner_x + (inner_w * 74) / 100, inner_y + 7, 5, if pal.is_light { 0xFEF08A } else { 0xBAE6FD }, 175);
+                        let tree_col = if pal.is_light { 0x0F3D2E } else { 0x06201A };
+                        for &(px_pct, th) in &[(14, 15), (26, 12), (42, 10), (62, 12), (82, 16)] {
+                            let tx = inner_x + (inner_w * px_pct) / 100;
+                            for s in 0..th {
+                                let hw = (s * 4) / th.max(1);
+                                comp.fill_rect(tx - hw, art_bot - th + s, hw * 2 + 1, 1, tree_col);
+                            }
+                        }
+                    }
+                    2 => {
+                        // River Valley thumbnail: green banks + winding crystal-blue river
+                        let hill_c = if pal.is_light { 0x22C55E } else { 0x0D4236 };
+                        let riv_c = if pal.is_light { 0x38BDF8 } else { 0x0EA5E9 };
+                        comp.fill_rect(inner_x, art_bot - 11, inner_w, 11, hill_c);
+                        for dy in 0..11 {
+                            let rx = inner_x + inner_w / 2 + ((dy - 5) * 3) / 2;
+                            let rw = 3 + dy * 2;
+                            comp.fill_rect((rx - rw / 2).max(inner_x), art_bot - 11 + dy, rw.min(inner_w), 1, riv_c);
+                        }
+                    }
+                    3 => {
+                        // Lush Meadow thumbnail: bright sun + rolling green layered hills
+                        comp.fill_circle_aa(inner_x + (inner_w * 24) / 100, inner_y + 7, 5, if pal.is_light { 0xFEF08A } else { 0x34D399 }, 195);
+                        comp.fill_rect(inner_x, art_bot - 10, inner_w, 5, if pal.is_light { 0x4ADE80 } else { 0x0F513C });
+                        comp.fill_rect(inner_x, art_bot - 6, inner_w, 6, if pal.is_light { 0x16A34A } else { 0x072E22 });
+                    }
+                    4 => {
+                        // Alpine Lake thumbnail: snow-capped triangular peaks + calm lake sheen
+                        let pk_c = if pal.is_light { 0x475569 } else { 0x283254 };
+                        let sn_c = if pal.is_light { 0xFFFFFF } else { 0xE2E8F0 };
+                        let lake_y = art_bot - 7;
+                        for &(px_pct, ph) in &[(28, 13), (58, 16), (82, 12)] {
+                            let tx = inner_x + (inner_w * px_pct) / 100;
+                            for s in 0..ph {
+                                let hw = (s * 13) / ph.max(1);
+                                let col = if s < ph / 3 { sn_c } else { pk_c };
+                                comp.fill_rect((tx - hw).max(inner_x), lake_y - ph + s, (hw * 2 + 1).min(inner_w), 1, col);
+                            }
+                        }
+                        comp.fill_rect(inner_x, lake_y, inner_w, 7, if pal.is_light { 0x1E4E6E } else { 0x0C223D });
+                    }
+                    _ => {
+                        // Abstract glow orb
+                        comp.fill_circle_aa(
+                            rect.x + (rect.w * 72) / 100,
+                            rect.y + 12,
+                            9,
+                            if pal.is_light { 0xFFFFFF } else { c_bot },
+                            if pal.is_light { 95 } else { 75 },
+                        );
+                    }
+                }
+                comp.fill_rect_alpha(inner_x, inner_y, inner_w, art_h / 2, 0xFFFFFF, if pal.is_light { 28 } else { 14 });
+
+                // Frosted bottom caption strip for guaranteed crisp legibility
+                let strip_y = rect.y + rect.h - strip_h - 1;
+                comp.fill_rect_alpha(
+                    rect.x + 1,
+                    strip_y,
+                    rect.w - 2,
+                    strip_h,
+                    if active { pal.accent } else if pal.is_light { 0xFFFFFF } else { 0x0B1220 },
+                    if active { 232 } else { 212 },
+                );
+                comp.draw_ui_clipped(
+                    rect.x + 8,
+                    strip_y + 1,
+                    rect.x + rect.w - 8,
+                    wp.name,
+                    if active { 0xFFFFFF } else { pal.text_primary },
+                );
+
+                // Selection indicator dot in top-right corner when active
+                if active {
+                    comp.fill_circle_aa(rect.x + rect.w - 11, rect.y + 10, 5, pal.accent, 255);
+                    comp.fill_circle_aa(rect.x + rect.w - 11, rect.y + 10, 2, 0xFFFFFF, 255);
+                }
+
+                // Double-rim crystal border
+                let rim = if active { pal.accent } else if hov { pal.info } else { pal.card_border };
+                comp.stroke_rect_alpha(rect.x, rect.y, rect.w, rect.h, rim, if active || hov { 245 } else { 185 });
+                if active {
+                    comp.stroke_rect_alpha(rect.x + 1, rect.y + 1, rect.w - 2, rect.h - 2, pal.accent, 225);
+                }
+            }
+        }
+        self.y += (rows as i32) * (ch + gap);
+    }
+
+    pub fn list_row(&mut self, id: WidgetId, primary: &str, right_badge: &str, selected: bool) {
+        let rh = self.style.row_h;
+        let rect = Rect::new(self.x, self.y, self.w, rh - 2);
+        self.register_hit(id, rect);
+        if let UiBackend::Render { ref mut comp, hovered } = self.backend {
+            let pal = comp.palette();
+            let hov = hovered == Some(id);
+            if selected || hov {
+                let bg = if selected { pal.accent } else { pal.btn_base };
+                comp.fill_rounded_rect(rect.x, rect.y, rect.w, rect.h, bg, if selected { 235 } else { 195 });
+                if selected {
+                    comp.fill_rect_alpha(rect.x + 2, rect.y + 1, (rect.w - 4).max(0), rect.h / 2, 0xFFFFFF, 46);
+                }
+            }
+            let badge_w = if right_badge.is_empty() {
+                0
+            } else {
+                font_ui_15().measure_str(right_badge) + 12
+            };
+            let fg = if selected { 0xFFFFFF } else { pal.text_primary };
+            let bfg = if selected {
+                blend_rgb_fast(0xFFFFFF, pal.accent, 35)
+            } else {
+                pal.text_muted
+            };
+            comp.draw_ui_clipped(
+                rect.x + 8,
+                rect.y + (rect.h - 16) / 2,
+                rect.x + rect.w - badge_w - 6,
+                primary,
+                fg,
+            );
+            if !right_badge.is_empty() {
+                let bw = font_ui_15().measure_str(right_badge);
+                comp.draw_ui(rect.x + rect.w - bw - 8, rect.y + (rect.h - 16) / 2, right_badge, bfg);
+            }
+        }
+        self.y += rh;
+    }
+
+    /// Allocate a custom drawing region inside the OS-governed layout (for Paint canvases,
+    /// charts, or game viewports) while keeping surrounding UI 100% centralized.
+    pub fn canvas(&mut self, height: i32, draw: impl FnOnce(&mut FluxCompositor, Rect)) -> Rect {
+        let rect = Rect::new(self.x, self.y, self.w, height.max(16));
+        if let UiBackend::Render { ref mut comp, .. } = self.backend {
+            draw(comp, rect);
+        }
+        self.y += rect.h + self.style.spacing_sm;
+        rect
+    }
+}

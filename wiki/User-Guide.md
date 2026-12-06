@@ -115,79 +115,71 @@ When ZirvOS powers on, it executes a 4-stage verified boot flow (mirrored on COM
 
 1. **UEFI Bootloader (`BOOTX64.EFI`):** Queries UEFI GOP framebuffer &amp; memory map, sets up a 64 TiB Higher-Half Direct Map (`1 GiB`/`2 MiB` huge pages), loads `ZIRVIUM.ELF`, `INIT.ELF`, `ZIRVUI.ELF`, and `ZIRVSHELL.ELF`, and exits UEFI Boot Services.
 2. **Zirvium Kernel Bring-up (`ZIRVIUM.ELF`):** Initializes physical/virtual memory, GDT/TSS/IDT, `SYSCALL`/`SYSRET`, 250 Hz LAPIC timer, SMP Application Processors (`INIT-SIPI-SIPI`), PCIe bus, GPU/VBE/VirtIO-GPU, Intel HDA Audio, AHCI storage, and **ZirvNet v1.0** (acquiring a DHCPv4 lease automatically on boot).
-3. **Graphical Bootsplash:** Displays the ZirvOS loading progress screen directly on the double-buffered framebuffer.
-4. **Ring-3 Handoff (`INIT.ELF` → `ZIRVUI.ELF`):** Verifies Ring-3 capability handles, channels, and pipes, then launches the **ZirvUI** frosted-glass desktop environment. If `ZIRVUI.ELF` is absent from the ESP, ZirvOS automatically falls back to standalone `ZIRVSHELL.ELF`.
+3. **Pure-Black Boot Splash:** Displays a clean pitch-black screen with only the centered **ZirvOS** monogram logo and the animated dual-orbital buffer progress circle, transitioning seamlessly into Ring-3 with zero flicker.
+4. **Ring-3 Handoff (`INIT.ELF` → `ZIRVUI.ELF`):** Verifies Ring-3 capability handles, channels, and pipes, loads `/etc/ui/theme.conf`, and launches the **ZirvUI Crystal Glass** desktop environment. If `ZIRVUI.ELF` is absent, ZirvOS falls back to standalone `ZIRVSHELL.ELF`.
 
 ---
 
-## 4. Mastering the ZirvUI Desktop Environment
+## 4. Mastering the ZirvUI Crystal Glass Desktop
 
 ### Desktop Icon Grid
-- **Launch Apps:** Double-click any desktop icon (*Notes*, *Settings*, *Files*, *Terminal*, *Calculator*, *Games*, *Clock*, *Task Manager*).
-- **Drag &amp; Arrange:** Click and drag icons anywhere on the desktop; they snap cleanly onto the desktop layout grid.
-- **Desktop Context Menu:** Right-click empty desktop space to refresh icons, open **Settings**, launch **Terminal**, or toggle **Dark / Light Mode**.
+- **Launch Apps:** Click any desktop icon (*Notes*, *Files*, *Calculator*, *Clock*, *Calendar*, *Converter*, *Task Manager*, *Settings*, *Terminal*, *Security*, *Paint Studio*, *Games*).
+- **Drag &amp; Arrange:** Click and drag icons anywhere on the desktop; positions snap cleanly to the grid and save automatically.
+- **Desktop Context Menu:** Right-click empty desktop space to refresh icons, sort A–Z, reset layout, show desktop, switch **Light / Dark Mode**, jump to **Next wallpaper**, or open **Personalize**.
 
-### Frosted-Glass Start Menu
-Click the **ZirvOS** button at the bottom-left of the taskbar:
-- **Category Filters:** Filter apps by *All apps*, *Work*, *System*, or *Media*.
-- **Quick Settings Shortcuts:** Jump directly to *Personalize*, *Sound*, or *Display*.
-- **Power Actions:** Trigger clean ACPI **Restart** or **Shut down** from the bottom bar.
+### Crystal Glass Start Menu & System Tray
+- **Start Menu (`ZirvOS` button or `Esc`):** Filter apps by *All apps*, *Work*, *System*, or *Create &amp; Play*; jump to *Personalize*, *Sound*, or *Display*; or trigger clean **Restart** / **Shut down** power transitions.
+- **Interactive Taskbar:** Click running tabs to focus/minimize; right-click any tab to **Maximize / Restore**, **Minimize**, **Pin / Unpin**, or **Close**; drag taskbar tabs left or right to reorder them.
+- **System Tray:** Quick **Audio Flyout** slider, live **Network** indicator, live **Clock &amp; Date** (with seconds heartbeat), and **Power** shortcut.
 
-### Interactive Taskbar & System Tray
-- **Window Switching &amp; Minimize:** Click a running app button on the taskbar to focus it, or click the active window's taskbar button (or `-` titlebar button) to minimize and restore it smoothly.
-- **Pin, Unpin &amp; Reorder:** Right-click any taskbar item to **Pin** / **Unpin** or close it; drag taskbar buttons left or right to reorder them.
-- **Audio Flyout:** Click the speaker icon in the system tray to open the quick Intel HDA volume slider (`-10`, `+10`, `Mute`, `Test`, or jump to *Sound settings*).
-- **Network Indicator &amp; Clock:** Displays live ZirvNet online status and UTC date/time sourced directly from the CMOS RTC.
+### Live Window Resizing & Maximize / Restore
+- **Live 8-Way Resizing:** Grab any of the 4 window edges, 4 corners, or the subtle bottom-right crystal resize grip to resize any app live at 60 FPS — the pointer automatically switches to crisp directional resize cursors (`↔`, `↕`, `⤡`, `⤢`), and every **ZirvSDK** app reflows dynamically.
+- **Maximize &amp; Restore Toggle:** Click the middle button of the connected 3-button Crystal Glass caption pill (**Minimize** | **Maximize / Restore** | **Close**), double-click any window's title bar, press **`Alt + X`**, or drag a maximized window's title bar downward to snap back to its saved windowed size.
 
-### Window Management
-- **Move Windows:** Drag any window's frosted title bar.
-- **Focus &amp; Layering:** Clicking any window brings it smoothly to the front of the compositor Z-order.
-- **Transparency &amp; Themes:** Switch between **Dark Mode**, **Light Mode**, and **6 Accent Colors** live in *Settings → Personalize*. ZirvFlux automatically verifies GPU VRAM (`>= 32 MiB`) and double-buffering support before enabling frosted-glass transparency.
+### Nine Curated Wallpapers & Theme Customization
+Open **Settings → Personalize** (or press `Alt + E`) to customize your desktop live:
+- **Scenic Natural Landscapes (Native HD):** **Pine Forest**, **River Valley**, **Lush Meadow**, and **Alpine Lake** (with mirrored reflections) — each automatically adapts between bright daylight in Light Mode and starlit night/twilight in Dark Mode.
+- **Atmospheric &amp; Crystal Themes:** **Crystal Prism**, **Aurora Veil**, **Sunset Horizon**, **Amethyst Silk**, and **Obsidian Wave**.
+- **Themes &amp; Effects:** Switch **Light / Dark Mode** (`Alt + L`), pick from **6 Accent Colors**, cycle wallpapers (`Alt + W`), toggle **Crystal Glass**, or hot-reload `/etc/ui/theme.conf` (`Alt + R`).
+
+### Desktop Keyboard Shortcuts
+
+| Shortcut | Action |
+| :--- | :--- |
+| `Alt + L` | Toggle Light / Dark Mode |
+| `Alt + W` | Cycle through all 9 wallpapers live |
+| `Alt + X` | Toggle Maximize / Restore on the focused window |
+| `Alt + R` | Hot-reload centralized theme tokens (`/etc/ui/theme.conf` &amp; `/tmp/ui-theme.conf`) |
+| `Alt + E` / `Alt + F` / `Alt + S` | Open **Settings**, **Files**, or **Security** |
+| `Alt + M` / `Alt + G` / `Alt + P` | Open **Task Manager**, **Games**, or **Paint Studio** |
+| `Alt + C` / `Alt + U` / `Alt + T` | Open **Calendar**, **Unit Converter**, or **Terminal** |
+| `Alt + Tab` / `Esc` | Cycle open windows / Toggle Start Menu or close popups |
 
 ---
 
-## 5. Built-in Applications Guide
+## 5. Built-in Applications Guide (12 Everyday Apps + 8 Games)
 
-### 🎮 Games Suite (Powered by Zirv3D v2.0 &amp; ZirvFlux)
-Launch **Games** from the desktop or Start menu to open the console-style Game Hub:
+### 🎮 Games Library (8 Built-in Titles)
+Launch **Games** (`Alt + G`) to browse the 8-title library:
+1. **Neon Velocity 3D** — High-speed synth-highway 3D racer (`A`/`D` steer, `Space` Nitro, `C` Camera, `Q` Quality, `B` Bloom).
+2. **Theft Run 3D** — Open-city 3D driving &amp; pursuit sandbox (`WASD` drive, `E` enter/exit vehicle, `Space` Nitro).
+3. **Neon Snake** — Glowing arcade snake (`WASD` / Arrows, `Space` pause, `R` restart).
+4. **Brick Breaker** — Multi-tier reflex paddle game (Mouse or `A`/`D`).
+5. **Prism Blocks** — Falling crystal block puzzle with landing ghost preview (`A`/`D` move, `W`/`↑` rotate, `Space` hard drop).
+6. **Crystal 2048** — Luminous 4×4 sliding tile strategy puzzle (`WASD` / Arrows).
+7. **Cyber Pong** — High-speed reflex rally duel vs. AI (Mouse Y or `W`/`S`).
+8. **Mine Sweeper** — 12×9 logic puzzle with safe first click (Left-click dig, Right-click or `F` flag).
 
-1. **Neon Velocity 3D** — High-speed futuristic synth-highway 3D racer running on Zirv3D v2.0:
-   - `A` / `D` or `←` / `→`: Steer lanes
-   - `Space`: Activate Nitro Boost
-   - `C`: Toggle Camera (*Chase* / *Hood*)
-   - `Q`: Cycle **Zirv3D v2.0 Quality Preset** (*Ultra Native 100% + PBR*, *High*, *Balanced Auto-DRS*, *Performance*)
-   - `B`: Toggle selective **HDR Bloom** + **ACES** post-processing
-   - Live telemetry pill shows backend (`[SSE2+WC]` or `[VirGL]`), real-time **FPS**, triangle count, and active DRS scale %.
-2. **Theft Run 3D** — Open-city 3D driving &amp; chase sandbox with dynamic minimap, wanted-level stars, and lit skyscraper shaders:
-   - `W` / `S`: Accelerate / Brake &amp; Reverse
-   - `A` / `D`: Steer
-   - `E`: Enter / Jack / Exit nearby vehicle
-   - `Space`: Nitro boost
-   - `C` / `Q` / `B`: Camera, Quality Preset, Bloom toggle
-3. **Neon Snake** — Crisp 2D arcade classic (`WASD` / Arrow keys).
-4. **Brick Breaker** — High-FPS paddle-and-brick arcade game (`A`/`D` or mouse).
-
-### ⚙️ Settings
-- **Personalize:** Toggle **Dark / Light Mode**, pick from **6 Accent Colors**, and toggle ZirvFlux frosted-glass transparency.
-- **Display:** Switch live hardware resolution (`800×600`, `1024×768`, `1280×720`, `1280×800`, `1440×900`, `1600×900`, `1920×1080`, `2560×1440`), refresh rate (`30`–`144 Hz`), software brightness (`40%`–`100%`), and **Smooth Sync (VSync)**, plus inspect the active **Zirv3D v2.0** GPU acceleration badges (`SSE2`, `PAT-WC`, `PBR + Hi-Z + ZirvUpscale Auto-DRS`, `VirtIO-GPU`).
-- **Sound:** Inspect active Intel HDA controller (`48000 Hz`, `16-bit`, `2 ch`), adjust volume (`Volume -`, `Volume +`, quick presets `25%`, `50%`, `75%`, `100%`), toggle **Mute**, and play a clean bounded multi-note **Test sound** chime.
-- **Network:** View real-time **ZirvNet v1.0** status (`eth0` driver, link speed, MAC, IPv4/mask, DHCP server &amp; lease timer, primary/fallback DNS, ARP/DNS/Route table sizes, packet/byte counters) and run 1-click diagnostics: **DHCP Renew**, **Ping GW**, **Ping 1.1.1.1**, and **DNS + TCP** (resolves `example.com` and verifies live TCP `:80` `SYN-ACK`).
-- **Devices &amp; About:** Browse detected PCIe hardware, input/storage controllers, and Zirvium kernel build telemetry.
-
-### 📈 Task Manager
-- **Processes:** Lists every active Zirvium `Task` with ID, thread count, capability handle count, and state.
-- **Performance:** Live scrolling sparkline graphs for **CPU %**, **Memory Usage**, and **Ethernet RX/TX packets**, plus uptime, display mode, audio status, and kernel thread/driver counts.
-- **Devices:** Dual-column live inspector displaying all **Active Kernel Drivers** and enumerated **Hardware Bus Devices**.
-
-### 📁 Files (`ZirvFS Explorer`), 📝 Notes, 🧮 Calculator, 🕒 Clock &amp; 💻 Terminal
-- **Files - ZirvFS:** 3-tab desktop explorer powered directly by **ZirvFS v1.0**:
-  - **Explorer:** Browse CoW objects with version badges, preview verified content, create new files, save new immutable revisions (`+ Save v+`), and take instant atomic snapshots.
-  - **Versions:** Inspect whole-filesystem commits, create/switch branches (`main`, `dev`), click any commit to time-travel checkout, or click any file version to execute an O(1) CoW rollback.
-  - **Health &amp; I/O:** Switch Media Optimizer (`HDD` / `SSD` / `Hybrid`) and Redundancy (`Mirror2` / `Parity` / `Single`) live, run **Scrub &amp; Heal**, trigger **Simulate Bit-Rot** to watch real self-healing, and monitor the 8-bucket SSD Wear-Leveling chart + HDD C-LOOK seek-reduction telemetry.
-- **Notes:** Multi-line desktop notepad backed by versioned **ZirvFS** saves (`notes.txt` creates `v1, v2, v3...` automatically!).
-- **Calculator:** Standard desktop calculator with keyboard &amp; button input.
-- **Clock:** Live UTC wall clock with interactive Stopwatch.
-- **Terminal:** Embedded **ZirvShell** window supporting full command history (`↑`/`↓`) and native kernel `Pipe` (`|`) pipelines.
+### Everyday System & Productivity Apps (Powered by ZirvSDK)
+All everyday apps share the same calm Crystal Glass design language governed centrally by **ZirvSDK** ([ZirvSDK Guide](ZirvSDK-and-UI-Architecture)):
+- **Files (`Alt + F`):** Clean 2-tab personal file browser (**My Files** and **Saved Copies**) — view documents, create new files, save copies, and restore previous versions in one click.
+- **Security (`Alt + S`):** Simple, reassuring system protection dashboard showing System Protection, Safe Storage, and Safe Startup status with one-click **Run Safety Check**.
+- **Settings (`Alt + E`):** 6 sections — **Personalize** (Light/Dark, 9-wallpaper visual gallery, 6 accents, Crystal Glass), **Display** (screen size, motion smoothness, brightness), **Sound**, **Network**, **Devices**, and **About**.
+- **Task Manager (`Alt + M`):** **Apps** (view &amp; close running apps cleanly alongside background system services), **Performance** (live Processor, Memory, and Network sparkline charts + Computer Summary), and **Devices**.
+- **Paint Studio (`Alt + P`):** Smooth interactive drawing canvas with brush sizes, color swatches, and Clear action.
+- **Calendar (`Alt + C`):** Full interactive month calendar synced to the system clock with today highlight and month navigation.
+- **Unit Converter (`Alt + U`):** Instant Temperature, Length, Weight, and Data size conversions.
+- **Notes, Calculator, Clock &amp; Stopwatch, and Terminal (`Alt + T`):** Multi-line saved notepad, desktop calculator, live clock + stopwatch, and embedded **ZirvShell** terminal.
 
 ---
 

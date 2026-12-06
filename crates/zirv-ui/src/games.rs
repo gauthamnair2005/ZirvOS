@@ -3,7 +3,12 @@
 //! 2. **Theft Run 3D**: Open-city 3D driving, car-jacking & police pursuit game powered by **Zirv3D**.
 //! 3. **Neon Snake**: Smooth modern arcade snake with glowing segments & high score tracking.
 //! 4. **Brick Breaker**: Glossy multi-tier arcade paddle & ball game (mouse or keyboard).
+//! 5. **Prism Blocks**: Classic falling tetromino puzzle with ghost preview & next-piece HUD.
+//! 6. **Crystal 2048**: Luminous 4x4 sliding tile puzzle with jewel color tiers.
+//! 7. **Cyber Pong**: High-speed reflex paddle duel vs. reactive AI (mouse or keyboard).
+//! 8. **Mine Sweeper**: Classic 12x9 logic puzzle with safe first-click & flag mode.
 
+use crate::extra_games::{BlocksGame, Game2048, MinesGame, PongGame};
 use crate::game3d::NeonVelocity3D;
 use crate::theft3d::TheftRun3D;
 use core::fmt::Write;
@@ -17,6 +22,10 @@ pub enum GameTab {
     TheftRun = 1,
     Snake = 2,
     Breaker = 3,
+    Blocks = 4,
+    Tile2048 = 5,
+    Pong = 6,
+    Mines = 7,
 }
 
 /// Metadata for each title displayed in the Gaming Console Hub.
@@ -32,7 +41,7 @@ pub struct GameCatalogEntry {
     pub accent: u32,
 }
 
-pub const GAME_CATALOG: [GameCatalogEntry; 4] = [
+pub const GAME_CATALOG: [GameCatalogEntry; 8] = [
     GameCatalogEntry {
         tab: GameTab::Velocity3D,
         title: "Neon Velocity 3D",
@@ -76,6 +85,50 @@ pub const GAME_CATALOG: [GameCatalogEntry; 4] = [
         desc_line2: "Steer the energy paddle with your mouse or keys.",
         controls: "Mouse or A/D/Arrows: Paddle | Space/R: Restart",
         accent: 0xEC4899,
+    },
+    GameCatalogEntry {
+        tab: GameTab::Blocks,
+        title: "Prism Blocks",
+        short_title: "Prism Blocks",
+        genre: "Falling Puzzle",
+        badge: "PUZZLE",
+        desc_line1: "Stack glossy crystal tetrominoes and clear lines.",
+        desc_line2: "Includes landing ghost guide, wall kicks & levels.",
+        controls: "A/D/Arrows: Move | W/Up: Rotate | Space: Hard Drop",
+        accent: 0xA855F7,
+    },
+    GameCatalogEntry {
+        tab: GameTab::Tile2048,
+        title: "Crystal 2048",
+        short_title: "Crystal 2048",
+        genre: "Tile Strategy",
+        badge: "STRATEGY",
+        desc_line1: "Slide luminous glass tiles to combine matching powers.",
+        desc_line2: "Climb from 2 to 2048 and chase your highest score.",
+        controls: "WASD or Arrows: Slide Board | R: New Game",
+        accent: 0x3B82F6,
+    },
+    GameCatalogEntry {
+        tab: GameTab::Pong,
+        title: "Cyber Pong",
+        short_title: "Cyber Pong",
+        genre: "Arcade Duel",
+        badge: "VS AI",
+        desc_line1: "Fast-paced neon rally duel against a reactive AI.",
+        desc_line2: "Angle shots off the paddle edge; first to 7 wins.",
+        controls: "Mouse Y or W/S/Up/Down: Paddle | R: Rematch",
+        accent: 0x06B6D4,
+    },
+    GameCatalogEntry {
+        tab: GameTab::Mines,
+        title: "Mine Sweeper",
+        short_title: "Mine Sweeper",
+        genre: "Logic Grid",
+        badge: "CLASSIC",
+        desc_line1: "Uncover safe crystal tiles and flag all 16 mines.",
+        desc_line2: "Safe first-click guarantee with auto zero-cascade.",
+        controls: "Left-Click: Dig | Right-Click or F: Flag | R: Reset",
+        accent: 0xF43F5E,
     },
 ];
 
@@ -472,10 +525,7 @@ impl BreakerGame {
 // Unified Games Arcade Container
 // =============================================================================
 
-/// Unified Gaming Console Hub & 4-Title Arcade Container.
-///
-/// Opens cleanly to a console-style Game Library Hub (`in_hub == true`) where users browse
-/// cover art cards and choose which game to launch, rather than auto-starting a game.
+/// Unified Gaming Console Hub & 8-Title Arcade Container.
 pub struct GamesSuite {
     pub in_hub: bool,
     pub selected: usize,
@@ -484,6 +534,10 @@ pub struct GamesSuite {
     pub theft_run: TheftRun3D,
     pub snake: SnakeGame,
     pub breaker: BreakerGame,
+    pub blocks: BlocksGame,
+    pub tile2048: Game2048,
+    pub pong: PongGame,
+    pub mines: MinesGame,
 }
 
 /// Interactive hit-test button codes inside the Games window (both Console Hub & In-Game bar).
@@ -501,6 +555,10 @@ impl GamesSuite {
             theft_run: TheftRun3D::new(),
             snake: SnakeGame::new(),
             breaker: BreakerGame::new(),
+            blocks: BlocksGame::new(),
+            tile2048: Game2048::new(),
+            pong: PongGame::new(),
+            mines: MinesGame::new(),
         }
     }
 
@@ -511,6 +569,10 @@ impl GamesSuite {
         self.theft_run.reset();
         self.snake.reset();
         self.breaker.reset();
+        self.blocks.reset();
+        self.tile2048.reset();
+        self.pong.reset();
+        self.mines.reset();
     }
 
     pub fn launch_index(&mut self, idx: usize) -> (&'static str, u32) {
@@ -525,6 +587,10 @@ impl GamesSuite {
             GameTab::TheftRun => "Games - Theft Run 3D",
             GameTab::Snake => "Games - Neon Snake",
             GameTab::Breaker => "Games - Brick Breaker",
+            GameTab::Blocks => "Games - Prism Blocks",
+            GameTab::Tile2048 => "Games - Crystal 2048",
+            GameTab::Pong => "Games - Cyber Pong",
+            GameTab::Mines => "Games - Mine Sweeper",
         };
         (title, entry.accent)
     }
@@ -540,21 +606,29 @@ impl GamesSuite {
             GameTab::TheftRun => self.theft_run.reset(),
             GameTab::Snake => self.snake.reset(),
             GameTab::Breaker => self.breaker.reset(),
+            GameTab::Blocks => self.blocks.reset(),
+            GameTab::Tile2048 => self.tile2048.reset(),
+            GameTab::Pong => self.pong.reset(),
+            GameTab::Mines => self.mines.reset(),
         }
     }
 
-    /// Handle keyboard navigation in the Console Hub (`Left`/`Right`/`A`/`D` browse, `Enter`/`Space` play)
+    /// Handle keyboard navigation in the Console Hub (`Arrows`/`WASD` browse, `Enter`/`Space`/`1..8` play)
     /// or route input to the active game when playing (`Backspace` returns to Console Hub).
-    /// Returns `(changed, optional_new_window_title_and_accent)`.
-    pub fn handle_key_event(&mut self, ev: KeyEvent, area_w: i32) -> (bool, Option<(&'static str, u32)>) {
+    pub fn handle_key_event(&mut self, ev: KeyEvent, area_w: i32, area_h: i32) -> (bool, Option<(&'static str, u32)>) {
         if self.in_hub {
+            let n = GAME_CATALOG.len();
             match ev.code {
                 KeyCode::Left => {
-                    self.selected = if self.selected == 0 { GAME_CATALOG.len() - 1 } else { self.selected - 1 };
+                    self.selected = if self.selected == 0 { n - 1 } else { self.selected - 1 };
                     return (true, Some(("Games", GAME_CATALOG[self.selected].accent)));
                 }
                 KeyCode::Right => {
-                    self.selected = (self.selected + 1) % GAME_CATALOG.len();
+                    self.selected = (self.selected + 1) % n;
+                    return (true, Some(("Games", GAME_CATALOG[self.selected].accent)));
+                }
+                KeyCode::Up | KeyCode::Down => {
+                    self.selected = (self.selected + 4) % n;
                     return (true, Some(("Games", GAME_CATALOG[self.selected].accent)));
                 }
                 KeyCode::Enter => {
@@ -563,18 +637,22 @@ impl GamesSuite {
                 }
                 KeyCode::Char => match ev.ascii {
                     b'a' | b'A' => {
-                        self.selected = if self.selected == 0 { GAME_CATALOG.len() - 1 } else { self.selected - 1 };
+                        self.selected = if self.selected == 0 { n - 1 } else { self.selected - 1 };
                         return (true, Some(("Games", GAME_CATALOG[self.selected].accent)));
                     }
                     b'd' | b'D' => {
-                        self.selected = (self.selected + 1) % GAME_CATALOG.len();
+                        self.selected = (self.selected + 1) % n;
+                        return (true, Some(("Games", GAME_CATALOG[self.selected].accent)));
+                    }
+                    b'w' | b'W' | b's' | b'S' => {
+                        self.selected = (self.selected + 4) % n;
                         return (true, Some(("Games", GAME_CATALOG[self.selected].accent)));
                     }
                     b' ' => {
                         let meta = self.launch_index(self.selected);
                         return (true, Some(meta));
                     }
-                    b'1'..=b'4' => {
+                    b'1'..=b'8' => {
                         let idx = (ev.ascii - b'1') as usize;
                         let meta = self.launch_index(idx);
                         return (true, Some(meta));
@@ -596,8 +674,25 @@ impl GamesSuite {
             GameTab::TheftRun => self.theft_run.handle_key(ev),
             GameTab::Snake => self.snake.handle_key(ev),
             GameTab::Breaker => self.breaker.handle_key(ev, area_w),
+            GameTab::Blocks => self.blocks.handle_key(ev),
+            GameTab::Tile2048 => self.tile2048.handle_key(ev),
+            GameTab::Pong => self.pong.handle_key(ev, area_h - 68),
+            GameTab::Mines => self.mines.handle_key(ev),
         };
         (handled, None)
+    }
+
+    pub fn needs_realtime_tick(&self) -> bool {
+        !self.in_hub
+            && matches!(
+                self.active,
+                GameTab::Velocity3D
+                    | GameTab::TheftRun
+                    | GameTab::Snake
+                    | GameTab::Breaker
+                    | GameTab::Blocks
+                    | GameTab::Pong
+            )
     }
 
     pub fn step(&mut self, area_w: i32, area_h: i32) {
@@ -609,26 +704,33 @@ impl GamesSuite {
             GameTab::TheftRun => self.theft_run.step(),
             GameTab::Snake => self.snake.step(),
             GameTab::Breaker => self.breaker.step(area_w, area_h - 68),
+            GameTab::Blocks => self.blocks.step(),
+            GameTab::Pong => self.pong.step(area_w, area_h - 70),
+            GameTab::Tile2048 | GameTab::Mines => {}
         }
     }
 
     /// Hit-test buttons/cards inside the Games window content region `(bx, by, bw, bh)`.
-    pub fn hit_test(&self, px: i32, py: i32, bx: i32, by: i32, bw: i32) -> Option<usize> {
+    pub fn hit_test(&self, px: i32, py: i32, bx: i32, by: i32, bw: i32, bh: i32) -> Option<usize> {
         if self.in_hub {
             // Hero "Play Now" button
-            let play_x = bx + 302;
-            let play_y = by + 188;
-            if px >= play_x && px < play_x + 168 && py >= play_y && py < play_y + 38 {
+            let play_x = bx + 286;
+            let play_y = by + 162;
+            if px >= play_x && px < play_x + 158 && py >= play_y && py < play_y + 34 {
                 return Some(HUB_BTN_PLAY);
             }
-            // 4 Horizontal Console Game Cards
-            let gap = 12;
+            // 4x2 Console Game Cards
+            let gap = 10;
             let card_w = (bw - gap * 3) / 4;
-            let shelf_y = by + 286;
-            let card_h = 188;
+            let shelf_y = by + 236;
+            let avail_h = (by + bh - shelf_y).max(200);
+            let card_h = ((avail_h - gap) / 2).clamp(92, 112);
             for i in 0..GAME_CATALOG.len() {
-                let cx = bx + (i as i32) * (card_w + gap);
-                if px >= cx && px < cx + card_w && py >= shelf_y - 8 && py < shelf_y + card_h {
+                let col = (i % 4) as i32;
+                let row = (i / 4) as i32;
+                let cx = bx + col * (card_w + gap);
+                let cy = shelf_y + row * (card_h + gap);
+                if px >= cx && px < cx + card_w && py >= cy - 4 && py < cy + card_h {
                     return Some(i);
                 }
             }
@@ -647,32 +749,50 @@ impl GamesSuite {
         }
     }
 
-    /// Handle click inside the Games window content area.
-    /// Returns optional `(new_window_title, new_window_accent)` when state changes.
-    pub fn handle_click(&mut self, px: i32, py: i32, bx: i32, by: i32, bw: i32) -> Option<(&'static str, u32)> {
-        let hit = self.hit_test(px, py, bx, by, bw)?;
+    /// Handle left or right click inside the Games window content area.
+    #[allow(clippy::too_many_arguments)]
+    pub fn handle_click_ext(
+        &mut self,
+        px: i32,
+        py: i32,
+        bx: i32,
+        by: i32,
+        bw: i32,
+        bh: i32,
+        right_click: bool,
+    ) -> (bool, Option<(&'static str, u32)>) {
+        if !self.in_hub && self.active == GameTab::Mines && py >= by + 36 {
+            let changed = self.mines.handle_click(px, py, bx, by + 38, bw, (bh - 38).max(200), right_click);
+            return (changed, None);
+        }
+        if right_click {
+            return (false, None);
+        }
+        let Some(hit) = self.hit_test(px, py, bx, by, bw, bh) else {
+            return (false, None);
+        };
         if self.in_hub {
             if hit == HUB_BTN_PLAY {
-                return Some(self.launch_index(self.selected));
+                return (true, Some(self.launch_index(self.selected)));
             }
             if hit < GAME_CATALOG.len() {
                 if self.selected == hit {
-                    // Clicking an already-highlighted console card launches it immediately!
-                    return Some(self.launch_index(hit));
+                    return (true, Some(self.launch_index(hit)));
                 } else {
                     self.selected = hit;
-                    return Some(("Games", GAME_CATALOG[hit].accent));
+                    return (true, Some(("Games", GAME_CATALOG[hit].accent)));
                 }
             }
-            None
+            (false, None)
         } else {
             if hit == PLAY_BTN_LIBRARY {
-                return Some(self.return_to_hub());
+                return (true, Some(self.return_to_hub()));
             }
             if hit == PLAY_BTN_RESTART {
                 self.reset_active();
+                return (true, None);
             }
-            None
+            (false, None)
         }
     }
 
@@ -688,6 +808,10 @@ impl GamesSuite {
             GameTab::TheftRun => self.theft_run.render(comp, x, gy, w, gh),
             GameTab::Snake => self.snake.render(comp, x, gy, w, gh),
             GameTab::Breaker => self.breaker.render(comp, x, gy, w, gh),
+            GameTab::Blocks => self.blocks.render(comp, x, gy, w, gh),
+            GameTab::Tile2048 => self.tile2048.render(comp, x, gy, w, gh),
+            GameTab::Pong => self.pong.render(comp, x, gy, w, gh),
+            GameTab::Mines => self.mines.render(comp, x, gy, w, gh),
         }
     }
 
@@ -784,25 +908,94 @@ impl GamesSuite {
                 comp.fill_circle_aa(fx, fy, 11, 0xF43F5E, 95);
                 comp.fill_circle_aa(fx, fy, 6, 0xFB7185, 255);
             }
-            _ => {
+            3 => {
                 // Brick Breaker cover: multi-tier glowing neon bricks + cyan paddle + pink orb
                 comp.fill_rect(ax, ay, aw, ah, 0x110B22);
                 let cols = [0xF43F5E, 0xF59E0B, 0x10B981, 0x38BDF8];
-                let bw = ((aw - 16) / 5).max(16);
-                let bh = ((ah * 11) / 100).clamp(8, 14);
+                let bw = ((aw - 16) / 5).max(12);
+                let bh = ((ah * 11) / 100).clamp(6, 12);
                 for (r, &col) in cols.iter().enumerate() {
                     for c in 0..5 {
                         if (r + c) % 4 == 3 { continue; }
                         let bx = ax + 8 + (c as i32) * bw;
-                        let by = ay + 12 + (r as i32) * (bh + 5);
-                        comp.fill_rounded_rect(bx, by, bw - 4, bh, col, 240);
+                        let by = ay + 8 + (r as i32) * (bh + 4);
+                        comp.fill_rounded_rect(bx, by, bw - 3, bh, col, 240);
                     }
                 }
-                // Paddle + energy ball
                 let pw = (aw * 36) / 100;
-                comp.fill_rounded_rect(ax + (aw - pw) / 2, ay + ah - 18, pw, 9, 0x38BDF8, 255);
-                comp.fill_circle_aa(ax + (aw * 58) / 100, ay + (ah * 68) / 100, 9, 0xEC4899, 110);
-                comp.fill_circle_aa(ax + (aw * 58) / 100, ay + (ah * 68) / 100, 5, 0xFFFFFF, 255);
+                comp.fill_rounded_rect(ax + (aw - pw) / 2, ay + ah - 14, pw, 7, 0x38BDF8, 255);
+                comp.fill_circle_aa(ax + (aw * 58) / 100, ay + (ah * 68) / 100, 7, 0xEC4899, 110);
+                comp.fill_circle_aa(ax + (aw * 58) / 100, ay + (ah * 68) / 100, 4, 0xFFFFFF, 255);
+            }
+            4 => {
+                // Prism Blocks cover: falling glowing T & L crystal tetrominoes
+                comp.fill_rect(ax, ay, aw, ah, 0x0B1022);
+                let cell = (ah / 6).clamp(8, 18);
+                let cx = ax + aw / 2 - cell * 2;
+                let cy = ay + ah / 2 - cell;
+                // Purple T-piece
+                for &(dx, dy) in &[(1, 0), (0, 1), (1, 1), (2, 1)] {
+                    comp.fill_rounded_rect(cx + dx * cell, cy + dy * cell, cell - 2, cell - 2, 0xA855F7, 250);
+                    comp.fill_rect_alpha(cx + dx * cell + 1, cy + dy * cell + 1, cell - 4, (cell / 3).max(2), 0xFFFFFF, 80);
+                }
+                // Cyan I-bar & Gold O-block at bottom
+                for i in 0..4 {
+                    comp.fill_rounded_rect(ax + 10 + i * cell, ay + ah - cell - 6, cell - 2, cell - 2, 0x38BDF8, 235);
+                }
+                for &(dx, dy) in &[(0, 0), (1, 0), (0, 1), (1, 1)] {
+                    comp.fill_rounded_rect(ax + aw - cell * 2 - 10 + dx * cell, ay + ah - cell * 2 - 6 + dy * cell, cell - 2, cell - 2, 0xFACC15, 240);
+                }
+            }
+            5 => {
+                // Crystal 2048 cover: 2x2 glowing jewel tile cluster
+                comp.fill_rect(ax, ay, aw, ah, 0x0E172A);
+                let sz = (ah / 2 - 10).clamp(16, 44);
+                let gx = ax + (aw - sz * 2 - 8) / 2;
+                let gy = ay + (ah - sz * 2 - 8) / 2;
+                let tiles = [(0, 0, 0x38BDF8), (1, 0, 0x6366F1), (0, 1, 0xEC4899), (1, 1, 0xF59E0B)];
+                for &(c, r, col) in &tiles {
+                    let tx = gx + c * (sz + 8);
+                    let ty = gy + r * (sz + 8);
+                    comp.fill_rounded_rect(tx, ty, sz, sz, col, 245);
+                    comp.fill_rect_alpha(tx + 2, ty + 2, sz - 4, sz / 3, 0xFFFFFF, 75);
+                }
+            }
+            6 => {
+                // Cyber Pong cover: cyan vs magenta neon paddles + glowing rally streak
+                comp.fill_rect(ax, ay, aw, ah, 0x061020);
+                for dy in (6..ah - 6).step_by(12) {
+                    comp.fill_rect_alpha(ax + aw / 2 - 1, ay + dy, 2, 6, 0x38BDF8, 120);
+                }
+                let ph = (ah * 44) / 100;
+                comp.fill_rounded_rect(ax + 12, ay + (ah - ph) / 2 - 6, 8, ph, 0x38BDF8, 255);
+                comp.fill_rounded_rect(ax + aw - 20, ay + (ah - ph) / 2 + 8, 8, ph, 0xEC4899, 255);
+                comp.fill_circle_aa(ax + (aw * 58) / 100, ay + (ah * 46) / 100, 9, 0x38BDF8, 95);
+                comp.fill_circle_aa(ax + (aw * 58) / 100, ay + (ah * 46) / 100, 5, 0xFFFFFF, 255);
+            }
+            _ => {
+                // Mine Sweeper cover: crystal tile grid + ruby flag + radar mine
+                comp.fill_rect(ax, ay, aw, ah, 0x101828);
+                let cell = (ah / 3 - 4).clamp(12, 28);
+                let cols_n = ((aw - 16) / (cell + 3)).clamp(3, 5);
+                let ox = ax + (aw - cols_n * (cell + 3)) / 2;
+                let oy = ay + (ah - 3 * (cell + 3)) / 2;
+                for r in 0..3 {
+                    for c in 0..cols_n {
+                        let tx = ox + c * (cell + 3);
+                        let ty = oy + r * (cell + 3);
+                        let is_mine = r == 1 && c == 1;
+                        let is_flag = r == 0 && c == cols_n - 1;
+                        let bg = if is_mine { 0xDC2626 } else if (r + c) % 2 == 0 { 0x334155 } else { 0x1E293B };
+                        comp.fill_rounded_rect(tx, ty, cell, cell, bg, 240);
+                        comp.fill_rect_alpha(tx + 1, ty + 1, cell - 2, cell / 3, 0xFFFFFF, 45);
+                        if is_mine {
+                            comp.fill_circle_aa(tx + cell / 2, ty + cell / 2, (cell / 4).max(3), 0x0F172A, 255);
+                        } else if is_flag {
+                            comp.fill_rect(tx + cell / 2 - 2, ty + 3, 2, cell - 6, 0xF8FAFC);
+                            comp.fill_rect(tx + cell / 2, ty + 3, (cell / 3).max(4), (cell / 3).max(4), 0xF43F5E);
+                        }
+                    }
+                }
             }
         }
         comp.stroke_rect_alpha(ax, ay, aw, ah, GAME_CATALOG[idx].accent, 175);
@@ -818,91 +1011,90 @@ impl GamesSuite {
         hovered_btn: Option<usize>,
     ) {
         let pal = comp.palette();
+        let style = *comp.style();
         let sel = &GAME_CATALOG[self.selected];
 
         // 1. Sleek Gaming Console Header Bar
         comp.draw_heading(x + 4, y - 2, "Game Library", pal.text_primary);
-        comp.fill_rounded_rect(x + 196, y + 6, 118, 22, sel.accent, 45);
-        comp.stroke_rect_alpha(x + 196, y + 6, 118, 22, sel.accent, 165);
-        comp.draw_ui(x + 206, y + 8, "4 Titles Ready", sel.accent);
+        comp.fill_rounded_rect(x + 196, y + 6, 122, 22, pal.accent, if pal.is_light { 32 } else { 52 });
+        comp.stroke_rect_alpha(x + 196, y + 6, 122, 22, pal.accent, 165);
+        comp.draw_ui(x + 206, y + 8, "8 Titles Ready", pal.accent);
 
-        let hint = "Arrows: Browse  |  Enter: Play";
+        let hint = "Arrows: Browse  |  Enter / 1-8: Play";
         let hw = font_ui_15().measure_str(hint);
         comp.draw_ui(x + w - hw - 4, y + 8, hint, pal.text_muted);
 
         // 2. Refined Console Hero Showcase Banner for Selected Game
-        let hero_y = y + 38;
-        let hero_h = 204;
+        let hero_y = y + 34;
+        let hero_h = 172;
         comp.draw_glass_card(x, hero_y, w, hero_h, pal.card_bg, pal.card_border);
 
         // Hero Cover Artwork (Left)
-        let art_x = x + 14;
-        let art_y = hero_y + 14;
-        let art_w = 268;
-        let art_h = hero_h - 28;
+        let pad = style.card_pad;
+        let art_x = x + pad;
+        let art_y = hero_y + pad;
+        let art_w = 256;
+        let art_h = hero_h - pad * 2;
         Self::draw_cover_art(comp, self.selected, art_x, art_y, art_w, art_h);
-        // Subtle corner tag on cover art
         let bw_tag = font_ui_15().measure_str(sel.badge) + 14;
         comp.fill_rounded_rect(art_x + 8, art_y + 8, bw_tag, 20, 0x0B101B, 215);
         comp.draw_ui(art_x + 15, art_y + 9, sel.badge, 0xE2E8F0);
 
-        // Hero Game Info + Clean Primary "Play Now" Button (Right)
-        let tx = x + 302;
-        let max_tx = x + w - 16;
-        comp.draw_ui(tx, hero_y + 16, sel.genre, pal.accent);
-        comp.draw_heading(tx, hero_y + 36, sel.title, pal.text_primary);
-        comp.draw_ui_clipped(tx, hero_y + 78, max_tx, sel.desc_line1, pal.text_secondary);
-        comp.draw_ui_clipped(tx, hero_y + 98, max_tx, sel.desc_line2, pal.text_secondary);
-        comp.draw_ui_clipped(tx, hero_y + 124, max_tx, sel.controls, pal.text_muted);
+        // Hero Game Info + Glossy Primary "Play Now" Button (Right)
+        let tx = art_x + art_w + 18;
+        let max_tx = x + w - pad;
+        comp.draw_ui(tx, hero_y + 12, sel.genre, pal.accent);
+        comp.draw_heading(tx, hero_y + 30, sel.title, pal.text_primary);
+        comp.draw_ui_clipped(tx, hero_y + 66, max_tx, sel.desc_line1, pal.text_secondary);
+        comp.draw_ui_clipped(tx, hero_y + 84, max_tx, sel.desc_line2, pal.text_secondary);
+        comp.draw_ui_clipped(tx, hero_y + 106, max_tx, sel.controls, pal.text_muted);
 
         let play_hov = hovered_btn == Some(HUB_BTN_PLAY);
-        comp.draw_glass_button(tx, hero_y + 150, 168, 38, pal.accent, pal.accent, true, play_hov);
+        let play_h = (style.button_h + 2).clamp(32, 36);
+        comp.draw_glass_button(tx, hero_y + 128, 158, play_h, pal.accent, pal.accent, true, play_hov);
         let ptxt = "Play Now";
         let pw = font_ui_15().measure_str(ptxt);
-        comp.draw_ui(tx + (168 - pw) / 2, hero_y + 160, ptxt, 0xFFFFFF);
+        comp.draw_ui(tx + (158 - pw) / 2, hero_y + 128 + (play_h - 16) / 2, ptxt, 0xFFFFFF);
 
-        // 3. Clean Console Horizontal Game Shelf (4 Cards)
-        let label_y = hero_y + hero_h + 14;
-        comp.draw_ui(x + 4, label_y, "Choose a Game to Play", pal.text_secondary);
+        // 3. Clean 4x2 Console Game Showcase Grid (8 Cards)
+        let label_y = hero_y + hero_h + style.spacing_md;
+        comp.draw_ui(x + 4, label_y, "All Installed Titles", pal.text_secondary);
 
-        let shelf_y = label_y + 28;
-        let gap = 12;
+        let shelf_y = label_y + 20;
+        let gap = style.spacing_md;
         let card_w = (w - gap * 3) / 4;
-        let card_h = (y + h - shelf_y).clamp(150, 192);
+        let avail_h = (y + h - shelf_y).max(200);
+        let card_h = ((avail_h - gap) / 2).clamp(92, 112);
 
         for (i, entry) in GAME_CATALOG.iter().enumerate() {
-            let cx = x + (i as i32) * (card_w + gap);
+            let col = (i % 4) as i32;
+            let row = (i / 4) as i32;
+            let cx = x + col * (card_w + gap);
             let is_sel = self.selected == i;
             let is_hov = hovered_btn == Some(i);
-            let lift = if is_sel { -4 } else if is_hov { -2 } else { 0 };
-            let cy = shelf_y + lift;
+            let lift = if is_sel { -3 } else if is_hov { -2 } else { 0 };
+            let cy = shelf_y + row * (card_h + 10) + lift;
 
             let card_bg = if is_sel { pal.btn_base } else { pal.card_bg };
-            let border = if is_sel { pal.accent } else if is_hov { pal.btn_border } else { pal.card_border };
+            let border = if is_sel { entry.accent } else if is_hov { pal.btn_border } else { pal.card_border };
             comp.draw_glass_card(cx, cy, card_w, card_h, card_bg, border);
             if is_sel {
-                comp.stroke_rect_alpha(cx, cy, card_w, card_h, pal.accent, 215);
+                comp.stroke_rect_alpha(cx, cy, card_w, card_h, entry.accent, 225);
             }
 
             // Miniature Cover Art Thumbnail
-            let thumb_h = (card_h - 74).max(74);
-            Self::draw_cover_art(comp, i, cx + 10, cy + 10, card_w - 20, thumb_h);
+            let thumb_h = (card_h - 46).clamp(44, 64);
+            Self::draw_cover_art(comp, i, cx + 8, cy + 7, card_w - 16, thumb_h);
 
             // Title & Genre
-            let ty = cy + 16 + thumb_h;
+            let ty = cy + 11 + thumb_h;
+            comp.draw_ui_clipped(cx + 10, ty, cx + card_w - 8, entry.short_title, pal.text_primary);
             comp.draw_ui_clipped(
-                cx + 12,
-                ty,
-                cx + card_w - 10,
-                entry.short_title,
-                pal.text_primary,
-            );
-            comp.draw_ui_clipped(
-                cx + 12,
-                ty + 20,
-                cx + card_w - 10,
-                if is_sel { "Press Enter to Play" } else { entry.genre },
-                if is_sel { pal.accent } else { pal.text_muted },
+                cx + 10,
+                ty + 17,
+                cx + card_w - 8,
+                if is_sel { "Enter to Play" } else { entry.genre },
+                if is_sel { entry.accent } else { pal.text_muted },
             );
         }
     }
@@ -924,7 +1116,6 @@ impl GamesSuite {
         let pal = comp.palette();
         let cur = &GAME_CATALOG[self.selected];
 
-        // Clean In-Game Console Top Bar: `< Library` + Game Title + `Restart`
         comp.draw_glass_button(
             x,
             y,
@@ -948,7 +1139,7 @@ impl GamesSuite {
             96,
             30,
             pal.btn_base,
-            0xF59E0B,
+            pal.caution,
             false,
             hovered_btn == Some(PLAY_BTN_RESTART),
         );
@@ -962,6 +1153,10 @@ impl GamesSuite {
             GameTab::TheftRun => self.theft_run.render(comp, x, gy, w, gh),
             GameTab::Snake => self.snake.render(comp, x, gy, w, gh),
             GameTab::Breaker => self.breaker.render(comp, x, gy, w, gh),
+            GameTab::Blocks => self.blocks.render(comp, x, gy, w, gh),
+            GameTab::Tile2048 => self.tile2048.render(comp, x, gy, w, gh),
+            GameTab::Pong => self.pong.render(comp, x, gy, w, gh),
+            GameTab::Mines => self.mines.render(comp, x, gy, w, gh),
         }
     }
 }

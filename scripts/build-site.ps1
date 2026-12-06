@@ -11,7 +11,8 @@ New-Item -ItemType Directory -Force -Path $SiteDataDir | Out-Null
 $DocSpecs = @(
     @{ id = "getting-started";        title = "Getting Started & Troubleshooting";     path = "docs\getting-started.md" },
     @{ id = "user-guide";             title = "User Guide";                            path = "docs\user-guide.md" },
-    @{ id = "zirvfs-guide";           title = "ZirvFS v1.0 & Disk Admin Manual";       path = "docs\zirvfs-guide.md" },
+    @{ id = "zirvsdk-guide";          title = "ZirvSDK & Crystal Glass UI Architecture"; path = "docs\zirvsdk-guide.md" },
+    @{ id = "zirvfs-guide";           title = "ZirvFS v2.0 & Disk Admin Manual";       path = "docs\zirvfs-guide.md" },
     @{ id = "zirvnet-guide";          title = "ZirvNet v1.0 Networking Manual";        path = "docs\zirvnet-guide.md" },
     @{ id = "zirvshell-reference";    title = "ZirvShell Command Reference";           path = "docs\zirvshell-reference.md" },
     @{ id = "architecture-reference"; title = "Architecture & Syscall ABI Reference";  path = "docs\architecture-reference.md" },
@@ -23,6 +24,7 @@ $DocSpecs = @(
 $DocLinkMap = @{
     "getting-started.md"        = "getting-started"
     "user-guide.md"             = "user-guide"
+    "zirvsdk-guide.md"          = "zirvsdk-guide"
     "zirvfs-guide.md"           = "zirvfs-guide"
     "zirvnet-guide.md"          = "zirvnet-guide"
     "zirvshell-reference.md"    = "zirvshell-reference"

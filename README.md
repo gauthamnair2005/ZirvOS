@@ -15,9 +15,9 @@
 [![Downloads](https://img.shields.io/github/downloads/gauthamnair2005/ZirvOS/total?style=flat-square&color=047857)](https://github.com/gauthamnair2005/ZirvOS/releases)
 
 **A modern, non-POSIX, capability-based hybrid x86_64 operating system written from scratch in 100% pure Rust**  
-*Zero external crates · Zero C code · ZirvFS v1.0 CoW/VCS · Real TCP/IP Networking · Executive Ring-3 Workstation*
+*Zero external crates · Zero C code · Crystal Glass UI &amp; ZirvSDK · ZirvFS v2.0 AEAD + exFAT + RAM tmpfs · Real TCP/IP Networking*
 
-[Official Website](https://gauthamnair2005.github.io/ZirvOS/) · [Web Docs](https://gauthamnair2005.github.io/ZirvOS/docs.html) · [GitHub Wiki](https://github.com/gauthamnair2005/ZirvOS/wiki) · [Security Policy](SECURITY.md) · [Architecture](#architecture--data-flow) · [Telemetry](#live-build-telemetry) · [Quick Start](#quick-start) · [Releases](#automated-releases--changelog)
+[Official Website](https://gauthamnair2005.github.io/ZirvOS/) · [Web Docs](https://gauthamnair2005.github.io/ZirvOS/docs.html) · [GitHub Wiki](https://github.com/gauthamnair2005/ZirvOS/wiki) · [ZirvSDK Guide](docs/zirvsdk-guide.md) · [Security Policy](SECURITY.md) · [Architecture](#architecture--data-flow) · [Telemetry](#live-build-telemetry) · [Quick Start](#quick-start) · [Releases](#automated-releases--changelog)
 
 </div>
 
@@ -40,7 +40,9 @@ flowchart LR
     KERN -->|"Capability Verifier"| INIT["INIT.ELF<br/>crates/zirvos-init"]
     KERN -->|"Zero-Copy VMO + IPC"| UI["ZIRVUI.ELF (Default)<br/>crates/zirv-ui"]
     KERN -->|"Fallback Shell"| SH["ZIRVSHELL.ELF<br/>crates/zirv-shell"]
-    UI --> FLUX["zirv-flux<br/>Frosted Compositor"]
+    UI --> SDK["zirv-sdk<br/>Centralized App SDK"]
+    SDK --> FLUX["zirv-flux<br/>Crystal Glass Compositor"]
+    UI --> FLUX
     UI --> Z3D["zirv-3d<br/>Zirv3D v2.0 PBR Engine"]
     UI --> SH
 ```
@@ -48,13 +50,14 @@ flowchart LR
 | Crate | Binary / Lib | Purpose |
 | :--- | :---: | :--- |
 | [`crates/zirvos-abi`](crates/zirvos-abi) | `lib` | Non-POSIX capability handles, syscalls, IPC &amp; UEFI boot protocol structs |
-| [`crates/zirvos-boot`](crates/zirvos-boot) | `BOOTX64.EFI` | Pure-Rust UEFI bootloader (`1 GiB`/`2 MiB` 64 TiB direct-map paging, ELF loader) |
-| [`crates/zirvos-kernel`](crates/zirvos-kernel) | `ZIRVIUM.ELF` | SMP hybrid kernel, memory/VMO core, ZirvNet v1.0, PCIe/VirtIO/HDA/AHCI drivers |
+| [`crates/zirvos-boot`](crates/zirvos-boot) | `BOOTX64.EFI` | Pure-Rust UEFI bootloader (`1 GiB`/`2 MiB` 64 TiB direct-map paging, sealed rootfs &amp; ELF loader) |
+| [`crates/zirvos-kernel`](crates/zirvos-kernel) | `ZIRVIUM.ELF` | SMP hybrid kernel, SMAP/SMEP/UMIP, ZirvFS v2.0 AEAD + exFAT + tmpfs, ZirvNet v1.0, USB xHCI + Intel I2C-HID + PCIe drivers |
 | [`crates/zirvos-init`](crates/zirvos-init) | `INIT.ELF` | Ring-3 capability, IPC channel, and pipe bootstrap verifier |
 | [`crates/zirv-shell`](crates/zirv-shell) | `ZIRVSHELL.ELF` + `lib` | Non-POSIX structured command &amp; native kernel `Pipe` terminal engine |
-| [`crates/zirv-flux`](crates/zirv-flux) | `lib` | Ring-3 VMO-backed frosted-glass compositor &amp; dirty-rectangle blitter |
+| [`crates/zirv-flux`](crates/zirv-flux) | `lib` | Ring-3 Crystal Glass compositor, `/etc/ui/theme.conf` style engine, 9 procedural &amp; HD scenic wallpapers, dynamic cursors |
+| [`crates/zirv-sdk`](crates/zirv-sdk) | `lib` | Centralized declarative `#![no_std]` app SDK (`Ui::hit_test` / `Ui::render` single-source layout &amp; semantic intents) |
 | [`crates/zirv-3d`](crates/zirv-3d) | `lib` | Zirv3D v2.0 SSE2 PBR, 16×16 Hi-Z, procedural mipmap atlas, HDR Bloom &amp; Auto-DRS |
-| [`crates/zirv-ui`](crates/zirv-ui) | `ZIRVUI.ELF` | Default desktop environment, window manager, 8 built-in apps &amp; 4 games |
+| [`crates/zirv-ui`](crates/zirv-ui) | `ZIRVUI.ELF` | Default desktop environment, live-resizing window manager, 12 built-in everyday apps &amp; 8-title game library |
 
 </details>
 
@@ -70,13 +73,13 @@ flowchart LR
 | Binary | Target | Subsystem | Release Size |
 | :--- | :--- | :--- | ---: |
 | `BOOTX64.EFI` | `x86_64-unknown-uefi` | Pure-Rust UEFI Bootloader (64 TiB 1G/2M Paging) | **11.5 KiB** |
-| `ZIRVIUM.ELF` | `x86_64-unknown-none` | Zirvium Hybrid Kernel · ZirvNet v1.0 · Drivers | **846.2 KiB** |
+| `ZIRVIUM.ELF` | `x86_64-unknown-none` | Zirvium Hybrid Kernel · ZirvNet v1.0 · Drivers | **682.3 KiB** |
 | `INIT.ELF` | `x86_64-unknown-none` | Ring-3 Capability & IPC Bootstrap Verifier | **29.4 KiB** |
 | `ZIRVSHELL.ELF` | `x86_64-unknown-none` | Standalone Non-POSIX Structured Pipe Shell | **244.7 KiB** |
-| `ZIRVUI.ELF` | `x86_64-unknown-none` | ZirvUI Desktop · ZirvFlux · Zirv3D v2.0 · Games | **961.9 KiB** |
-| **Total OS** | **5 Binaries (`v0.6.0`)** | **`106` `.rs` files · `50,207` LOC · `0` external crates** | **2.04 MiB** |
+| `ZIRVUI.ELF` | `x86_64-unknown-none` | ZirvUI Desktop · ZirvFlux · Zirv3D v2.0 · Games | **1,162.4 KiB** |
+| **Total OS** | **5 Binaries (`v0.7.0`)** | **`114` `.rs` files · `55,308` LOC · `0` external crates** | **2.08 MiB** |
 
-> ⚡ **Latest Automated Build:** [`v0.6.0`](https://github.com/gauthamnair2005/ZirvOS/releases/tag/v0.6.0) · Commit `1e87782` · Synced `2026-12-06` · [Download UEFI Disk Image & ESP Zip](https://github.com/gauthamnair2005/ZirvOS/releases/latest)
+> ⚡ **Latest Automated Build:** [`v0.7.0`](https://github.com/gauthamnair2005/ZirvOS/releases/tag/v0.7.0) · Commit `60dd8e8` · Synced `2026-12-06` · [Download UEFI Disk Image & ESP Zip](https://github.com/gauthamnair2005/ZirvOS/releases/latest)
 <!-- ZIRVOS:LIVE_TELEMETRY_END -->
 
 ---
@@ -86,23 +89,31 @@ flowchart LR
 Select any subsystem below to inspect its technical specifications.
 
 <details open>
-<summary><b>Zirvium Kernel v0.4</b> — 64 TiB Memory, SMP, Capabilities &amp; Hybrid Drivers</summary>
+<summary><b>ZirvFlux Crystal Glass, ZirvSDK &amp; ZirvUI Workstation (`v0.7.0`)</b> — Centralized UI Engine, Live Resize, Scenic Landscapes &amp; 12 Apps</summary>
 
-- **Uncapped 64 TiB Memory Architecture:** 4-level x86_64 Higher-Half Direct Map (`HHDM_BASE = 0xFFFF_8000_0000_0000`) with `1 GiB` (`PDPE1GB`) / `2 MiB` huge pages, CPUID `MAXPHYADDR` probing, and an on-demand dynamically growing kernel heap across a `63 TiB` virtual arena (`0xFFFF_C000_0000_0000`).
-- **Multi-Core SMP &amp; 250 Hz Preemptive Scheduler:** ACPI MADT discovery + pure-Rust `16→32→64-bit` `INIT-SIPI-SIPI` Application Processor bring-up with `4 ms` LAPIC tick resolution.
-- **Capability &amp; Object Core:** Generational `HandleTable` (CSpace), `Channel`, `Pipe`, zero-copy shared `Vmo` graphics surfaces, `Port`, `Timer`, and non-POSIX `store://` Object Store.
-- **Native Hardware Drivers:** PCI/PCIe enumerator with BAR size probing, **Intel HDA Audio** (`hda-duplex`), **AHCI 1.x SATA DMA** + Live RAM Volume, **VirtIO-GPU 1.0** + **Bochs VBE Dispi** + **UEFI GOP** with **PAT Write-Combining VRAM**, **VirtIO 1.0 Seamless Absolute Tablet** + PS/2 IntelliMouse, PS/2 Keyboard, COM1 UART, CMOS RTC, Graphical Bootsplash, and ACPI Shutdown/Reboot.
+- **Centralized File-Governed UI (`/etc/ui/theme.conf` + `crates/zirv-sdk`):** Every core app and third-party **ZirvSDK** app declares only content and semantic intent (`Tone`, `ButtonKind`) using single-source `Ui::hit_test` + `Ui::render`. ZirvOS centrally governs spacing, button sizes, glass strength, animations, and theme colors — press `Alt+R` to hot-reload live overrides from `/tmp/ui-theme.conf`.
+- **Crystal Glass (`ZirvGlass`) Compositor &amp; Live Windowing:** 2-pass pre-blurred `1/4`-res frosted glass, diagonal crystal reflections, double-bevel rims, 60 FPS integer cubic ease-out popup/window/toast animations, **live 8-way edge &amp; corner window resizing** with dynamic resize cursors, and a connected 3-button **Minimize | Maximize/Restore | Close** titlebar pill (plus double-click titlebar, drag-to-unmaximize, and `Alt+X`).
+- **Pure-Black Boot Splash &amp; Dual-Orbital Buffer Progress Circle:** Seamless pitch-black `#000000` early-kernel and Ring-3 handoff featuring only the centered **ZirvOS** monogram and signature dual-orbital buffer circle.
+- **9 Curated Procedural Wallpapers (Light &amp; Dark Adaptive):** Includes 4 crisp **native-HD scenic natural landscapes** (**Pine Forest**, **River Valley**, **Lush Meadow**, **Alpine Lake** with true mirrored reflections) alongside **Crystal Prism**, **Aurora Veil**, **Sunset Horizon**, **Amethyst Silk**, and **Obsidian Wave** — switchable live via **Settings → Personalize** or `Alt+W`.
+- **12 Everyday Apps &amp; 8-Title Game Library:** **Files**, **Security**, **Settings**, **Task Manager**, **Notes**, **Calculator**, **Clock &amp; Stopwatch**, **Calendar**, **Unit Converter**, **Paint Studio**, **Terminal**, and **Games** (*Neon Velocity 3D*, *Theft Run 3D*, *Neon Snake*, *Brick Breaker*, *Prism Blocks*, *Crystal 2048*, *Cyber Pong*, *Mine Sweeper*).
 
 </details>
 
 <details>
-<summary><b>ZirvFS v1.0 Filesystem</b> — CoW, Built-in Version Control, Self-Healing Redundancy, SSD Wear Leveling &amp; HDD C-LOOK I/O</summary>
+<summary><b>Zirvium Kernel v0.7</b> — 64 TiB Memory, SMP, SMAP/SMEP/UMIP, Bare-Metal USB xHCI &amp; I2C-HID</summary>
 
-- **Copy-on-Write (CoW) &amp; Atomic 4-Way Uberblock Ring (`crates/zirvos-kernel/src/zirvfs/`):** 4 KiB block storage with 4 redundant outer+inner Uberblock slots committed atomically per `txg`, Castagnoli **CRC32C** block verification, and pure-Rust **FIPS 180-4 SHA-256** Merkle digests.
-- **Built-in Native Version Control:** Every write creates an immutable version (`v1, v2, ...`); supports O(1) refcounted whole-FS `commit`, `branch`, `checkout`, and non-destructive `rollback` via ZirvShell (`fs ...`) or the **Files - ZirvFS** desktop app.
-- **Self-Healing Redundancy:** Selectable **`Mirror2`** (2× cross-zone ditto blocks), **`Parity`** (3+1 XOR stripe reconstruction), or `Single`; detects silent bit-rot on every read/scrub and heals transparently via CoW (`fs corrupt` + `fs scrub`).
-- **SSD/Flash Wear Leveling &amp; HDD-Optimized I/O:** Dynamic `min_wear` allocation + Static cold-data migration + batched **TRIM/Discard** + Write Amplification telemetry; **HDD C-LOOK circular elevator** seek sorting, sequential extent coalescing, 3-zone platter placement (Outer Hot / Mid Replica / Inner Parity), and 64-slot block cache + adaptive read-ahead; hardware ATA IDENTIFY Word 217/169 RPM &amp; TRIM detection.
-- **Volume &amp; Disk Administration:** Full ZirvShell disk toolkit (`mkfs.zirvfs`, `mkfs.fat32`, `format`, `part init|list|add` UEFI GPT, `lsblk`, `blkid`, `df`, `mount`/`umount`, `fsck`, `wipefs`, `disk probe|bench`) with automatic Boot-ESP protection.
+- **Uncapped 64 TiB Memory Architecture:** 4-level x86_64 Higher-Half Direct Map (`HHDM_BASE = 0xFFFF_8000_0000_0000`) with `1 GiB` (`PDPE1GB`) / `2 MiB` huge pages, dedicated Uncacheable (`UC`) MMIO arena (`PML4[506]`), dedicated PAT Write-Combining GPU VRAM alias (`PML4[508]`), and dynamic kernel heap across `61 TiB`.
+- **Multi-Core SMP &amp; Hardware Isolation:** ACPI MADT discovery (xAPIC-UC &amp; x2APIC MSRs), pure-Rust `INIT-SIPI-SIPI` AP bring-up, `250 Hz` LAPIC preemption, `CR4.SMEP`, `CR4.SMAP` (`STAC`/`CLAC` usercopy), `CR4.UMIP`, `EFER.NXE`, and Ring-0 Security Audit Ring.
+- **Bare-Metal &amp; Virtual Hardware Drivers:** PCI/PCIe enumerator, **USB 3.x xHCI + HID Boot** (keyboards &amp; mice with `USBLEGSUP` handoff), **Intel LPSS DesignWare I2C-HID** precision touchpads, **PS/2 8042** + VirtIO Tablet, **Intel HDA Audio**, **AHCI 1.x SATA DMA**, **VirtIO-GPU 1.0** + Bochs VBE + UEFI GOP, COM1 auto-probe UART, CMOS RTC, and ACPI Power.
+
+</details>
+
+<details>
+<summary><b>ZirvFS v2.0 Filesystem</b> — Sealed Read-Only ISO Root, RAM tmpfs, exFAT, ChaCha20-Poly1305 AEAD &amp; CoW/VCS</summary>
+
+- **Linux/Windows-Style Boot Layout (`zirvos.iso`):** Boots a SHA-256 Merkle-verified Read-Only **ZirvFS v2.0** root image at `/`, zero-wear volatile RAM `tmpfs` at `/tmp` &amp; `/run`, and persistent **ZirvFS v2.0** or **Microsoft exFAT** data drives under `/mnt/*`.
+- **Persistent CoW, Built-in VCS &amp; Self-Healing:** 4-way atomic Uberblock ring, `ZIRVMET1` metadata persistence, Castagnoli **CRC32C** + **SHA-256**, O(1) commits/branches/rollbacks, `Mirror2` &amp; 3+1 XOR `Parity` self-healing, per-file WORM immutability, SSD wear leveling + TRIM, and HDD C-LOOK seek sorting.
+- **RFC 8439 ChaCha20-Poly1305 AEAD Encryption:** Pure-Rust PBKDF2-HMAC-SHA256 volume encryption (`mkfs.zirvfs ... --encrypt`), plus `mkfs.exfat`, `mkfs.fat32`, UEFI GPT partitioning, and Boot-ESP guard.
 
 </details>
 
@@ -115,15 +126,6 @@ Select any subsystem below to inspect its technical specifications.
   - **Diagnostics &amp; Control:** **RFC 792 ICMP** Echo with microsecond RTT &amp; TTL tracking + Traceroute error decoding (`ping`, `traceroute`).
   - **Auto-Config &amp; Naming:** Full **RFC 2131 DHCPv4** state machine (`DISCOVER → OFFER → REQUEST → ACK → RELEASE`) and **RFC 1035 DNS** resolver with 32-entry TTL cache, CNAME/multi-A/PTR reverse lookups, and fallback servers (`1.1.1.1`).
   - **Transport &amp; Web:** Real **RFC 793 TCP** 3-way handshake, data streaming &amp; teardown (`tcpping`, live `http` GET verified against real servers like Cloudflare / `example.com`).
-
-</details>
-
-<details>
-<summary><b>ZirvFlux Compositor &amp; ZirvUI Workstation</b> — Executive Light &amp; Dark Modes, Apps &amp; Telemetry</summary>
-
-- **ZirvFlux Engine:** Pre-blurred `1/4`-resolution subtle translucency (`O(1)` sampling), 64-bit paired-pixel span blits, clipped dirty-rectangle compositing, direct game viewport fast path, and automatic hardware capability gating (`GpuInfo.transparency_supported`).
-- **ZirvUI Experience:** Anti-aliased **Inter** &amp; **JetBrains Mono** fonts, **Executive Light Mode (default) &amp; Dark Mode**, **6 Corporate Accent Colors**, revamped **ZirvOS Architectural Monogram**, draggable desktop icon grid, pinnable/reorderable taskbar, right-click context menus, Start menu, and Intel HDA audio flyout.
-- **Built-in Apps &amp; Utilities:** **Files (ZirvFS Explorer)**, **Task Manager** (*Processes*, *Performance Graphs*, *Hardware Devices*), **Settings** (*Personalize*, *Display*, *Sound*, *Network*, *Devices*, *About*), **Terminal (ZirvShell)**, **Notes** (ZirvFS versioned), **Calculator**, **Clock &amp; Stopwatch**, and **Games Suite**.
 
 </details>
 
@@ -217,10 +219,11 @@ qemu-system-x86_64 -machine q35 -cpu qemu64,+smep,+pdpe1gb -smp 4 -m 4G \
 | Resource | Web Portal | Markdown Source |
 | :--- | :--- | :--- |
 | **Official ZirvOS Website** | [**gauthamnair2005.github.io/ZirvOS**](https://gauthamnair2005.github.io/ZirvOS/) | [`site/`](site/) |
-| **GitHub Wiki (12 Pages)** | [**ZirvOS Wiki**](https://github.com/gauthamnair2005/ZirvOS/wiki) | [`wiki/`](wiki/) |
+| **GitHub Wiki (14 Pages)** | [**ZirvOS Wiki**](https://github.com/gauthamnair2005/ZirvOS/wiki) | [`wiki/`](wiki/) |
 | **Getting Started &amp; Troubleshooting** | [Web Getting Started](https://gauthamnair2005.github.io/ZirvOS/docs.html?doc=getting-started) | [`docs/getting-started.md`](docs/getting-started.md) |
 | **User Guide** | [Web User Guide](https://gauthamnair2005.github.io/ZirvOS/docs.html?doc=user-guide) | [`docs/user-guide.md`](docs/user-guide.md) |
-| **ZirvFS v1.0 &amp; Disk Admin Manual** | [Web ZirvFS Manual](https://gauthamnair2005.github.io/ZirvOS/docs.html?doc=zirvfs-guide) | [`docs/zirvfs-guide.md`](docs/zirvfs-guide.md) |
+| **ZirvSDK &amp; Centralized UI Architecture** | [Web ZirvSDK Guide](https://gauthamnair2005.github.io/ZirvOS/docs.html?doc=zirvsdk-guide) | [`docs/zirvsdk-guide.md`](docs/zirvsdk-guide.md) |
+| **ZirvFS v2.0 &amp; Disk Admin Manual** | [Web ZirvFS Manual](https://gauthamnair2005.github.io/ZirvOS/docs.html?doc=zirvfs-guide) | [`docs/zirvfs-guide.md`](docs/zirvfs-guide.md) |
 | **ZirvNet v1.0 Networking Manual** | [Web ZirvNet Manual](https://gauthamnair2005.github.io/ZirvOS/docs.html?doc=zirvnet-guide) | [`docs/zirvnet-guide.md`](docs/zirvnet-guide.md) |
 | **ZirvShell Command Reference** | [Web ZirvShell Reference](https://gauthamnair2005.github.io/ZirvOS/docs.html?doc=zirvshell-reference) | [`docs/zirvshell-reference.md`](docs/zirvshell-reference.md) |
 | **Architecture &amp; Syscall ABI Reference** | [Web Architecture Reference](https://gauthamnair2005.github.io/ZirvOS/docs.html?doc=architecture-reference) | [`docs/architecture-reference.md`](docs/architecture-reference.md) |

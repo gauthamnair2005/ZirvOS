@@ -1,4 +1,9 @@
-//! Dynamic **ZirvFlux** Professional Theme Engine (Dark Mode, Light Mode & Refined Accents).
+//! Centralized **ZirvFlux** UI Design Language & File-Governed Theme Specification.
+//!
+//! All system and third-party apps built with `zirv-sdk` inherit spacing, control dimensions,
+//! glass diffusion strength, animation pacing, and semantic status tones directly from
+//! `UiStyleSpec`, which ZirvOS loads from `/etc/ui/theme.conf` (and optional `/tmp/ui-theme.conf`).
+//! Upgrading ZirvOS's UI language automatically updates every application without app changes.
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ThemeMode {
@@ -46,12 +51,393 @@ pub const ACCENT_PRESETS: [AccentPreset; 6] = [
     },
 ];
 
-/// Complete refined color palette derived from `(ThemeMode, accent_idx)` so every window,
-/// card, button, taskbar, Start menu, and text surface stays crisp, calm, and legible.
+/// Curated desktop wallpaper preset with harmonious Light & Dark preview palettes.
+#[derive(Clone, Copy)]
+pub struct WallpaperPreset {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub is_scenic: bool,
+    pub light_top: u32,
+    pub light_mid: u32,
+    pub light_bot: u32,
+    pub dark_top: u32,
+    pub dark_mid: u32,
+    pub dark_bot: u32,
+}
+
+pub const WALLPAPER_PRESETS: [WallpaperPreset; 9] = [
+    WallpaperPreset {
+        id: "crystal",
+        name: "Crystal Prism",
+        is_scenic: false,
+        light_top: 0xDCEAF9,
+        light_mid: 0xBBD8F6,
+        light_bot: 0x9EC5EE,
+        dark_top: 0x091124,
+        dark_mid: 0x13264A,
+        dark_bot: 0x1B3666,
+    },
+    WallpaperPreset {
+        id: "forest",
+        name: "Pine Forest",
+        is_scenic: true,
+        light_top: 0x93C5FD,
+        light_mid: 0x679AA8,
+        light_bot: 0x16533D,
+        dark_top: 0x071226,
+        dark_mid: 0x113638,
+        dark_bot: 0x061C17,
+    },
+    WallpaperPreset {
+        id: "river",
+        name: "River Valley",
+        is_scenic: true,
+        light_top: 0x60A5FA,
+        light_mid: 0x4ADE80,
+        light_bot: 0x0284C7,
+        dark_top: 0x081830,
+        dark_mid: 0x0F3D34,
+        dark_bot: 0x0A3357,
+    },
+    WallpaperPreset {
+        id: "meadow",
+        name: "Lush Meadow",
+        is_scenic: true,
+        light_top: 0x7DD3FC,
+        light_mid: 0x86EFAC,
+        light_bot: 0x15803D,
+        dark_top: 0x071C21,
+        dark_mid: 0x0F4C3A,
+        dark_bot: 0x062419,
+    },
+    WallpaperPreset {
+        id: "alpine",
+        name: "Alpine Lake",
+        is_scenic: true,
+        light_top: 0x60A5FA,
+        light_mid: 0xFDE68A,
+        light_bot: 0x1E4E6E,
+        dark_top: 0x0D112C,
+        dark_mid: 0x7E2D52,
+        dark_bot: 0x0B1E36,
+    },
+    WallpaperPreset {
+        id: "aurora",
+        name: "Aurora Veil",
+        is_scenic: false,
+        light_top: 0xCCFBF1,
+        light_mid: 0xBAE6FD,
+        light_bot: 0xDDD6FE,
+        dark_top: 0x061420,
+        dark_mid: 0x0C3848,
+        dark_bot: 0x1D1B4B,
+    },
+    WallpaperPreset {
+        id: "sunset",
+        name: "Sunset Horizon",
+        is_scenic: false,
+        light_top: 0xFDE2D2,
+        light_mid: 0xFBC7B2,
+        light_bot: 0xE6B8D4,
+        dark_top: 0x1A0F2E,
+        dark_mid: 0x6B2748,
+        dark_bot: 0xC25A38,
+    },
+    WallpaperPreset {
+        id: "amethyst",
+        name: "Amethyst Silk",
+        is_scenic: false,
+        light_top: 0xEDE9FE,
+        light_mid: 0xDDD6FE,
+        light_bot: 0xF5D0FE,
+        dark_top: 0x140E29,
+        dark_mid: 0x331D5E,
+        dark_bot: 0x581C87,
+    },
+    WallpaperPreset {
+        id: "obsidian",
+        name: "Obsidian Wave",
+        is_scenic: false,
+        light_top: 0xEEF2F6,
+        light_mid: 0xD8E0EA,
+        light_bot: 0xBFCAD8,
+        dark_top: 0x0D1117,
+        dark_mid: 0x1B2330,
+        dark_bot: 0x2B3648,
+    },
+];
+
+/// Centralized OS UI Design Tokens loaded from `/etc/ui/theme.conf` (and optional overrides).
+/// Governs layout rhythm, control heights, animation durations, glass frost intensity, and
+/// semantic status colors across the entire OS and every `zirv-sdk` application.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct UiStyleSpec {
+    pub default_mode: ThemeMode,
+    pub default_accent: usize,
+    pub default_wallpaper: usize,
+    pub spacing_sm: i32,
+    pub spacing_md: i32,
+    pub spacing_lg: i32,
+    pub card_pad: i32,
+    pub button_h: i32,
+    pub tab_h: i32,
+    pub row_h: i32,
+    pub progress_h: i32,
+    pub glass_strength: u32,
+    pub anim_popup_ms: u64,
+    pub anim_window_ms: u64,
+    pub positive_light: u32,
+    pub positive_dark: u32,
+    pub caution_light: u32,
+    pub caution_dark: u32,
+    pub danger_light: u32,
+    pub danger_dark: u32,
+    pub info_light: u32,
+    pub info_dark: u32,
+    pub loaded_from_file: bool,
+}
+
+impl UiStyleSpec {
+    pub const fn default_crystal() -> Self {
+        Self {
+            default_mode: ThemeMode::Light,
+            default_accent: 0,
+            default_wallpaper: 0,
+            spacing_sm: 6,
+            spacing_md: 10,
+            spacing_lg: 14,
+            card_pad: 12,
+            button_h: 32,
+            tab_h: 30,
+            row_h: 28,
+            progress_h: 10,
+            glass_strength: 205,
+            anim_popup_ms: 180,
+            anim_window_ms: 170,
+            positive_light: 0x059669,
+            positive_dark: 0x34D399,
+            caution_light: 0xB45309,
+            caution_dark: 0xF59E0B,
+            danger_light: 0xDC2626,
+            danger_dark: 0xF87171,
+            info_light: 0x0284C7,
+            info_dark: 0x38BDF8,
+            loaded_from_file: false,
+        }
+    }
+
+    /// Parse declarative `key = value` lines from `/etc/ui/theme.conf` or `/tmp/ui-theme.conf`.
+    /// Unknown keys are safely ignored so future OS theme profiles stay forward-compatible.
+    pub fn apply_config(&mut self, text: &str) -> bool {
+        let mut applied = false;
+        for raw_line in text.lines() {
+            let line = raw_line.trim();
+            if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
+                continue;
+            }
+            let Some((k_raw, v_raw)) = line.split_once('=') else {
+                continue;
+            };
+            let key = k_raw.trim();
+            let val = v_raw.trim();
+            match key {
+                "ui.theme" => {
+                    if val.eq_ignore_ascii_case("dark") {
+                        self.default_mode = ThemeMode::Dark;
+                        applied = true;
+                    } else if val.eq_ignore_ascii_case("light") {
+                        self.default_mode = ThemeMode::Light;
+                        applied = true;
+                    }
+                }
+                "ui.accent" => {
+                    if let Some(n) = parse_u32_dec(val) {
+                        self.default_accent = (n as usize) % ACCENT_PRESETS.len();
+                        applied = true;
+                    } else {
+                        for (i, p) in ACCENT_PRESETS.iter().enumerate() {
+                            if val.eq_ignore_ascii_case(p.name) {
+                                self.default_accent = i;
+                                applied = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+                "ui.wallpaper" => {
+                    if let Some(n) = parse_u32_dec(val) {
+                        self.default_wallpaper = (n as usize) % WALLPAPER_PRESETS.len();
+                        applied = true;
+                    } else {
+                        for (i, p) in WALLPAPER_PRESETS.iter().enumerate() {
+                            if val.eq_ignore_ascii_case(p.id) || val.eq_ignore_ascii_case(p.name) {
+                                self.default_wallpaper = i;
+                                applied = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+                "ui.spacing.sm" => {
+                    if let Some(n) = parse_u32_dec(val) {
+                        self.spacing_sm = (n as i32).clamp(4, 14);
+                        applied = true;
+                    }
+                }
+                "ui.spacing.md" => {
+                    if let Some(n) = parse_u32_dec(val) {
+                        self.spacing_md = (n as i32).clamp(6, 20);
+                        applied = true;
+                    }
+                }
+                "ui.spacing.lg" => {
+                    if let Some(n) = parse_u32_dec(val) {
+                        self.spacing_lg = (n as i32).clamp(10, 26);
+                        applied = true;
+                    }
+                }
+                "ui.card.pad" => {
+                    if let Some(n) = parse_u32_dec(val) {
+                        self.card_pad = (n as i32).clamp(8, 22);
+                        applied = true;
+                    }
+                }
+                "ui.control.button_h" => {
+                    if let Some(n) = parse_u32_dec(val) {
+                        self.button_h = (n as i32).clamp(26, 42);
+                        applied = true;
+                    }
+                }
+                "ui.control.tab_h" => {
+                    if let Some(n) = parse_u32_dec(val) {
+                        self.tab_h = (n as i32).clamp(24, 38);
+                        applied = true;
+                    }
+                }
+                "ui.control.row_h" => {
+                    if let Some(n) = parse_u32_dec(val) {
+                        self.row_h = (n as i32).clamp(24, 38);
+                        applied = true;
+                    }
+                }
+                "ui.glass.strength" => {
+                    if let Some(n) = parse_u32_dec(val) {
+                        self.glass_strength = n.clamp(100, 245);
+                        applied = true;
+                    }
+                }
+                "ui.anim.popup_ms" => {
+                    if let Some(n) = parse_u32_dec(val) {
+                        self.anim_popup_ms = (n as u64).clamp(60, 400);
+                        applied = true;
+                    }
+                }
+                "ui.anim.window_ms" => {
+                    if let Some(n) = parse_u32_dec(val) {
+                        self.anim_window_ms = (n as u64).clamp(60, 400);
+                        applied = true;
+                    }
+                }
+                "ui.color.positive.light" => {
+                    if let Some(c) = parse_hex_rgb(val) {
+                        self.positive_light = c;
+                        applied = true;
+                    }
+                }
+                "ui.color.positive.dark" => {
+                    if let Some(c) = parse_hex_rgb(val) {
+                        self.positive_dark = c;
+                        applied = true;
+                    }
+                }
+                "ui.color.caution.light" => {
+                    if let Some(c) = parse_hex_rgb(val) {
+                        self.caution_light = c;
+                        applied = true;
+                    }
+                }
+                "ui.color.caution.dark" => {
+                    if let Some(c) = parse_hex_rgb(val) {
+                        self.caution_dark = c;
+                        applied = true;
+                    }
+                }
+                "ui.color.danger.light" => {
+                    if let Some(c) = parse_hex_rgb(val) {
+                        self.danger_light = c;
+                        applied = true;
+                    }
+                }
+                "ui.color.danger.dark" => {
+                    if let Some(c) = parse_hex_rgb(val) {
+                        self.danger_dark = c;
+                        applied = true;
+                    }
+                }
+                "ui.color.info.light" => {
+                    if let Some(c) = parse_hex_rgb(val) {
+                        self.info_light = c;
+                        applied = true;
+                    }
+                }
+                "ui.color.info.dark" => {
+                    if let Some(c) = parse_hex_rgb(val) {
+                        self.info_dark = c;
+                        applied = true;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if applied {
+            self.loaded_from_file = true;
+        }
+        applied
+    }
+}
+
+fn parse_u32_dec(s: &str) -> Option<u32> {
+    if s.is_empty() {
+        return None;
+    }
+    let mut acc = 0u32;
+    for b in s.bytes() {
+        if !b.is_ascii_digit() {
+            return None;
+        }
+        acc = acc.checked_mul(10)?.checked_add((b - b'0') as u32)?;
+    }
+    Some(acc)
+}
+
+fn parse_hex_rgb(s: &str) -> Option<u32> {
+    let hex = s.strip_prefix('#').or_else(|| s.strip_prefix("0x")).or_else(|| s.strip_prefix("0X")).unwrap_or(s);
+    if hex.len() != 6 {
+        return None;
+    }
+    let mut acc = 0u32;
+    for b in hex.bytes() {
+        let d = match b {
+            b'0'..=b'9' => (b - b'0') as u32,
+            b'a'..=b'f' => (b - b'a' + 10) as u32,
+            b'A'..=b'F' => (b - b'A' + 10) as u32,
+            _ => return None,
+        };
+        acc = (acc << 4) | d;
+    }
+    Some(acc)
+}
+
+/// Complete refined color palette derived from `(ThemeMode, accent_idx, UiStyleSpec)` so every
+/// window, card, button, taskbar, Start menu, and `zirv-sdk` app stays crisp, calm, and legible.
 #[derive(Clone, Copy)]
 pub struct ThemePalette {
     pub is_light: bool,
     pub accent: u32,
+    pub positive: u32,
+    pub caution: u32,
+    pub danger: u32,
+    pub info: u32,
     pub text_primary: u32,
     pub text_secondary: u32,
     pub text_muted: u32,
@@ -73,11 +459,19 @@ pub struct ThemePalette {
 
 impl ThemePalette {
     pub fn build(mode: ThemeMode, accent_idx: usize) -> Self {
+        Self::build_with_style(mode, accent_idx, &UiStyleSpec::default_crystal())
+    }
+
+    pub fn build_with_style(mode: ThemeMode, accent_idx: usize, style: &UiStyleSpec) -> Self {
         let preset = ACCENT_PRESETS[accent_idx % ACCENT_PRESETS.len()];
         match mode {
             ThemeMode::Dark => Self {
                 is_light: false,
                 accent: preset.dark_accent,
+                positive: style.positive_dark,
+                caution: style.caution_dark,
+                danger: style.danger_dark,
+                info: style.info_dark,
                 text_primary: 0xF1F5F9,
                 text_secondary: 0xCBD5E1,
                 text_muted: 0x94A3B8,
@@ -99,6 +493,10 @@ impl ThemePalette {
             ThemeMode::Light => Self {
                 is_light: true,
                 accent: preset.light_accent,
+                positive: style.positive_light,
+                caution: style.caution_light,
+                danger: style.danger_light,
+                info: style.info_light,
                 text_primary: 0x0F172A,
                 text_secondary: 0x334155,
                 text_muted: 0x64748B,

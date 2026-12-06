@@ -1,27 +1,50 @@
-//! Ring-3 **ZirvFlux** Bootsplash, Animated Loading Icon, Welcome & Power Screens.
+//! Ring-3 **ZirvFlux** Pure-Black Bootsplash, Signature Buffer Progress Circle & Monogram Mark.
 //!
-//! Uses **ZirvFlux**'s frosted Transparent Theme glass panels, anti-aliased **Inter** fonts,
-//! and clipped dirty-rectangle partial VRAM blits so the 12-dot orbital loading icon
-//! animates at high FPS with minimal CPU and memory overhead.
+//! Matches the kernel early-boot splash pixel-for-pixel (pure `#000000` canvas, centered
+//! **ZirvOS** monogram logo, and the signature dual-orbital buffer progress circle) so the
+//! handoff from kernel to Ring-3 desktop is completely seamless and flicker-free.
 
-use crate::assets::{font_ui_15, font_ui_28};
 use crate::dirty::DirtyRect;
 use crate::FluxCompositor;
 
-/// 12-point unit circle lookup table scaled by 1000 (`(cos, sin) * 1000`).
-const ORBIT_12: [(i32, i32); 12] = [
+/// 36-point unit circle lookup table scaled by 1000 (`(sin, -cos) * 1000`, clockwise from 12 o'clock).
+const ORBIT_36: [(i32, i32); 36] = [
     (0, -1000),
+    (174, -985),
+    (342, -940),
     (500, -866),
+    (643, -766),
+    (766, -643),
     (866, -500),
+    (940, -342),
+    (985, -174),
     (1000, 0),
+    (985, 174),
+    (940, 342),
     (866, 500),
+    (766, 643),
+    (643, 766),
     (500, 866),
+    (342, 940),
+    (174, 985),
     (0, 1000),
+    (-174, 985),
+    (-342, 940),
     (-500, 866),
+    (-643, 766),
+    (-766, 643),
     (-866, 500),
+    (-940, 342),
+    (-985, 174),
     (-1000, 0),
+    (-985, -174),
+    (-940, -342),
     (-866, -500),
+    (-766, -643),
+    (-643, -766),
     (-500, -866),
+    (-342, -940),
+    (-174, -985),
 ];
 
 impl FluxCompositor {
@@ -147,20 +170,19 @@ impl FluxCompositor {
         }
     }
 
-    /// Render the revamped **ZirvOS Architectural Monogram** at any UI scale `(x, y, size)`
+    /// Render the **ZirvOS Architectural Monogram** at any UI scale `(x, y, size)`
     /// for Taskbar Start button (`20px`), Start Menu header (`22px`), About card (`48px`),
-    /// and Boot/Welcome Splash (`84px`).
+    /// and Boot Splash (`92px`).
     pub fn draw_zirvos_mark(&mut self, x: i32, y: i32, size: i32, accent: u32, inverted: bool) {
         let s = size.max(14);
         let rad = (s * 22 / 100).max(3);
 
-        // Container fill: crisp Executive Navy (#0F294A) by default, or pure white when inverted on active accent
         let bg = if inverted { 0xFFFFFF } else { 0x0F294A };
         let top_bar = if inverted { 0x0F294A } else { 0xFFFFFF };
         let diag_col = if inverted { 0x1E3A5F } else { 0xE2E8F0 };
         let bot_bar = if inverted {
             accent
-        } else if accent == 0xB45309 {
+        } else if accent == 0xB45309 || accent == 0xF59E0B {
             0xF59E0B
         } else {
             0x3B82F6
@@ -175,16 +197,13 @@ impl FluxCompositor {
             self.fill_rect_alpha(x + rad, y + 1, (s - rad * 2).max(1), 1, 0x3B6EA8, 105);
         }
 
-        // Precision proportional coordinates on a 64x64 grid
         let pad_x = (s * 24) / 100;
         let pad_y = (s * 24) / 100;
         let inner_w = (s - pad_x * 2).max(6);
         let bar_h = ((s * 11) / 100).max(2);
 
-        // 1. Upper horizontal bar (Userspace clarity)
         self.fill_rect_alpha(x + pad_x, y + pad_y, inner_w, bar_h, top_bar, 255);
 
-        // 2. Clean diagonal structural ribbon (top-right -> bottom-left)
         let diag_y0 = y + pad_y + bar_h - 1;
         let diag_y1 = y + s - pad_y - bar_h + 1;
         let steps = (diag_y1 - diag_y0).max(2);
@@ -196,65 +215,139 @@ impl FluxCompositor {
             self.fill_rect_alpha(px, py, ribbon_w, 2, diag_col, 248);
         }
 
-        // 3. Lower foundation bar (Zirvium Kernel & ZirvFS)
         self.fill_rect_alpha(x + pad_x, y + s - pad_y - bar_h, inner_w, bar_h, bot_bar, 255);
 
-        // 4. Atomic capability keystone dot (middle-right negative space)
         let ks = ((s * 9) / 100).max(2);
         let kx = x + s - pad_x - ks;
         let ky = y + (s * 51) / 100;
         self.fill_rect_alpha(kx, ky, ks, ks, keystone, 255);
     }
 
-    /// Render the revamped **ZirvOS Architectural Monogram** centered at `(cx, cy)` (`84x84`).
+    /// Render the boot-splash **ZirvOS Monogram** (`92x92`) matching the kernel early splash.
     pub fn draw_zirvos_emblem(&mut self, cx: i32, cy: i32, accent: u32) {
-        self.draw_zirvos_mark(cx - 42, cy - 42, 84, accent, false);
+        let is_reboot = accent == 0xB45309 || accent == 0xF59E0B;
+        let size = 92;
+        let x = cx - size / 2;
+        let y = cy - size / 2;
+        let rad = 22;
+
+        let rim_col = if is_reboot { 0xF59E0B } else { 0x38BDF8 };
+        let base_col = if is_reboot { 0xF59E0B } else { 0x3B82F6 };
+        let key_col = if is_reboot { 0xFCD34D } else { 0x7DD3FC };
+
+        self.fill_squircle_aa(x - 1, y - 1, size + 2, rad + 1, rim_col, 72);
+        self.fill_squircle_aa(x, y, size, rad, 0x0B1E38, 255);
+        self.fill_rect_alpha(x + rad, y + 1, size - rad * 2, 1, rim_col, 145);
+        self.fill_rect_alpha(x + rad, y + size - 2, size - rad * 2, 1, 0x050E1C, 200);
+
+        self.fill_rounded_rect(cx - 24, cy - 24, 48, 9, 0xFFFFFF, 255);
+
+        let steps = 31i32;
+        for step in 0..steps {
+            let py = cy - 16 + step;
+            let px = cx + 12 - (step * 36) / steps;
+            self.fill_rect_alpha(px, py, 11, 2, 0xE2E8F0, 252);
+        }
+
+        self.fill_rounded_rect(cx - 24, cy + 15, 48, 9, base_col, 255);
+        self.fill_rounded_rect(cx + 16, cy + 2, 8, 8, key_col, 255);
     }
 
-    /// Render a calm 12-dot orbital loading indicator centered at `(cx, cy)`.
-    pub fn draw_loading_spinner(&mut self, cx: i32, cy: i32, radius: i32, phase: usize, accent: u32) {
-        let is_light = self.palette().is_light;
-        for i in 0..12usize {
-            let (ox, oy) = ORBIT_12[i];
-            let dx = cx + (ox * radius) / 1000;
-            let dy = cy + (oy * radius) / 1000;
-            let dist = (phase + 12 - i) % 12;
-            let (dot_r, col, alpha) = if is_light {
-                match dist {
-                    0 => (3, 0x0F294A, 255),
-                    1 => (3, accent, 230),
-                    2 => (3, accent, 185),
-                    3 => (2, accent, 145),
-                    4 => (2, 0x64748B, 110),
-                    5 => (2, 0x94A3B8, 85),
-                    _ => (2, 0xCBD5E1, 130),
-                }
-            } else {
-                match dist {
-                    0 => (3, 0xFFFFFF, 255),
-                    1 => (3, 0x93C5FD, 230),
-                    2 => (3, accent, 195),
-                    3 => (2, accent, 150),
-                    4 => (2, accent, 110),
-                    5 => (2, 0x64748B, 85),
-                    _ => (2, 0x334155, 70),
-                }
-            };
-            self.fill_circle_aa(dx, dy, dot_r, col, alpha);
+    #[inline]
+    fn orbit_pt(cx: i32, cy: i32, radius: i32, step72: usize) -> (i32, i32) {
+        let s = step72 % 72;
+        let idx = s / 2;
+        let (x0, y0) = ORBIT_36[idx];
+        if (s & 1) == 0 {
+            (cx + (x0 * radius) / 1000, cy + (y0 * radius) / 1000)
+        } else {
+            let (x1, y1) = ORBIT_36[(idx + 1) % 36];
+            let mx = (x0 + x1) / 2;
+            let my = (y0 + y1) / 2;
+            (cx + (mx * radius) / 1000, cy + (my * radius) / 1000)
         }
     }
 
-    /// Render the full-screen **ZirvFlux Executive Welcome / Loading Screen**.
+    /// Render the signature **ZirvOS Dual-Orbital Buffer Progress Circle** centered at `(cx, cy)`.
+    pub fn draw_buffer_progress_circle(
+        &mut self,
+        cx: i32,
+        cy: i32,
+        progress_pct: u32,
+        phase: usize,
+        accent: u32,
+    ) {
+        let is_reboot = accent == 0xB45309 || accent == 0xF59E0B;
+        let primary = if is_reboot { 0xF59E0B } else { 0x38BDF8 };
+        let deep = if is_reboot { 0xB45309 } else { 0x1D4ED8 };
+
+        // 1. Subtle outer precision track ring
+        self.draw_ring_aa(cx, cy, 20, 22, 0x141C2B, 220);
+
+        // 2. Progress-aware outer fill arc (clockwise from 12 o'clock)
+        let fill_steps = ((progress_pct.min(100) as usize) * 72) / 100;
+        for s in 0..fill_steps {
+            let (px, py) = Self::orbit_pt(cx, cy, 21, s);
+            self.fill_circle_aa(px, py, 2, deep, 155);
+        }
+
+        // 3. Sweeping luminous outer comet arc
+        let head = (phase * 2) % 72;
+        let tail_len = 22usize;
+        for k in (0..tail_len).rev() {
+            let s = (head + 72 - k) % 72;
+            let (px, py) = Self::orbit_pt(cx, cy, 21, s);
+            let t = ((tail_len - 1 - k) * 255) / (tail_len - 1);
+            let col = if k <= 2 {
+                0xFFFFFF
+            } else if k <= 8 {
+                primary
+            } else {
+                deep
+            };
+            let alpha = (t as u32 * 245) / 255;
+            let r = if k <= 1 { 3 } else if k <= 12 { 2 } else { 1 };
+            self.fill_circle_aa(px, py, r, col, alpha);
+        }
+        let (hx, hy) = Self::orbit_pt(cx, cy, 21, head);
+        self.fill_circle_aa(hx, hy, 5, primary, 68);
+        self.fill_circle_aa(hx, hy, 2, 0xFFFFFF, 255);
+
+        // 4. Counter-rotating inner micro-orbital whisper
+        self.draw_ring_aa(cx, cy, 11, 12, 0x0F172A, 175);
+        let inner_head = (72 - (phase * 3) % 72) % 72;
+        let inner_tail = 14usize;
+        for k in (0..inner_tail).rev() {
+            let s = (inner_head + k) % 72;
+            let (px, py) = Self::orbit_pt(cx, cy, 12, s);
+            let alpha = (((inner_tail - 1 - k) * 210) / (inner_tail - 1)) as u32;
+            let col = if k == 0 { 0xE0F2FE } else { primary };
+            self.fill_circle_aa(px, py, if k <= 2 { 2 } else { 1 }, col, alpha);
+        }
+
+        // 5. Breathing geometric prism diamond core
+        let pulse = match phase % 12 {
+            0..=5 => 95 + (phase % 12) as u32 * 26,
+            p => 95 + (11 - p) as u32 * 26,
+        };
+        self.fill_rect_alpha(cx, cy - 3, 1, 7, primary, pulse);
+        self.fill_rect_alpha(cx - 1, cy - 2, 3, 5, primary, pulse);
+        self.fill_rect_alpha(cx - 2, cy - 1, 5, 3, primary, (pulse * 3) / 4);
+        self.fill_rect_alpha(cx - 1, cy - 1, 3, 3, 0xFFFFFF, pulse);
+    }
+
+    /// Render the pure-black **ZirvOS Boot / Welcome Splash** — displaying only the centered
+    /// ZirvOS monogram logo and the unique dual-orbital buffer progress circle.
     ///
     /// Pass `full_frame = true` on the first frame, then `full_frame = false` on subsequent
-    /// animation frames to blit ONLY the compact central card region at high FPS.
+    /// animation frames to blit only the compact `80x80` buffer circle at high FPS.
     pub fn render_loading_screen(
         &mut self,
         phase: usize,
         progress_pct: u32,
-        heading: &str,
-        status: &str,
-        footer: &str,
+        _heading: &str,
+        _status: &str,
+        _footer: &str,
         accent: u32,
         full_frame: bool,
     ) {
@@ -262,17 +355,12 @@ impl FluxCompositor {
         let h = self.height;
         let cx = w / 2;
         let cy = h / 2;
-        let pal = self.palette();
-
-        let card_w = 460;
-        let card_h = 332;
-        let card_x = cx - card_w / 2;
-        let card_y = cy - card_h / 2 - 14;
+        let ring_cy = cy + 72;
 
         let dirty = if full_frame {
             DirtyRect::full(w, h)
         } else {
-            DirtyRect::new(card_x + 12, card_y + 180, card_w - 24, card_h - 190)
+            DirtyRect::new(cx - 40, ring_cy - 40, 80, 80)
         };
 
         let clip = self.begin_frame(dirty);
@@ -280,59 +368,21 @@ impl FluxCompositor {
             return;
         }
 
-        // Subtle serene dimming veil matching Light or Dark theme
-        if pal.is_light {
-            self.fill_rect_alpha(0, 0, w, h, 0xF1F5F9, 135);
-            self.fill_rounded_rect(card_x - 4, card_y + 6, card_w + 8, card_h + 10, 0x0F172A, 22);
-            self.draw_glass_panel(card_x, card_y, card_w, card_h, 0xFFFFFF, 236, true, 0xCBD5E1);
-        } else {
-            self.fill_rect_alpha(0, 0, w, h, 0x0B0F17, 130);
-            self.fill_rounded_rect(card_x - 6, card_y + 6, card_w + 12, card_h + 12, 0x000000, 75);
-            self.draw_glass_panel(card_x, card_y, card_w, card_h, 0x161D28, 228, true, 0x2E3B4E);
+        // Pure pitch-black `#000000` canvas
+        self.fill_rect(clip.x0, clip.y0, clip.width(), clip.height(), 0x000000);
+
+        if full_frame {
+            self.draw_zirvos_emblem(cx, cy - 42, accent);
         }
-
-        // Revamped ZirvOS Architectural Monogram + wordmark
-        self.draw_zirvos_emblem(cx, card_y + 80, accent);
-
-        let f28 = font_ui_28();
-        let hw = f28.measure_str(heading);
-        self.draw_heading(cx - hw / 2, card_y + 140, heading, pal.text_primary);
-
-        // Calm 12-dot loading indicator
-        self.draw_loading_spinner(cx, card_y + 214, 20, phase, accent);
-
-        // Crisp progress bar
-        self.draw_progress_bar(cx - 145, card_y + 258, 290, 6, progress_pct, accent);
-
-        // Centered status text
-        let f15 = font_ui_15();
-        let sw = f15.measure_str(status);
-        self.draw_ui(cx - sw / 2, card_y + 282, status, pal.text_secondary);
-
-        if full_frame && !footer.is_empty() {
-            let fw = f15.measure_str(footer);
-            self.draw_ui(cx - fw / 2, h - 38, footer, pal.text_muted);
-        }
+        self.draw_buffer_progress_circle(cx, ring_cy, progress_pct, phase, accent);
 
         self.commit_frame_no_cursor(clip);
     }
 
-    /// Render an executive **Shutting down / Restarting** screen with animated spinner.
+    /// Render a minimal pitch-black **Shutting down / Restarting** screen with the animated
+    /// buffer progress circle.
     pub fn render_power_screen(&mut self, is_reboot: bool, phase: usize, full_frame: bool) {
-        let accent = if is_reboot { 0xB45309 } else { 0x1D4ED8 };
-        let status = if is_reboot {
-            "Restarting..."
-        } else {
-            "Shutting down..."
-        };
-        self.render_loading_screen(
-            phase,
-            100,
-            "ZirvOS",
-            status,
-            "",
-            accent,
-            full_frame,
-        );
+        let accent = if is_reboot { 0xF59E0B } else { 0x38BDF8 };
+        self.render_loading_screen(phase, 100, "", "", "", accent, full_frame);
     }
 }

@@ -1,19 +1,23 @@
-//! Everyday Consumer Applications for **ZirvUI** powered by **ZirvFlux** (Light & Dark Theme Aware):
-//! - **Notes**: Interactive multi-line notepad with Save/Load to ZirvOS Files
-//! - **Calculator**: Glossy glass 4x5 keypad calculator (mouse + keyboard)
-//! - **Clock**: Live digital clock, date, and interactive Stopwatch
-//! - **Network Panel**: Used inside **Settings -> Network**
+//! Everyday Consumer Applications for **ZirvUI** built on **ZirvSDK**:
+//! - **Notes**: Simple multi-line notepad with Save / Load to Files
+//! - **Calculator**: Clean 4x5 keypad calculator (mouse + keyboard)
+//! - **Network Panel**: Novice-friendly Internet panel embedded inside Settings -> Network
+//! - **Clock**: Live digital clock, date, and Stopwatch
 
 use core::fmt::Write;
-use zirv_flux::{font_ui_15, font_ui_28, FluxCompositor, IconId};
+use zirv_flux::font_ui_15;
+use zirv_sdk::{AppEffect, ButtonKind, IconId, Rect, Tone, Ui, UiStyleSpec, WidgetId};
 use zirv_shell::{sys, BufWriter};
 use zirvos_abi::{KeyCode, KeyEvent, NetInfo, RtcTime};
 
 // =============================================================================
-// 1. Notes App (Multi-Line Notepad with Save / Load)
+// 1. Notes App (Multi-Line Notepad built on ZirvSDK)
 // =============================================================================
 
 const NOTES_CAP: usize = 1024;
+const NOTES_NEW: WidgetId = WidgetId(0);
+const NOTES_SAVE: WidgetId = WidgetId(1);
+const NOTES_LOAD: WidgetId = WidgetId(2);
 
 pub struct NotesApp {
     buf: [u8; NOTES_CAP],
@@ -31,7 +35,7 @@ impl NotesApp {
     }
 
     pub fn init_welcome(&mut self) {
-        let welcome = b"Welcome to ZirvOS!\n\nClick anywhere in this note and start typing.\nUse Save to keep your notes in Files.\n\nOpen Settings to switch between Dark Mode,\nLight Mode, Accent Colors, Display & Network.";
+        let welcome = b"Welcome to ZirvOS!\n\nClick anywhere in this note and start typing.\nUse Save to keep your notes in Files.\n\nOpen Settings to switch between Dark Mode,\nLight Mode, Accent Colors, Display & Sound.";
         let n = welcome.len().min(NOTES_CAP);
         self.buf[..n].copy_from_slice(&welcome[..n]);
         self.len = n;
@@ -68,112 +72,97 @@ impl NotesApp {
         false
     }
 
-    pub fn click_button(&mut self, btn: usize) -> bool {
-        match btn {
-            0 => {
+    pub fn hit_test(&self, style: &UiStyleSpec, rect: Rect, px: i32, py: i32) -> Option<WidgetId> {
+        Ui::hit_test(style, rect, px, py, |ui| self.view(ui, false))
+    }
+
+    pub fn handle_action(&mut self, id: WidgetId) -> AppEffect {
+        match id {
+            NOTES_NEW => {
                 self.len = 0;
                 self.status = "New note";
-                true
+                AppEffect::Redraw
             }
-            1 => {
+            NOTES_SAVE => {
                 if sys::fs_write("notes.txt", &self.buf[..self.len]).is_ok() {
                     let _ = sys::store_write("notes.txt", &self.buf[..self.len]);
-                    self.status = "Saved to ZirvFS";
-                } else if sys::store_write("notes.txt", &self.buf[..self.len]).is_ok() {
                     self.status = "Saved to Files";
-                } else {
-                    self.status = "Could not save";
+                    return AppEffect::Toast("Note saved to Files", Tone::Positive);
+                } else if sys::store_write("notes.txt", &self.buf[..self.len]).is_ok() {
+                    self.status = "Saved";
+                    return AppEffect::Toast("Note saved", Tone::Positive);
                 }
-                true
+                self.status = "Could not save";
+                AppEffect::Redraw
             }
-            2 => {
+            NOTES_LOAD => {
                 if let Ok(n) = sys::fs_read("notes.txt", &mut self.buf) {
                     self.len = n.min(NOTES_CAP);
-                    self.status = "Loaded from ZirvFS";
+                    self.status = "Loaded from Files";
                 } else if let Ok(n) = sys::store_read("notes.txt", &mut self.buf) {
                     self.len = n.min(NOTES_CAP);
-                    self.status = "Loaded from Files";
+                    self.status = "Loaded";
                 } else {
                     self.status = "No saved note yet";
                 }
-                true
+                AppEffect::Redraw
             }
-            _ => false,
+            _ => AppEffect::None,
         }
     }
 
-    pub fn render(
-        &self,
-        comp: &mut FluxCompositor,
-        x: i32,
-        y: i32,
-        w: i32,
-        h: i32,
-        focused: bool,
-        hovered_btn: Option<usize>,
-    ) {
-        let pal = comp.palette();
-        let labels = ["New", "Save", "Load"];
-        for (i, label) in labels.iter().enumerate() {
-            let bx = x + (i as i32) * 86;
-            let hov = hovered_btn == Some(i);
-            let accent = match i {
-                1 => 0x10B981,
-                2 => pal.accent,
-                _ => 0xF59E0B,
-            };
-            comp.draw_glass_button(bx, y, 78, 28, pal.btn_base, accent, false, hov);
-            let tw = font_ui_15().measure_str(label);
-            comp.draw_ui(bx + (78 - tw) / 2, y + 5, label, pal.text_primary);
-        }
+    pub fn view(&self, ui: &mut Ui, focused: bool) {
+        ui.button_row(&[
+            (NOTES_NEW, "New", ButtonKind::Secondary, false),
+            (NOTES_SAVE, "Save", ButtonKind::Positive, false),
+            (NOTES_LOAD, "Load", ButtonKind::Secondary, false),
+        ]);
+        ui.text_right(self.status, Tone::Muted);
+        ui.card_fill(|c| {
+            let h = c.remaining_height().max(48);
+            let text = core::str::from_utf8(&self.buf[..self.len]).unwrap_or("");
+            c.canvas(h, |comp, r| {
+                let pal = comp.palette();
+                let f = font_ui_15();
+                let line_h = 22i32;
+                let max_x = r.x + r.w - 4;
+                let max_y = r.y + r.h - 18;
+                let mut cx = r.x;
+                let mut cy = r.y;
 
-        let sw = font_ui_15().measure_str(self.status);
-        comp.draw_ui(x + w - sw - 4, y + 6, self.status, pal.text_muted);
-
-        let ay = y + 38;
-        let ah = (h - 38).max(60);
-        comp.draw_glass_card(x, ay, w, ah, pal.card_bg, pal.card_border);
-
-        let f = font_ui_15();
-        let line_h = 22i32;
-        let max_x = x + w - 14;
-        let max_y = ay + ah - 18;
-        let mut cx = x + 12;
-        let mut cy = ay + 10;
-
-        let text = core::str::from_utf8(&self.buf[..self.len]).unwrap_or("");
-        for b in text.bytes() {
-            if b == b'\n' {
-                cx = x + 12;
-                cy += line_h;
-                if cy > max_y {
-                    break;
+                for b in text.bytes() {
+                    if b == b'\n' {
+                        cx = r.x;
+                        cy += line_h;
+                        if cy > max_y {
+                            break;
+                        }
+                        continue;
+                    }
+                    let adv = f.advance(b);
+                    if cx + adv > max_x {
+                        cx = r.x;
+                        cy += line_h;
+                        if cy > max_y {
+                            break;
+                        }
+                    }
+                    let ch = [b];
+                    if let Ok(s) = core::str::from_utf8(&ch) {
+                        comp.draw_ui(cx, cy, s, pal.text_primary);
+                    }
+                    cx += adv;
                 }
-                continue;
-            }
-            let adv = f.advance(b);
-            if cx + adv > max_x {
-                cx = x + 12;
-                cy += line_h;
-                if cy > max_y {
-                    break;
+                if focused && cy <= max_y {
+                    comp.fill_rect(cx + 1, cy + 2, 2, 16, pal.accent);
                 }
-            }
-            let ch = [b];
-            if let Ok(s) = core::str::from_utf8(&ch) {
-                comp.draw_ui(cx, cy, s, pal.text_primary);
-            }
-            cx += adv;
-        }
-
-        if focused && cy <= max_y {
-            comp.fill_rect(cx + 1, cy + 2, 2, 16, pal.accent);
-        }
+            });
+        });
     }
 }
 
 // =============================================================================
-// 2. Calculator App (Interactive 4x5 Glossy Glass Keypad)
+// 2. Calculator App (Interactive 4x5 Keypad built on ZirvSDK)
 // =============================================================================
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -333,489 +322,193 @@ impl CalcApp {
         }
     }
 
-    pub fn render(
-        &self,
-        comp: &mut FluxCompositor,
-        x: i32,
-        y: i32,
-        w: i32,
-        hovered_key: Option<usize>,
-    ) {
-        let pal = comp.palette();
-        comp.draw_glass_card(x, y, w, 74, pal.card_bg, pal.card_border);
+    pub fn hit_test(&self, style: &UiStyleSpec, rect: Rect, px: i32, py: i32) -> Option<WidgetId> {
+        Ui::hit_test(style, rect, px, py, |ui| self.view(ui))
+    }
 
-        let op_str = match self.op {
-            CalcOp::None => "",
-            CalcOp::Add => "+",
-            CalcOp::Sub => "-",
-            CalcOp::Mul => "x",
-            CalcOp::Div => "/",
-        };
-        if !op_str.is_empty() {
-            let mut hbuf = [0u8; 32];
-            let mut hw = BufWriter::new(&mut hbuf);
-            let _ = write!(hw, "{} {}", self.acc, op_str);
-            if let Ok(hs) = core::str::from_utf8(hw.as_bytes()) {
-                let tw = font_ui_15().measure_str(hs);
-                comp.draw_ui(x + w - tw - 14, y + 8, hs, pal.text_muted);
-            }
-        }
-
-        let mut rbuf = [0u8; 32];
-        let mut rw = BufWriter::new(&mut rbuf);
-        if self.error {
-            let _ = write!(rw, "Error");
-        } else {
-            let _ = write!(rw, "{}", self.cur);
-        }
-        let disp = core::str::from_utf8(rw.as_bytes()).unwrap_or("0");
-        let f28 = font_ui_28();
-        let dw = f28.measure_str(disp);
-        comp.draw_heading(x + w - dw - 14, y + 32, disp, pal.text_primary);
-
-        let gap = 8;
-        let btn_w = (w - gap * 3) / 4;
-        let btn_h = 52;
-        for idx in 0..20usize {
-            let col = (idx % 4) as i32;
-            let row = (idx / 4) as i32;
-            let bx = x + col * (btn_w + gap);
-            let by = y + 88 + row * (btn_h + gap);
-            let hovered = hovered_key == Some(idx);
-
-            let (base, accent, active, txt) = if idx == 19 {
-                (pal.accent, pal.accent, true, 0xFFFFFF)
-            } else if idx == 0 {
-                (
-                    if pal.is_light { 0xFEE2E2 } else { 0x451A2B },
-                    0xEF4444,
-                    false,
-                    if pal.is_light { 0x991B1B } else { 0xF8FAFC },
-                )
-            } else if col == 3 || row == 0 {
-                (
-                    if pal.is_light { 0xDBEAFE } else { 0x1B2B4B },
-                    pal.accent,
-                    false,
-                    pal.text_primary,
-                )
-            } else {
-                (pal.btn_base, pal.accent, false, pal.text_primary)
+    pub fn view(&self, ui: &mut Ui) {
+        ui.card(76, |c| {
+            let op_str = match self.op {
+                CalcOp::None => "",
+                CalcOp::Add => "+",
+                CalcOp::Sub => "-",
+                CalcOp::Mul => "x",
+                CalcOp::Div => "/",
             };
+            if !op_str.is_empty() {
+                let mut hbuf = [0u8; 32];
+                let mut hw = BufWriter::new(&mut hbuf);
+                let _ = write!(hw, "{} {}", self.acc, op_str);
+                c.text_right(core::str::from_utf8(hw.as_bytes()).unwrap_or(""), Tone::Muted);
+            } else {
+                c.spacer(20);
+            }
+            let mut rbuf = [0u8; 32];
+            let mut rw = BufWriter::new(&mut rbuf);
+            if self.error {
+                let _ = write!(rw, "Error");
+            } else {
+                let _ = write!(rw, "{}", self.cur);
+            }
+            c.heading_right(core::str::from_utf8(rw.as_bytes()).unwrap_or("0"), Tone::Neutral);
+        });
 
-            comp.draw_glass_button(bx, by, btn_w, btn_h, base, accent, active, hovered);
-            let label = CALC_KEYS[idx];
-            let lw = font_ui_15().measure_str(label);
-            comp.draw_ui(bx + (btn_w - lw) / 2, by + 17, label, txt);
+        for row in 0..5usize {
+            let b = row * 4;
+            let row_items = [
+                (
+                    WidgetId(b),
+                    CALC_KEYS[b],
+                    if b == 0 { ButtonKind::Danger } else { ButtonKind::Secondary },
+                    false,
+                ),
+                (WidgetId(b + 1), CALC_KEYS[b + 1], ButtonKind::Secondary, false),
+                (WidgetId(b + 2), CALC_KEYS[b + 2], ButtonKind::Secondary, false),
+                (
+                    WidgetId(b + 3),
+                    CALC_KEYS[b + 3],
+                    if b + 3 == 19 { ButtonKind::Primary } else { ButtonKind::Secondary },
+                    b + 3 == 19,
+                ),
+            ];
+            ui.button_row_h(48, &row_items);
         }
     }
 }
 
 // =============================================================================
-// 3. ZirvNet Network Panel (Embedded inside Settings -> Network)
+// 3. Novice-Friendly Network Panel (Embedded inside Settings -> Network)
 // =============================================================================
 
 pub struct NetUiApp {
-    pub test_msg: [u8; 96],
-    pub test_len: usize,
-    pub test_sub: [u8; 96],
-    pub test_sub_len: usize,
-    pub test_ok: bool,
+    pub status_msg: &'static str,
+    pub status_tone: Tone,
 }
 
 impl NetUiApp {
     pub const fn new() -> Self {
         Self {
-            test_msg: [0; 96],
-            test_len: 0,
-            test_sub: [0; 96],
-            test_sub_len: 0,
-            test_ok: true,
+            status_msg: "Click Test Connection to check internet access.",
+            status_tone: Tone::Muted,
         }
     }
 
-    fn set_msg(&mut self, msg: &str, sub: &str, ok: bool) {
-        let b = msg.as_bytes();
-        let n = b.len().min(self.test_msg.len());
-        self.test_msg[..n].copy_from_slice(&b[..n]);
-        self.test_len = n;
-        let sb = sub.as_bytes();
-        let sn = sb.len().min(self.test_sub.len());
-        self.test_sub[..sn].copy_from_slice(&sb[..sn]);
-        self.test_sub_len = sn;
-        self.test_ok = ok;
-    }
-
-    pub fn click_action(&mut self, btn: usize, net: &mut NetInfo) -> bool {
+    pub fn click_action(&mut self, btn: usize, net: &mut NetInfo) -> Option<&'static str> {
         match btn {
             0 => {
-                // DHCPv4 Renew
+                // Reconnect / Refresh network address
                 match sys::net_dhcp_renew() {
                     Ok(()) => {
                         if let Ok(n) = sys::net_info() {
                             *net = n;
                         }
-                        let mut b = [0u8; 96];
-                        let mut w = BufWriter::new(&mut b);
-                        let _ = write!(
-                            w,
-                            "DHCP bound: {}.{}.{}.{} (Lease {}s, Server {}.{}.{}.{})",
-                            net.ip[0], net.ip[1], net.ip[2], net.ip[3],
-                            net.lease_secs,
-                            net.dhcp_server[0], net.dhcp_server[1], net.dhcp_server[2], net.dhcp_server[3]
-                        );
-                        self.set_msg(
-                            "ZirvNet DHCPv4 lease refreshed!",
-                            core::str::from_utf8(w.as_bytes()).unwrap_or(""),
-                            true,
-                        );
+                        self.status_msg = "Reconnected to your network.";
+                        self.status_tone = Tone::Positive;
+                        Some("Network reconnected")
                     }
                     Err(_) => {
-                        self.set_msg(
-                            "DHCPv4 renewal failed.",
-                            "Verify virtual or physical Ethernet link is attached.",
-                            false,
-                        );
+                        self.status_msg = "Could not connect. Check that your network cable is plugged in.";
+                        self.status_tone = Tone::Caution;
+                        None
                     }
                 }
-                true
             }
             1 => {
-                // Ping Gateway + ARP status
-                let target = if net.gateway != [0; 4] {
-                    net.gateway
-                } else {
-                    [10, 0, 2, 2]
-                };
-                match sys::net_ping_ex(target, 1500, 64) {
-                    Ok(r) if r.ok != 0 => {
-                        let mut l1 = [0u8; 96];
-                        let mut w1 = BufWriter::new(&mut l1);
-                        let _ = write!(
-                            w1,
-                            "ICMP Reply from {}.{}.{}.{}  |  RTT {}.{:02} ms  |  TTL {}",
-                            r.reply_ip[0], r.reply_ip[1], r.reply_ip[2], r.reply_ip[3],
-                            r.rtt_us / 1000, (r.rtt_us % 1000) / 10, r.ttl
-                        );
-                        let mut l2 = [0u8; 96];
-                        let mut w2 = BufWriter::new(&mut l2);
-                        if let Ok(mac) = sys::net_arp_resolve(target) {
-                            let _ = write!(
-                                w2,
-                                "Gateway ARP MAC: {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
-                                mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]
-                            );
-                        }
-                        self.set_msg(
-                            core::str::from_utf8(w1.as_bytes()).unwrap_or("Gateway reachable"),
-                            core::str::from_utf8(w2.as_bytes()).unwrap_or(""),
-                            true,
-                        );
-                    }
-                    _ => {
-                        self.set_msg(
-                            "Gateway ICMP probe timed out.",
-                            "Check router or click DHCP Renew.",
-                            false,
-                        );
-                    }
-                }
-                if let Ok(n) = sys::net_info() {
-                    *net = n;
-                }
-                true
-            }
-            2 => {
-                // Real Internet Ping to 1.1.1.1 (Cloudflare) with TCP/80 verification fallback
+                // Simple one-click Internet Connection Test
                 let target = [1, 1, 1, 1];
-                match sys::net_ping_ex(target, 1800, 64) {
-                    Ok(r) if r.ok != 0 => {
-                        let mut l1 = [0u8; 96];
-                        let mut w1 = BufWriter::new(&mut l1);
-                        let _ = write!(
-                            w1,
-                            "Internet OK! 1.1.1.1 replied in {}.{:02} ms (TTL {})",
-                            r.rtt_us / 1000, (r.rtt_us % 1000) / 10, r.ttl
-                        );
-                        self.set_msg(
-                            core::str::from_utf8(w1.as_bytes()).unwrap_or("1.1.1.1 reachable"),
-                            "Direct RFC 792 ICMP Echo verified over ZirvNet.",
-                            true,
-                        );
-                    }
-                    _ => {
-                        // Some NAT firewalls filter ICMP; test live TCP 80 handshake to 1.1.1.1
-                        match sys::net_tcp_probe(target, 80, 1800) {
-                            Ok(tr) if tr.connected != 0 => {
-                                let mut l1 = [0u8; 96];
-                                let mut w1 = BufWriter::new(&mut l1);
-                                let _ = write!(
-                                    w1,
-                                    "Internet OK! 1.1.1.1:80 TCP SYN-ACK in {}.{:02} ms",
-                                    tr.rtt_us / 1000, (tr.rtt_us % 1000) / 10
-                                );
-                                self.set_msg(
-                                    core::str::from_utf8(w1.as_bytes()).unwrap_or("TCP OK"),
-                                    "ICMP filtered by NAT; RFC 793 TCP verified online.",
-                                    true,
-                                );
-                            }
-                            _ => {
-                                self.set_msg(
-                                    "1.1.1.1 unreachable (offline or sandboxed network).",
-                                    "Local gateway & loopback remain active.",
-                                    false,
-                                );
-                            }
-                        }
-                    }
-                }
+                let ok_inet = sys::net_ping_ex(target, 1500, 64).map(|r| r.ok != 0).unwrap_or(false)
+                    || sys::net_tcp_probe(target, 80, 1500).map(|t| t.connected != 0).unwrap_or(false);
                 if let Ok(n) = sys::net_info() {
                     *net = n;
                 }
-                true
-            }
-            3 => {
-                // Full RFC 1035 DNS Resolution + Real TCP Handshake check (example.com)
-                match sys::net_dns_resolve_ex("example.com") {
-                    Ok(res) if res.ip_count > 0 => {
-                        let ip = res.ips[0];
-                        let mut l1 = [0u8; 96];
-                        let mut w1 = BufWriter::new(&mut l1);
-                        let _ = write!(
-                            w1,
-                            "DNS example.com -> {}.{}.{}.{} ({}, {}.{:02} ms, TTL {}s)",
-                            ip[0], ip[1], ip[2], ip[3],
-                            if res.from_cache != 0 { "cache" } else { "live" },
-                            res.rtt_us / 1000, (res.rtt_us % 1000) / 10,
-                            res.ttl_secs
-                        );
-                        let mut l2 = [0u8; 96];
-                        let mut w2 = BufWriter::new(&mut l2);
-                        match sys::net_tcp_probe(ip, 80, 1800) {
-                            Ok(tr) if tr.connected != 0 => {
-                                let _ = write!(
-                                    w2,
-                                    "TCP :80 SYN-ACK verified in {}.{:02} ms (via DNS {}.{}.{}.{})",
-                                    tr.rtt_us / 1000, (tr.rtt_us % 1000) / 10,
-                                    res.server_ip[0], res.server_ip[1], res.server_ip[2], res.server_ip[3]
-                                );
-                            }
-                            _ => {
-                                let _ = write!(
-                                    w2,
-                                    "Resolved via {}.{}.{}.{} ({} A record(s))",
-                                    res.server_ip[0], res.server_ip[1], res.server_ip[2], res.server_ip[3],
-                                    res.ip_count
-                                );
-                            }
-                        }
-                        self.set_msg(
-                            core::str::from_utf8(w1.as_bytes()).unwrap_or("DNS OK"),
-                            core::str::from_utf8(w2.as_bytes()).unwrap_or(""),
-                            true,
-                        );
-                    }
-                    _ => {
-                        self.set_msg(
-                            "DNS lookup failed (no upstream internet DNS).",
-                            "Try 'ping 10.0.2.2' or 'arp' in Terminal.",
-                            false,
-                        );
-                    }
+                if ok_inet {
+                    self.status_msg = "Your internet connection is working smoothly!";
+                    self.status_tone = Tone::Positive;
+                    return Some("Internet connection verified");
                 }
-                if let Ok(n) = sys::net_info() {
-                    *net = n;
+                let gw = if net.gateway != [0; 4] { net.gateway } else { [10, 0, 2, 2] };
+                if sys::net_ping_ex(gw, 1200, 64).map(|r| r.ok != 0).unwrap_or(false) {
+                    self.status_msg = "Connected to local network (no external internet).";
+                    self.status_tone = Tone::Info;
+                } else {
+                    self.status_msg = "Offline right now. Check your network and try Reconnect.";
+                    self.status_tone = Tone::Caution;
                 }
-                true
+                None
             }
-            _ => false,
+            _ => None,
         }
     }
 
-    pub fn render(
-        &self,
-        comp: &mut FluxCompositor,
-        net: &NetInfo,
-        x: i32,
-        y: i32,
-        w: i32,
-        hovered_btn: Option<usize>,
-    ) {
-        let pal = comp.palette();
+    pub fn view(&self, net: &NetInfo, ui: &mut Ui, base_id: usize) {
         let connected = net.present != 0 && net.link_up != 0 && net.ip != [0; 4];
-        let cable_only = net.present != 0 && net.link_up != 0 && !connected;
+        let waiting = net.present != 0 && net.link_up != 0 && !connected;
 
-        let banner_border = if connected {
-            0x10B981
-        } else if cable_only {
-            0xF59E0B
-        } else {
-            pal.card_border
-        };
-        comp.draw_glass_card(x, y, w, 66, pal.card_bg, banner_border);
-        comp.draw_icon_28(
-            IconId::Network,
-            x + 14,
-            y + 18,
-            if connected { 0x10B981 } else { pal.text_muted },
-        );
-
-        let status_title = if connected {
-            "ZirvNet Online  -  Connected"
-        } else if cable_only {
-            "ZirvNet  -  Link Up (Waiting for DHCP)"
+        let (title, detail, tone) = if connected {
+            ("Connected to the Internet", "Your wired network connection is active.", Tone::Positive)
+        } else if waiting {
+            ("Connecting to Network...", "Waiting for your router to assign an address.", Tone::Caution)
         } else if net.present != 0 {
-            "ZirvNet  -  Link Down"
+            ("Network Cable Disconnected", "Plug in a network cable to go online.", Tone::Muted)
         } else {
-            "No Network Adapter Found"
+            ("No Network Adapter Found", "Connect a network adapter to access the internet.", Tone::Muted)
         };
-        comp.draw_ui(x + 52, y + 12, status_title, pal.text_primary);
+        ui.status_banner_icon(IconId::Network, title, detail, tone);
 
-        let mut buf = [0u8; 96];
-        let mut bw = BufWriter::new(&mut buf);
-        if net.present != 0 {
-            let _ = write!(
-                bw,
-                "eth0 [{}]  |  {} Mbps  |  MAC {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
-                zirv_shell::cstr_trim(&net.driver_name),
-                net.speed_mbps.max(100),
-                net.mac[0], net.mac[1], net.mac[2], net.mac[3], net.mac[4], net.mac[5]
+        ui.card(142, |c| {
+            c.section_title("Connection Details", Tone::Accent);
+            c.key_value(
+                "Status:",
+                if connected { "Connected" } else if waiting { "Connecting" } else { "Offline" },
+                if connected { Tone::Positive } else { Tone::Muted },
             );
-        } else {
-            let _ = write!(bw, "Attach an E1000e, VirtIO-Net, or RTL8139 adapter");
-        }
-        comp.draw_ui_clipped(
-            x + 52,
-            y + 36,
-            x + w - 10,
-            core::str::from_utf8(bw.as_bytes()).unwrap_or(""),
-            pal.text_muted,
-        );
 
-        // ZirvNet Interface, DHCP Lease, Routing & Protocol Details Card
-        comp.draw_glass_card(x, y + 76, w, 188, pal.card_bg, pal.card_border);
-        comp.draw_ui(x + 14, y + 84, "ZirvNet Stack & Interface Details", pal.accent);
+            let mut b1 = [0u8; 32];
+            let mut w1 = BufWriter::new(&mut b1);
+            if net.ip != [0; 4] {
+                let _ = write!(w1, "{}.{}.{}.{}", net.ip[0], net.ip[1], net.ip[2], net.ip[3]);
+            } else {
+                let _ = write!(w1, "Not assigned");
+            }
+            c.key_value("Device Address:", core::str::from_utf8(w1.as_bytes()).unwrap_or("-"), Tone::Neutral);
 
-        let mut draw_row = |ry: i32, label: &str, val: &str| {
-            comp.draw_ui(x + 14, ry, label, pal.text_muted);
-            comp.draw_ui_clipped(x + 132, ry, x + w - 10, val, pal.text_primary);
-        };
+            let mut b2 = [0u8; 32];
+            let mut w2 = BufWriter::new(&mut b2);
+            if net.gateway != [0; 4] {
+                let _ = write!(w2, "{}.{}.{}.{}", net.gateway[0], net.gateway[1], net.gateway[2], net.gateway[3]);
+            } else {
+                let _ = write!(w2, "-");
+            }
+            c.key_value("Router:", core::str::from_utf8(w2.as_bytes()).unwrap_or("-"), Tone::Neutral);
 
-        let mut b1 = [0u8; 64];
-        let mut w1 = BufWriter::new(&mut b1);
-        if net.ip != [0; 4] {
-            let mode = if net.dhcp_ok != 0 { "DHCP" } else { "Static" };
-            let _ = write!(
-                w1,
-                "{}.{}.{}.{}  /  {}.{}.{}.{}  ({})",
-                net.ip[0], net.ip[1], net.ip[2], net.ip[3],
-                net.mask[0], net.mask[1], net.mask[2], net.mask[3],
-                mode
-            );
-        } else {
-            let _ = write!(w1, "Unassigned");
-        }
-        draw_row(y + 110, "IPv4 / Mask:", core::str::from_utf8(w1.as_bytes()).unwrap_or("-"));
-
-        let mut b2 = [0u8; 64];
-        let mut w2 = BufWriter::new(&mut b2);
-        if net.gateway != [0; 4] {
-            let _ = write!(
-                w2,
-                "{}.{}.{}.{}   |   Lease: {}s rem",
-                net.gateway[0], net.gateway[1], net.gateway[2], net.gateway[3],
-                net.lease_remaining_secs
-            );
-        } else {
-            let _ = write!(w2, "-");
-        }
-        draw_row(y + 134, "Gateway:", core::str::from_utf8(w2.as_bytes()).unwrap_or("-"));
-
-        let mut b3 = [0u8; 64];
-        let mut w3 = BufWriter::new(&mut b3);
-        if net.dns != [0; 4] {
+            let mut b3 = [0u8; 48];
+            let mut w3 = BufWriter::new(&mut b3);
             let _ = write!(
                 w3,
-                "{}.{}.{}.{}  (alt {}.{}.{}.{})",
-                net.dns[0], net.dns[1], net.dns[2], net.dns[3],
-                net.dns_secondary[0], net.dns_secondary[1], net.dns_secondary[2], net.dns_secondary[3]
+                "Received {} KB  |  Sent {} KB",
+                (net.rx_bytes + 512) / 1024,
+                (net.tx_bytes + 512) / 1024
             );
-        } else {
-            let _ = write!(w3, "-");
-        }
-        draw_row(y + 158, "DNS Servers:", core::str::from_utf8(w3.as_bytes()).unwrap_or("-"));
+            c.key_value("Data Used:", core::str::from_utf8(w3.as_bytes()).unwrap_or("-"), Tone::Secondary);
+        });
 
-        let mut b4 = [0u8; 64];
-        let mut w4 = BufWriter::new(&mut b4);
-        let _ = write!(
-            w4,
-            "ARP: {}   |   DNS Cache: {}   |   Routes: {}",
-            net.arp_entries, net.dns_cache_entries, net.route_count
-        );
-        draw_row(y + 182, "Tables:", core::str::from_utf8(w4.as_bytes()).unwrap_or("-"));
+        ui.button_row(&[
+            (WidgetId(base_id), "Reconnect", ButtonKind::Secondary, false),
+            (WidgetId(base_id + 1), "Test Connection", ButtonKind::Primary, false),
+        ]);
 
-        let mut b5 = [0u8; 64];
-        let mut w5 = BufWriter::new(&mut b5);
-        let _ = write!(
-            w5,
-            "RX {} KB ({} pkts)  |  TX {} KB ({} pkts)",
-            (net.rx_bytes + 512) / 1024, net.rx_packets,
-            (net.tx_bytes + 512) / 1024, net.tx_packets
-        );
-        draw_row(y + 206, "Traffic:", core::str::from_utf8(w5.as_bytes()).unwrap_or("-"));
-
-        let mut b6 = [0u8; 64];
-        let mut w6 = BufWriter::new(&mut b6);
-        let _ = write!(
-            w6,
-            "ICMP {}/{}   |   UDP {} tx   |   TCP {} tx",
-            net.icmp_rx, net.icmp_tx, net.udp_tx, net.tcp_tx
-        );
-        draw_row(y + 230, "Protocols:", core::str::from_utf8(w6.as_bytes()).unwrap_or("-"));
-
-        // 4 Interactive ZirvNet Diagnostic Actions
-        let actions = [
-            ("DHCP Renew", pal.accent),
-            ("Ping GW", 0x10B981),
-            ("Ping 1.1.1.1", 0x0EA5E9),
-            ("DNS + TCP", 0x8B5CF6),
-        ];
-        let gap = 8;
-        let btn_w = (w - gap * 3) / 4;
-        let by = y + 276;
-        for (i, (label, accent)) in actions.iter().enumerate() {
-            let bx = x + (i as i32) * (btn_w + gap);
-            comp.draw_glass_button(bx, by, btn_w, 34, pal.btn_base, *accent, false, hovered_btn == Some(i));
-            let tw = font_ui_15().measure_str(label);
-            comp.draw_ui(bx + (btn_w - tw) / 2, by + 8, label, pal.text_primary);
-        }
-
-        // Live Diagnostic Output Card (2 lines)
-        comp.draw_glass_card(x, y + 320, w, 56, pal.card_bg, pal.card_border);
-        let msg = if self.test_len > 0 {
-            core::str::from_utf8(&self.test_msg[..self.test_len]).unwrap_or("")
-        } else {
-            "Use buttons above or Terminal (ping, dns, arp, route, traceroute, http)."
-        };
-        let col = if self.test_len == 0 {
-            pal.text_muted
-        } else if self.test_ok {
-            0x10B981
-        } else {
-            0xD97706
-        };
-        comp.draw_ui_clipped(x + 12, y + 328, x + w - 10, msg, col);
-        if self.test_sub_len > 0 {
-            let sub = core::str::from_utf8(&self.test_sub[..self.test_sub_len]).unwrap_or("");
-            comp.draw_ui_clipped(x + 12, y + 350, x + w - 10, sub, pal.text_secondary);
-        }
+        ui.card(52, |c| {
+            c.text(self.status_msg, self.status_tone);
+        });
     }
 }
 
 // =============================================================================
-// 4. Clock & Stopwatch App
+// 4. Clock & Stopwatch App (Built on ZirvSDK)
 // =============================================================================
+
+const CLK_TOGGLE: WidgetId = WidgetId(0);
+const CLK_RESET: WidgetId = WidgetId(1);
 
 pub struct ClockApp {
     pub running: bool,
@@ -840,9 +533,13 @@ impl ClockApp {
         }
     }
 
-    pub fn click_action(&mut self, btn: usize) -> bool {
-        match btn {
-            0 => {
+    pub fn hit_test(&self, style: &UiStyleSpec, rtc: &RtcTime, rect: Rect, px: i32, py: i32) -> Option<WidgetId> {
+        Ui::hit_test(style, rect, px, py, |ui| self.view(rtc, ui))
+    }
+
+    pub fn click_action(&mut self, id: WidgetId) -> bool {
+        match id {
+            CLK_TOGGLE => {
                 if self.running {
                     self.accum_ns = self.elapsed_ns();
                     self.running = false;
@@ -852,7 +549,7 @@ impl ClockApp {
                 }
                 true
             }
-            1 => {
+            CLK_RESET => {
                 self.running = false;
                 self.accum_ns = 0;
                 true
@@ -861,81 +558,40 @@ impl ClockApp {
         }
     }
 
-    pub fn render(
-        &self,
-        comp: &mut FluxCompositor,
-        rtc: &RtcTime,
-        x: i32,
-        y: i32,
-        w: i32,
-        hovered_btn: Option<usize>,
-    ) {
-        let pal = comp.palette();
-        comp.draw_glass_card(x, y, w, 120, pal.card_bg, pal.accent);
-        comp.draw_ui(x + 16, y + 12, "Current Time", pal.accent);
+    pub fn view(&self, rtc: &RtcTime, ui: &mut Ui) {
+        ui.card_tone(114, Tone::Accent, |c| {
+            c.section_title("Current Time", Tone::Accent);
+            let mut tbuf = [0u8; 24];
+            let mut tw = BufWriter::new(&mut tbuf);
+            let _ = write!(tw, "{:02}:{:02}:{:02}", rtc.hour, rtc.minute, rtc.second);
+            c.heading_centered(core::str::from_utf8(tw.as_bytes()).unwrap_or("00:00:00"), Tone::Neutral);
 
-        let mut tbuf = [0u8; 24];
-        let mut tw = BufWriter::new(&mut tbuf);
-        let _ = write!(tw, "{:02}:{:02}:{:02}", rtc.hour, rtc.minute, rtc.second);
-        let ts = core::str::from_utf8(tw.as_bytes()).unwrap_or("00:00:00");
-        let f28 = font_ui_28();
-        let w28 = f28.measure_str(ts);
-        comp.draw_heading(x + (w - w28) / 2, y + 40, ts, pal.text_primary);
+            let mut dbuf = [0u8; 32];
+            let mut dw = BufWriter::new(&mut dbuf);
+            let _ = write!(dw, "{:04}-{:02}-{:02}", rtc.year, rtc.month, rtc.day);
+            c.text_centered(core::str::from_utf8(dw.as_bytes()).unwrap_or(""), Tone::Muted);
+        });
 
-        let mut dbuf = [0u8; 32];
-        let mut dw = BufWriter::new(&mut dbuf);
-        let _ = write!(dw, "{:04}-{:02}-{:02}", rtc.year, rtc.month, rtc.day);
-        let ds = core::str::from_utf8(dw.as_bytes()).unwrap_or("");
-        let w15 = font_ui_15().measure_str(ds);
-        comp.draw_ui(x + (w - w15) / 2, y + 86, ds, pal.text_muted);
-
-        comp.draw_glass_card(x, y + 136, w, 152, pal.card_bg, pal.card_border);
-        comp.draw_ui(x + 16, y + 148, "Stopwatch", pal.accent);
-
-        let ms_tot = self.elapsed_ns() / 1_000_000;
-        let mins = (ms_tot / 60_000) % 100;
-        let secs = (ms_tot / 1_000) % 60;
-        let tenths = (ms_tot / 100) % 10;
-
-        let mut sbuf = [0u8; 24];
-        let mut sw = BufWriter::new(&mut sbuf);
-        let _ = write!(sw, "{:02}:{:02}.{}", mins, secs, tenths);
-        let ss = core::str::from_utf8(sw.as_bytes()).unwrap_or("00:00.0");
-        let sw28 = f28.measure_str(ss);
-        comp.draw_heading(x + (w - sw28) / 2, y + 178, ss, pal.text_primary);
-
-        let bw = (w - 44) / 2;
-        let by = y + 236;
-        let lbl0 = if self.running { "Pause" } else { "Start" };
-        comp.draw_glass_button(
-            x + 16,
-            by,
-            bw,
-            34,
-            pal.btn_base,
-            if self.running { 0xF59E0B } else { 0x10B981 },
-            self.running,
-            hovered_btn == Some(0),
-        );
-        let l0w = font_ui_15().measure_str(lbl0);
-        comp.draw_ui(
-            x + 16 + (bw - l0w) / 2,
-            by + 8,
-            lbl0,
-            if self.running { 0xFFFFFF } else { pal.text_primary },
-        );
-
-        comp.draw_glass_button(
-            x + 28 + bw,
-            by,
-            bw,
-            34,
-            pal.btn_base,
-            pal.btn_border,
-            false,
-            hovered_btn == Some(1),
-        );
-        let l1w = font_ui_15().measure_str("Reset");
-        comp.draw_ui(x + 28 + bw + (bw - l1w) / 2, by + 8, "Reset", pal.text_primary);
+        ui.card_fill(|c| {
+            c.section_title("Stopwatch", Tone::Accent);
+            let ms_tot = self.elapsed_ns() / 1_000_000;
+            let mins = (ms_tot / 60_000) % 100;
+            let secs = (ms_tot / 1_000) % 60;
+            let tenths = (ms_tot / 100) % 10;
+            let mut sbuf = [0u8; 24];
+            let mut sw = BufWriter::new(&mut sbuf);
+            let _ = write!(sw, "{:02}:{:02}.{}", mins, secs, tenths);
+            c.heading_centered(core::str::from_utf8(sw.as_bytes()).unwrap_or("00:00.0"), Tone::Neutral);
+            c.space_sm();
+            c.button_row(&[
+                (
+                    CLK_TOGGLE,
+                    if self.running { "Pause" } else { "Start" },
+                    if self.running { ButtonKind::Secondary } else { ButtonKind::Positive },
+                    self.running,
+                ),
+                (CLK_RESET, "Reset", ButtonKind::Secondary, false),
+            ]);
+        });
     }
 }

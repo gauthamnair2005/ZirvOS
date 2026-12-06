@@ -6,11 +6,12 @@
 - [[User Guide]]
 - [[Troubleshooting and FAQ]]
 
-**Subsystems**
+**UI, SDK &amp; Subsystems**
+- [[ZirvSDK and UI Architecture]]
+- [[ZirvUI and Graphics Stack]]
 - [[ZirvFS and Disk Administration]]
 - [[ZirvNet Networking Manual]]
 - [[ZirvShell Command Reference]]
-- [[ZirvUI and Graphics Stack]]
 
 **Kernel &amp; Engineering**
 - [[Architecture and Syscall ABI]]

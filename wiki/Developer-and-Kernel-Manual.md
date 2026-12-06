@@ -22,9 +22,10 @@ ZirvOS is engineered from bare metal up under four strict invariants:
 | `crates/zirvos-kernel` | `ZIRVIUM.ELF` | `x86_64-unknown-none` | `crates/zirvos-kernel/linker.ld` | Higher-half Ring-0 hybrid kernel (`-C code-model=kernel`), MM, SMP, CSpace, ZirvNet, Drivers |
 | `crates/zirvos-init` | `INIT.ELF` | `x86_64-unknown-none` | `crates/zirvos-init/linker.ld` | Ring-3 capability, channel, VMO, and pipe bootstrap verifier |
 | `crates/zirv-shell` | `ZIRVSHELL.ELF` + `rlib` | `x86_64-unknown-none` | `crates/zirv-shell/linker.ld` | Non-POSIX command parser, kernel `Pipe` executor, Ring-3 syscall wrappers (`zirv_shell::sys`) |
-| `crates/zirv-flux` | `rlib` | `x86_64-unknown-none` | — | Ring-3 VMO frosted-glass compositor, 64-bit fast span fills, dirty-rect blitting |
+| `crates/zirv-flux` | `rlib` | `x86_64-unknown-none` | — | Ring-3 Crystal Glass compositor, `/etc/ui/theme.conf` style tokens, 9 procedural &amp; HD scenic wallpapers, dynamic cursors |
+| `crates/zirv-sdk` | `rlib` | `x86_64-unknown-none` | — | Centralized declarative `#![no_std]` UI SDK (`Ui::hit_test` + `Ui::render`, semantic tones, shared OS widgets) |
 | `crates/zirv-3d` | `rlib` | `x86_64-unknown-none` | — | Zirv3D v2.0 SSE2 SIMD rasterizer, Cook-Torrance PBR, 16×16 Hi-Z, mipmap atlas, HDR Bloom &amp; Auto-DRS |
-| `crates/zirv-ui` | `ZIRVUI.ELF` | `x86_64-unknown-none` | `crates/zirv-ui/linker.ld` | Default Ring-3 Desktop Environment, Window Manager, Task Manager, Settings, Games &amp; Apps |
+| `crates/zirv-ui` | `ZIRVUI.ELF` | `x86_64-unknown-none` | `crates/zirv-ui/linker.ld` | Default Ring-3 Desktop Environment, live-resizing Window Manager, 12 Everyday Apps &amp; 8-Title Game Library |
 
 ---
 
