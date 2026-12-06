@@ -73,13 +73,13 @@ flowchart LR
 | Binary | Target | Subsystem | Release Size |
 | :--- | :--- | :--- | ---: |
 | `BOOTX64.EFI` | `x86_64-unknown-uefi` | Pure-Rust UEFI Bootloader (64 TiB 1G/2M Paging) | **11.5 KiB** |
-| `ZIRVIUM.ELF` | `x86_64-unknown-none` | Zirvium Hybrid Kernel · ZirvNet v1.0 · Drivers | **682.3 KiB** |
+| `ZIRVIUM.ELF` | `x86_64-unknown-none` | Zirvium Hybrid Kernel · ZirvNet v1.0 · Drivers | **682.4 KiB** |
 | `INIT.ELF` | `x86_64-unknown-none` | Ring-3 Capability & IPC Bootstrap Verifier | **29.4 KiB** |
-| `ZIRVSHELL.ELF` | `x86_64-unknown-none` | Standalone Non-POSIX Structured Pipe Shell | **244.7 KiB** |
-| `ZIRVUI.ELF` | `x86_64-unknown-none` | ZirvUI Desktop · ZirvFlux · Zirv3D v2.0 · Games | **1,162.4 KiB** |
+| `ZIRVSHELL.ELF` | `x86_64-unknown-none` | Standalone Non-POSIX Structured Pipe Shell | **244.8 KiB** |
+| `ZIRVUI.ELF` | `x86_64-unknown-none` | ZirvUI Desktop · ZirvFlux · Zirv3D v2.0 · Games | **1162.4 KiB** |
 | **Total OS** | **5 Binaries (`v0.7.0`)** | **`114` `.rs` files · `55,308` LOC · `0` external crates** | **2.08 MiB** |
 
-> ⚡ **Latest Automated Build:** [`v0.7.0`](https://github.com/gauthamnair2005/ZirvOS/releases/tag/v0.7.0) · Commit `60dd8e8` · Synced `2026-12-06` · [Download UEFI Disk Image & ESP Zip](https://github.com/gauthamnair2005/ZirvOS/releases/latest)
+> ⚡ **Latest Automated Build:** [`v0.7.0`](https://github.com/gauthamnair2005/ZirvOS/releases/tag/v0.7.0) · Commit `f334222` · Synced `2026-12-06` · [Download UEFI Disk Image & ESP Zip](https://github.com/gauthamnair2005/ZirvOS/releases/latest)
 <!-- ZIRVOS:LIVE_TELEMETRY_END -->
 
 ---
@@ -245,6 +245,7 @@ Every code push to `main` automatically runs [`.github/workflows/ci-release.yml`
 <!-- ZIRVOS:RECENT_RELEASES_START -->
 | Release | Date | Commit | Summary | Download |
 | :--- | :--- | :---: | :--- | :---: |
+| [`v0.7.0`](https://github.com/gauthamnair2005/ZirvOS/releases/tag/v0.7.0) | `2026-12-06` | `f334222` | feat(v0.7.0): Crystal Glass UI, ZirvSDK, live resize, scenic wallpapers & docs revamp | [Assets](https://github.com/gauthamnair2005/ZirvOS/releases/tag/v0.7.0) |
 | [`v0.6.0`](https://github.com/gauthamnair2005/ZirvOS/releases/tag/v0.6.0) | `2026-12-06` | `1e87782` | feat(v0.6.0): ZirvFS v2.0 AEAD, ISO/tmpfs/exFAT, Ring-0 SMAP, bare-metal xHCI/I2C-HID & COM1 freeze fix | [Assets](https://github.com/gauthamnair2005/ZirvOS/releases/tag/v0.6.0) |
 | [`v0.5.0`](https://github.com/gauthamnair2005/ZirvOS/releases/tag/v0.5.0) | `2026-12-03` | `9916c31` | feat(ui,web): revamp ZirvOS logo, executive business theme, and minimalist website | [Assets](https://github.com/gauthamnair2005/ZirvOS/releases/tag/v0.5.0) |
 | [`v0.4.0`](https://github.com/gauthamnair2005/ZirvOS/releases/tag/v0.4.0) | `2026-12-03` | `f3ff27f` | feat(zirvfs): add ZirvFS v1.0 CoW VCS filesystem and ZirvShell disk format tools | [Assets](https://github.com/gauthamnair2005/ZirvOS/releases/tag/v0.4.0) |

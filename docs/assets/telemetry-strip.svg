@@ -66,13 +66,13 @@
   <!-- Legend -->
   <g transform="translate(40, 174)">
     <rect x="0" y="-9" width="10" height="10" rx="2" fill="#1D4ED8"/>
-    <text x="16" y="0" class="leg">ZIRVUI.ELF 1,162.4 KiB</text>
+    <text x="16" y="0" class="leg">ZIRVUI.ELF 1162.4 KiB</text>
 
     <rect x="216" y="-9" width="10" height="10" rx="2" fill="#334155"/>
-    <text x="232" y="0" class="leg">ZIRVIUM.ELF 682.3 KiB</text>
+    <text x="232" y="0" class="leg">ZIRVIUM.ELF 682.4 KiB</text>
 
     <rect x="444" y="-9" width="10" height="10" rx="2" fill="#047857"/>
-    <text x="460" y="0" class="leg">ZIRVSHELL.ELF 244.7 KiB</text>
+    <text x="460" y="0" class="leg">ZIRVSHELL.ELF 244.8 KiB</text>
 
     <rect x="688" y="-9" width="10" height="10" rx="2" fill="#0F766E"/>
     <text x="704" y="0" class="leg">INIT.ELF 29.4 KiB</text>
