@@ -76,7 +76,7 @@ flowchart LR
 | `ZIRVIUM.ELF` | `x86_64-unknown-none` | Zirvium Hybrid Kernel · ZirvNet v1.0 · Drivers | **682.1 KiB** |
 | `INIT.ELF` | `x86_64-unknown-none` | Ring-3 Capability & IPC Bootstrap Verifier | **29.4 KiB** |
 | `ZIRVSHELL.ELF` | `x86_64-unknown-none` | Standalone Non-POSIX Structured Pipe Shell | **244.7 KiB** |
-| `ZIRVUI.ELF` | `x86_64-unknown-none` | ZirvUI Desktop · ZirvFlux · Zirv3D v2.0 · Games | **1,158.8 KiB** |
+| `ZIRVUI.ELF` | `x86_64-unknown-none` | ZirvUI Desktop · ZirvFlux · Zirv3D v2.0 · Games | **1158.8 KiB** |
 | **Total OS** | **5 Binaries (`v0.7.0`)** | **`114` `.rs` files · `56,365` LOC · `0` external crates** | **2.08 MiB** |
 
 > ⚡ **Latest Automated Build:** [`v0.7.0`](https://github.com/gauthamnair2005/ZirvOS/releases/tag/v0.7.0) · Commit `f334222` · Synced `2026-12-07` · [Download UEFI Disk Image & ESP Zip](https://github.com/gauthamnair2005/ZirvOS/releases/latest)
