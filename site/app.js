@@ -58,14 +58,14 @@
     const info = {
       zirvui: {
         title: "ZirvUI Workstation",
-        badges: ["crates/zirv-ui", "Ring-3", "12 Apps · 8 Games"],
-        body: "Crystal Glass desktop environment with live 8-way window resizing, titlebar maximize/restore, 9 procedural & scenic nature wallpapers, 12 everyday apps, and an 8-title Game Library.",
+        badges: ["crates/zirv-ui", "Ring-3", "Clipboard · Tab Nav · 12 Apps"],
+        body: "Crystal Glass desktop environment with circular Start Orb (Windows/Super key), universal keyboard Tab navigation, system-wide Clipboard Manager (Ctrl+C/X/V/A & Alt+V), live 8-way resizing, 9 procedural & scenic wallpapers, 12 everyday apps, and an 8-title Game Library.",
         link: "docs.html?doc=user-guide",
       },
       zirvsdk: {
         title: "ZirvSDK Centralized UI Framework",
-        badges: ["crates/zirv-sdk", "#![no_std]", "/etc/ui/theme.conf"],
-        body: "Declarative single-source Ui::hit_test + Ui::render application SDK. Developers describe content and semantic intent while ZirvOS centrally governs layout tokens, glass effects, and hot-reloadable themes.",
+        badges: ["crates/zirv-sdk", "#![no_std]", "Tab Focus · /etc/ui/theme.conf"],
+        body: "Declarative single-source Ui::hit_test + Ui::render application SDK with built-in keyboard Tab focus rings. Developers describe content and semantic intent while ZirvOS centrally governs layout tokens, glass effects, and hot-reloadable themes.",
         link: "docs.html?doc=zirvsdk-guide",
       },
       zirvflux: {
@@ -87,9 +87,9 @@
         link: "docs.html?doc=zirvshell-reference",
       },
       kernel: {
-        title: "Zirvium Kernel — Memory & SMP",
-        badges: ["crates/zirvos-kernel", "Ring-0", "655.1 KiB"],
-        body: "64 TiB 4-level x86_64 Higher-Half Direct Map (1 GiB / 2 MiB huge pages), 63 TiB kernel heap arena, ACPI MADT + pure-Rust INIT-SIPI-SIPI SMP, 250 Hz LAPIC scheduler, and TSS IST1/IST2 stacks.",
+        title: "Zirvium Kernel — Native x86_64 NASM Core, Memory & SMP",
+        badges: ["crates/zirvos-kernel", "5 NASM ELF64 Modules", "64 TiB HHDM"],
+        body: "64 TiB Higher-Half Direct Map (1 GiB / 2 MiB huge pages), dedicated UC MMIO & PAT-WC VRAM arenas, 5 hand-written x86_64 NASM modules (SMAP-safe ISR traps, SYSCALL/o64 sysret + FXSAVE, 16→32→64-bit SMP AP trampoline, fenced MMIO/DMA/PCI, movnti VRAM blitter), calibrated TSC timing, and 250 Hz LAPIC preemption.",
         link: "docs.html?doc=architecture-reference",
       },
       caps: {
@@ -111,9 +111,9 @@
         link: "docs.html?doc=zirvnet-guide",
       },
       drivers: {
-        title: "Hybrid PCIe & Platform Drivers",
-        badges: ["VirtIO-GPU", "E1000e · VirtIO-Net", "HDA · AHCI"],
-        body: "PCI/PCIe enumerator, VirtIO-GPU 1.0 + Bochs VBE + UEFI GOP with PAT-WC VRAM, Intel HDA 48 kHz DMA audio, AHCI 1.x SATA + RAM volumes, VirtIO Tablet, PS/2, UART, RTC, and ACPI Power.",
+        title: "Bare-Metal Intel iGPU, USB xHCI, I2C-HID & PCIe Drivers",
+        badges: ["Intel 10th-Gen+ iGPU", "xHCI Hubs · I2C-HID", "VirtIO · AHCI · HDA"],
+        body: "Native Intel Gen9.5–Xe iGPU driver (UHD 610 GT1 GGC stolen VRAM, PAT-WC, PIPE_FRMCOUNT VBlank, eDP PWM), full USB 3.x xHCI with Hubs & live hot-plugging, shared HID report parser, Intel LPSS DesignWare I2C-HID & hardened PS/2 8042 input, VirtIO-GPU 1.0, Intel HDA Audio, and AHCI 1.x SATA.",
         link: "docs.html?doc=developer-guide",
       },
       boot: {
@@ -159,11 +159,19 @@
 
     const responses = {
       help: [
-        "ZirvShell v0.6 — Non-POSIX Structured Pipe Shell",
+        "ZirvShell v0.7 — Non-POSIX Structured Pipe Shell",
         "Disk & FS : lsblk | blkid | df | fsck | fs info | fs wear | fs io",
         "Network   : net info | ping <host> | dns <host> | http <host>",
-        "System    : sys info | dev list | clear",
+        "System    : sys info | dmesg | dev list | clear",
         "Pipes     : <cmd> | filter <pat> | reject <pat> | count | head [n]",
+      ].join("\n"),
+      dmesg: [
+        "[  OK  ] Timing: TSC calibrated at 2411 MHz",
+        "[ps2]  AUX Port 2 mouse/touchpad=true (wheel=true)",
+        "[xhci] 00:14.0 8086:02ed online (16 ports, CSZ=64B, scratchpads=16)",
+        "[i2c]  00:15.0 8086:02e8 DesignWare BAR0=0x4010000000 comp=0x44570140",
+        "[gpu]  Intel UHD Graphics 610 (Comet Lake-U GT1) [intel-igpu] (1920x1080x32bpp, stolen=64 MiB, PAT-WC=true, UMA=true)",
+        "[smp]  Multi-core bring-up complete: 4/4 CPU core(s) online (BSP LAPIC=0)",
       ].join("\n"),
       lsblk: [
         "IDX NAME         SIZE MEDIA       RO  FSTYPE         MOUNTPOINT   LABEL",
@@ -188,12 +196,12 @@
       "sys info": "ZirvOS 0.4 | Zirvium x86_64 (64 TiB HHDM · 4 SMP cores · 250 Hz · 0 ext crates · 1.82 MiB)",
       "net info": "ZirvNet 1.0 | e1000-net UP 1000 Mbps | IPv4 10.0.2.15/24 [DHCP] | GW 10.0.2.2 | DNS 1.1.1.1",
       "dev list": [
-        "00:00.0  8086:29C0  Bridge:Host        pci-bus",
-        "00:01.0  1234:1111  Display:VGA        bochs-vbe-drm",
-        "00:02.0  8086:10D3  Network:Ethernet   e1000-net",
-        "00:03.0  8086:2668  Audio:HDA          hda-audio",
-        "00:04.0  1AF4:1052  Input:VirtIO       virtio-tablet",
-        "00:1F.2  8086:2922  Storage:AHCI-SATA  ahci-sata",
+        "00:00.0  8086:9B71  Bridge:Host        pci-bus",
+        "00:02.0  8086:9B21  Display:Intel-iGPU intel-igpu",
+        "00:14.0  8086:02ED  USB:xHCI           xhci-usb-hid",
+        "00:15.0  8086:02E8  Serial:I2C         intel-i2c-hid",
+        "00:17.0  8086:02D3  Storage:AHCI-SATA  ahci-sata",
+        "00:1F.3  8086:02C8  Audio:HDA          hda-audio",
       ].join("\n"),
     };
 
@@ -429,6 +437,7 @@
     const DOC_ORDER = [
       "getting-started",
       "user-guide",
+      "zirvsdk-guide",
       "zirvfs-guide",
       "zirvnet-guide",
       "zirvshell-reference",

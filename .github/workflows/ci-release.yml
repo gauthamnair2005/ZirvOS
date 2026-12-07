@@ -97,10 +97,11 @@ jobs:
           rustc --version
           cargo --version
 
-      - name: Install FAT32 UEFI disk imaging tools
+      - name: Install NASM & FAT32 UEFI disk imaging tools
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq dosfstools mtools zip
+          sudo apt-get install -y -qq dosfstools mtools zip nasm
+          nasm -v
 
       - name: Cache Cargo build artifacts
         uses: actions/cache@v4

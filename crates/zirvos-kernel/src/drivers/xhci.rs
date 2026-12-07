@@ -1,18 +1,23 @@
-//! Pure-Rust USB 3.x xHCI Host Controller & USB HID Boot Keyboard / Mouse Driver (`#![no_std]`).
+//! Pure-Rust USB 3.x xHCI Host Controller & Universal USB HID Keyboard / Mouse Driver (`#![no_std]`).
 //!
-//! Supports both real Intel PCH xHCI controllers (e.g., 10th-Gen Comet Lake `PCI 00:14.0`,
+//! Supports real Intel PCH xHCI controllers (10th-Gen Comet Lake `PCI 00:14.0`,
 //! 64-byte contexts `CSZ=1`, `USBLEGSUP` UEFI-to-OS BIOS handoff, Scratchpad buffers,
-//! USB 2.0/3.x root ports, composite keyboard+mouse dongles) and QEMU `qemu-xhci`
-//! (`-device qemu-xhci -device usb-kbd -device usb-mouse`).
+//! calibrated wall-clock waits/timeouts, EP0 STALL recovery, 1-level USB 2.0/3.x Hubs,
+//! Boot + full HID Report Descriptor parsing for 8/12/16-bit & Report-ID wired/wireless mice,
+//! and live USB hot-plugging) as well as QEMU `qemu-xhci`.
 
 use alloc::vec::Vec;
+use crate::arch::{self, Timeout};
+use crate::drivers::hid_parse::{self, HidMouseLayout};
 use crate::drivers::{self, keyboard, mouse, pci, DriverDomain, DriverInfo};
+use crate::kprintln;
 use crate::mm::{self, frame, phys_to_virt};
 use crate::sync::IrqSpinLock;
-use core::sync::atomic::{fence, AtomicBool, Ordering};
+use core::sync::atomic::{fence, AtomicBool, AtomicUsize, Ordering};
 
 const RING_TRBS: usize = 256; // 256 * 16 bytes = 4096 bytes (exact 4 KiB page)
-const MAX_HID_EPS: usize = 16;
+const MAX_HID_EPS: usize = 24;
+const CTRL_BUF_MAX: usize = 2048; // Fits comfortably inside 4096-byte page
 
 // xHCI TRB Types
 const TRB_NORMAL: u32 = 1;
@@ -24,11 +29,16 @@ const TRB_ENABLE_SLOT: u32 = 9;
 const TRB_ADDRESS_DEVICE: u32 = 11;
 const TRB_CONFIGURE_EP: u32 = 12;
 const TRB_EVALUATE_CTX: u32 = 13;
+const TRB_RESET_EP: u32 = 14;
+const TRB_SET_TR_DEQUEUE: u32 = 16;
 const TRB_TRANSFER_EVENT: u32 = 32;
 const TRB_CMD_COMPLETE: u32 = 33;
+const TRB_PORT_STATUS_CHANGE: u32 = 34;
 
 // xHCI Completion Codes
 const CC_SUCCESS: u8 = 1;
+const CC_USB_TX_ERROR: u8 = 4;
+const CC_STALL_ERROR: u8 = 6;
 const CC_SHORT_PACKET: u8 = 13;
 
 #[repr(C, align(16))]
@@ -64,6 +74,11 @@ impl Ring {
             enq: 0,
             cycle: true,
         })
+    }
+
+    #[inline]
+    fn enqueue_ptr_with_cycle(&self) -> u64 {
+        (self.phys + (self.enq * 16) as u64) | if self.cycle { 1 } else { 0 }
     }
 
     /// Push a TRB onto this producer ring (auto-wrapping via Link TRB at slot 255)
@@ -103,7 +118,13 @@ impl Ring {
             self.enq = 0;
             self.cycle = !self.cycle;
         }
-        fence(Ordering::SeqCst);
+        unsafe {
+            arch::hw::clflush_range((self.virt + (idx * 16) as u64) as *const u8, 16);
+            if self.enq == 0 {
+                arch::hw::clflush_range((self.virt + ((RING_TRBS - 1) * 16) as u64) as *const u8, 16);
+            }
+        }
+        arch::hw::dma_wmb();
         trb_phys
     }
 }
@@ -116,14 +137,20 @@ enum HidKind {
 
 struct HidEndpoint {
     slot_id: u8,
+    root_port_idx: u8,
     dci: u8,
     iface_num: u8,
     kind: HidKind,
+    boot_active: bool,
+    mouse_layout: HidMouseLayout,
+    fallback_layout: HidMouseLayout,
     max_pkt: u16,
     ring: Ring,
     buf_phys: u64,
     buf_virt: u64,
     ep0_ring_idx: usize,
+    active: bool,
+    err_streak: u8,
 }
 
 struct Ep0Slot {
@@ -148,52 +175,53 @@ struct XhciController {
     evt_cycle: bool,
     ep0_slots: Vec<Ep0Slot>,
     hid_eps: Vec<HidEndpoint>,
+    port_connected: [bool; 32],
+    hotplug_mask: u32,
+    hotplug_ready_tsc: u64,
+    last_port_scan_tsc: u64,
 }
 
 static XHCI: IrqSpinLock<Vec<XhciController>> = IrqSpinLock::new(Vec::new());
 static XHCI_ACTIVE: AtomicBool = AtomicBool::new(false);
-static XHCI_KBD_COUNT: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
-static XHCI_MOUSE_COUNT: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
-
-#[inline]
-fn delay_spins(n: u32) {
-    for _ in 0..n {
-        core::hint::spin_loop();
-    }
-}
+static XHCI_KBD_COUNT: AtomicUsize = AtomicUsize::new(0);
+static XHCI_MOUSE_COUNT: AtomicUsize = AtomicUsize::new(0);
 
 #[derive(Clone, Copy)]
 struct ParsedHidIface {
     config_val: u8,
     iface_num: u8,
-    kind: HidKind,
+    proto: u8, // 0 = Generic/Report, 1 = Keyboard, 2 = Mouse
     is_boot: bool,
     ep_num: u8,
     max_pkt: u16,
     interval: u8,
+    hid_report_desc_len: u16,
+}
+
+/// Ensure a PCI function is in power state D0 before MMIO access.
+fn wake_pci_d0(bus: u8, slot: u8, func: u8) {
+    pci::ensure_d0(bus, slot, func);
 }
 
 impl XhciController {
     #[inline]
     unsafe fn rd32(&self, base: u64, off: usize) -> u32 {
-        core::ptr::read_volatile((base + off as u64) as *const u32)
+        arch::hw::mmio_read32(base + off as u64)
     }
 
     #[inline]
     unsafe fn wr32(&self, base: u64, off: usize, val: u32) {
-        core::ptr::write_volatile((base + off as u64) as *mut u32, val);
+        arch::hw::mmio_write32(base + off as u64, val);
     }
 
     #[inline]
     unsafe fn wr64(&self, base: u64, off: usize, val: u64) {
-        // xHCI allows 2x 32-bit writes (low then high) for 64-bit registers on all controllers
-        core::ptr::write_volatile((base + off as u64) as *mut u32, val as u32);
-        core::ptr::write_volatile((base + off as u64 + 4) as *mut u32, (val >> 32) as u32);
+        arch::hw::mmio_write64_split(base + off as u64, val);
     }
 
     #[inline]
     unsafe fn ring_doorbell(&self, slot_id: u8, target: u32) {
-        fence(Ordering::SeqCst);
+        arch::hw::dma_mb();
         self.wr32(self.db_base, (slot_id as usize) * 4, target);
     }
 
@@ -212,8 +240,9 @@ impl XhciController {
             if cap_id == 1 {
                 // Request OS ownership (bit 24)
                 core::ptr::write_volatile((mmio + xecp as u64) as *mut u32, val | (1 << 24));
-                // Wait for BIOS Owned Semaphore (bit 16) to clear
-                for _ in 0..500_000 {
+                // Wait up to 500 ms for BIOS Owned Semaphore (bit 16) to clear on real UEFI firmware
+                let deadline = Timeout::from_ms(500);
+                while !deadline.expired() {
                     let cur = core::ptr::read_volatile((mmio + xecp as u64) as *const u32);
                     if (cur & (1 << 16)) == 0 {
                         break;
@@ -261,14 +290,15 @@ impl XhciController {
         }
     }
 
-    /// Submit a Command TRB on the Command Ring and wait synchronously (bounded timeout)
+    /// Submit a Command TRB on the Command Ring and wait synchronously (real wall-clock timeout)
     /// for its matching Command Completion Event.
     fn run_command(&mut self, param: u64, status: u32, control: u32) -> Option<(u8, u8)> {
         let cmd_phys = self.cmd_ring.push(param, status, control);
         unsafe {
             self.ring_doorbell(0, 0);
         }
-        for _ in 0..800_000 {
+        let deadline = Timeout::from_ms(500);
+        while !deadline.expired() {
             if let Some(ev) = self.pop_event() {
                 let ev_type = (ev.control >> 10) & 0x3F;
                 if ev_type == TRB_CMD_COMPLETE && ev.param == cmd_phys {
@@ -281,6 +311,21 @@ impl XhciController {
             }
         }
         None
+    }
+
+    /// Recover a Halted EP0 after a STALL or USB error so subsequent control transfers succeed.
+    fn recover_ep0_stall(&mut self, slot_id: u8, ep0_idx: usize) {
+        let _ = self.run_command(
+            0,
+            0,
+            (TRB_RESET_EP << 10) | (1 << 16) | ((slot_id as u32) << 24),
+        );
+        let new_dq = self.ep0_slots[ep0_idx].ring.enqueue_ptr_with_cycle();
+        let _ = self.run_command(
+            new_dq,
+            0,
+            (TRB_SET_TR_DEQUEUE << 10) | (1 << 16) | ((slot_id as u32) << 24),
+        );
     }
 
     /// Execute a synchronous Control Transfer on EP0 of `ep0_idx`.
@@ -300,14 +345,15 @@ impl XhciController {
             (ep0.slot_id, ep0.ctrl_buf_phys, ep0.ctrl_buf_virt)
         };
 
+        let clamped_len = (data_len as usize).min(CTRL_BUF_MAX) as u16;
         if let Some(src) = out_payload {
-            let n = src.len().min(512);
+            let n = src.len().min(CTRL_BUF_MAX);
             unsafe {
                 core::ptr::copy_nonoverlapping(src.as_ptr(), buf_virt as *mut u8, n);
             }
-        } else if data_in && data_len > 0 {
+        } else if data_in && clamped_len > 0 {
             unsafe {
-                core::ptr::write_bytes(buf_virt as *mut u8, 0, (data_len as usize).min(512));
+                core::ptr::write_bytes(buf_virt as *mut u8, 0, clamped_len as usize);
             }
         }
 
@@ -315,9 +361,9 @@ impl XhciController {
             | ((b_request as u64) << 8)
             | ((w_value as u64) << 16)
             | ((w_index as u64) << 32)
-            | ((data_len as u64) << 48);
+            | ((clamped_len as u64) << 48);
 
-        let trt: u32 = if data_len == 0 {
+        let trt: u32 = if clamped_len == 0 {
             0 // No Data Stage
         } else if data_in {
             3 // IN Data Stage
@@ -334,16 +380,16 @@ impl XhciController {
                 (TRB_SETUP << 10) | (1 << 6) | (trt << 16),
             );
             // 2. Optional Data Stage TRB
-            if data_len > 0 {
+            if clamped_len > 0 {
                 let dir_bit = if data_in { 1u32 << 16 } else { 0 };
                 ep0.ring.push(
                     buf_phys,
-                    data_len as u32,
+                    clamped_len as u32,
                     (TRB_DATA << 10) | dir_bit,
                 );
             }
             // 3. Status Stage TRB (DIR = IN if no-data or OUT-data; DIR = OUT if IN-data; IOC = bit 5)
-            let status_dir = if data_len > 0 && data_in { 0 } else { 1u32 << 16 };
+            let status_dir = if clamped_len > 0 && data_in { 0 } else { 1u32 << 16 };
             ep0.ring
                 .push(0, 0, (TRB_STATUS << 10) | status_dir | (1 << 5))
         };
@@ -352,25 +398,33 @@ impl XhciController {
             self.ring_doorbell(slot_id, 1); // DCI 1 = EP0
         }
 
-        for _ in 0..800_000 {
+        let deadline = Timeout::from_ms(500);
+        while !deadline.expired() {
             if let Some(ev) = self.pop_event() {
                 let ev_type = (ev.control >> 10) & 0x3F;
                 if ev_type == TRB_TRANSFER_EVENT {
                     let ev_slot = ((ev.control >> 24) & 0xFF) as u8;
                     let ev_dci = ((ev.control >> 16) & 0x1F) as u8;
                     let cc = ((ev.status >> 24) & 0xFF) as u8;
-                    if ev_slot == slot_id && ev_dci == 1 && ev.param == status_trb_phys {
-                        return cc == CC_SUCCESS || cc == CC_SHORT_PACKET;
-                    }
-                    // Also handle early error on Setup/Data stage for this EP0
-                    if ev_slot == slot_id && ev_dci == 1 && cc != CC_SUCCESS && cc != CC_SHORT_PACKET {
-                        return false;
+                    if ev_slot == slot_id && ev_dci == 1 {
+                        if ev.param == status_trb_phys {
+                            if cc == CC_SUCCESS || cc == CC_SHORT_PACKET {
+                                return true;
+                            }
+                            self.recover_ep0_stall(slot_id, ep0_idx);
+                            return false;
+                        }
+                        if cc != CC_SUCCESS && cc != CC_SHORT_PACKET {
+                            self.recover_ep0_stall(slot_id, ep0_idx);
+                            return false;
+                        }
                     }
                 }
             } else {
                 core::hint::spin_loop();
             }
         }
+        self.recover_ep0_stall(slot_id, ep0_idx);
         false
     }
 
@@ -392,6 +446,7 @@ impl XhciController {
         if bar0 == 0 || (bar0 & 1) != 0 {
             return None;
         }
+        wake_pci_d0(dev.bus, dev.slot, dev.func);
         pci::enable_bus_master(dev.bus, dev.slot, dev.func);
         let bar_size = pci::probe_bar_size(dev.bus, dev.slot, dev.func, 0)
             .clamp(64 * 1024, 2 * 1024 * 1024);
@@ -418,6 +473,7 @@ impl XhciController {
             let op_base = mmio + caplength;
             let rt_base = mmio + rtsoff;
             let db_base = mmio + dboff;
+
             let csz = if (hccparams1 & (1 << 2)) != 0 { 64 } else { 32 };
             let max_slots = ((hcsparams1 & 0xFF) as u8).clamp(1, 32);
             let max_ports = (((hcsparams1 >> 24) & 0xFF) as u8).min(32);
@@ -425,7 +481,8 @@ impl XhciController {
             // 2. Halt controller (clear RS bit 0)
             let cmd = core::ptr::read_volatile(op_base as *const u32);
             core::ptr::write_volatile(op_base as *mut u32, cmd & !1);
-            for _ in 0..500_000 {
+            let halt_dl = Timeout::from_ms(250);
+            while !halt_dl.expired() {
                 if (core::ptr::read_volatile((op_base + 0x04) as *const u32) & 1) != 0 {
                     break;
                 }
@@ -434,7 +491,8 @@ impl XhciController {
 
             // 3. Reset controller (HCRST bit 1) and wait for HCRST == 0 && CNR (bit 11) == 0
             core::ptr::write_volatile(op_base as *mut u32, 1 << 1);
-            for _ in 0..1_000_000 {
+            let rst_dl = Timeout::from_ms(500);
+            while !rst_dl.expired() {
                 let c = core::ptr::read_volatile(op_base as *const u32);
                 let s = core::ptr::read_volatile((op_base + 0x04) as *const u32);
                 if (c & (1 << 1)) == 0 && (s & (1 << 11)) == 0 {
@@ -494,6 +552,10 @@ impl XhciController {
                 evt_cycle: true,
                 ep0_slots: Vec::new(),
                 hid_eps: Vec::new(),
+                port_connected: [false; 32],
+                hotplug_mask: 0,
+                hotplug_ready_tsc: 0,
+                last_port_scan_tsc: arch::rdtsc(),
             };
 
             // 6. Program CONFIG, DCBAAP, CRCR, Interrupter 0 Event Ring, and start controller
@@ -508,7 +570,8 @@ impl XhciController {
 
             // Start host controller (USBCMD.RS = 1)
             ctrl.wr32(op_base, 0x00, 1);
-            for _ in 0..500_000 {
+            let run_dl = Timeout::from_ms(250);
+            while !run_dl.expired() {
                 if (ctrl.rd32(op_base, 0x04) & 1) == 0 {
                     break;
                 }
@@ -518,10 +581,38 @@ impl XhciController {
                 return None;
             }
 
-            // Allow root hub ports a short settle delay after controller start
-            delay_spins(150_000);
+            // Ensure Port Power (PP = bit 9) is enabled on all root hub ports
+            for p in 0..ctrl.max_ports {
+                let off = 0x400 + (p as usize) * 0x10;
+                let ps = ctrl.rd32(op_base, off);
+                if (ps & (1 << 9)) == 0 {
+                    ctrl.wr32(op_base, off, (ps & 0x0E00_0000) | (1 << 9));
+                }
+            }
 
-            // 7. Enumerate all connected root hub ports for USB HID keyboards & mice
+            // Real USB 2.0/1.1 VBUS power-good + attach debounce settle window (200 ms)
+            arch::busy_wait_ms(200);
+
+            // Drain any initial startup port-change events before first full port scan
+            for _ in 0..64 {
+                if ctrl.pop_event().is_none() {
+                    break;
+                }
+            }
+
+            kprintln!(
+                "[xhci] {:02x}:{:02x}.{} {:04x}:{:04x} online ({} ports, CSZ={}B, scratchpads={})",
+                dev.bus,
+                dev.slot,
+                dev.func,
+                dev.vendor_id,
+                dev.device_id,
+                max_ports,
+                csz,
+                max_scratchpads
+            );
+
+            // 7. Enumerate all connected root hub ports (including 1-level USB hubs)
             ctrl.enumerate_ports();
             Some(ctrl)
         }
@@ -529,50 +620,77 @@ impl XhciController {
 
     fn enumerate_ports(&mut self) {
         for port_idx in 0..self.max_ports {
-            let port_id = port_idx + 1;
-            let port_off = 0x400 + (port_idx as usize) * 0x10;
-            let portsc = unsafe { self.rd32(self.op_base, port_off) };
-            // Check CCS (bit 0 = Current Connect Status)
-            if (portsc & 1) == 0 {
-                continue;
-            }
-
-            // If USB 1.x/2.x port isn't enabled yet, issue Port Reset (PR = bit 4)
-            if (portsc & (1 << 1)) == 0 {
-                unsafe {
-                    let preserve = portsc & 0x0E00_0200; // Preserve PP (bit 9) & wake enables
-                    self.wr32(self.op_base, port_off, preserve | (1 << 4));
-                }
-                for _ in 0..600_000 {
-                    let ps = unsafe { self.rd32(self.op_base, port_off) };
-                    if (ps & (1 << 21)) != 0 || ((ps & (1 << 4)) == 0 && (ps & (1 << 1)) != 0) {
-                        break;
-                    }
-                    core::hint::spin_loop();
-                }
-                // Clear PRC/CSC status change bits (RW1C) without touching PED
-                let ps = unsafe { self.rd32(self.op_base, port_off) };
-                unsafe {
-                    self.wr32(
-                        self.op_base,
-                        port_off,
-                        (ps & 0x0E00_0200) | (1 << 21) | (1 << 17) | (1 << 18),
-                    );
-                }
-                delay_spins(80_000);
-            }
-
-            let ps = unsafe { self.rd32(self.op_base, port_off) };
-            if (ps & 0x03) != 0x03 {
-                continue; // Not connected + enabled
-            }
-
-            let speed = (ps >> 10) & 0x0F;
-            let _ = self.setup_port_device(port_id, speed);
+            self.enumerate_root_port(port_idx);
         }
     }
 
-    fn setup_port_device(&mut self, port_id: u8, speed: u32) -> Option<()> {
+    fn enumerate_root_port(&mut self, port_idx: u8) {
+        if port_idx >= self.max_ports {
+            return;
+        }
+        let port_id = port_idx + 1;
+        let port_off = 0x400 + (port_idx as usize) * 0x10;
+        let portsc = unsafe { self.rd32(self.op_base, port_off) };
+        // Check CCS (bit 0 = Current Connect Status)
+        if (portsc & 1) == 0 {
+            self.port_connected[port_idx as usize] = false;
+            return;
+        }
+
+        // Clear any stale Connect Status Change before resetting
+        if (portsc & (1 << 17)) != 0 {
+            unsafe {
+                self.wr32(self.op_base, port_off, (portsc & 0x0E00_0200) | (1 << 17));
+            }
+        }
+
+        // If USB 1.x/2.x port isn't enabled yet, issue Port Reset (PR = bit 4)
+        let portsc = unsafe { self.rd32(self.op_base, port_off) };
+        if (portsc & (1 << 1)) == 0 {
+            unsafe {
+                let preserve = portsc & 0x0E00_0200; // Preserve PP (bit 9) & wake enables
+                self.wr32(self.op_base, port_off, preserve | (1 << 4));
+            }
+            let rst_dl = Timeout::from_ms(250);
+            while !rst_dl.expired() {
+                let ps = unsafe { self.rd32(self.op_base, port_off) };
+                if (ps & (1 << 21)) != 0 || ((ps & (1 << 4)) == 0 && (ps & (1 << 1)) != 0) {
+                    break;
+                }
+                core::hint::spin_loop();
+            }
+            // Clear PRC/CSC/PEC status change bits (RW1C) without touching PED
+            let ps = unsafe { self.rd32(self.op_base, port_off) };
+            unsafe {
+                self.wr32(
+                    self.op_base,
+                    port_off,
+                    (ps & 0x0E00_0200) | (1 << 21) | (1 << 17) | (1 << 18) | (1 << 19) | (1 << 20),
+                );
+            }
+            // Mandatory USB 2.0 TRSTRCY post-reset recovery time (>= 10 ms; use 20 ms)
+            arch::busy_wait_ms(20);
+        }
+
+        let ps = unsafe { self.rd32(self.op_base, port_off) };
+        if (ps & 0x03) != 0x03 {
+            return; // Not connected + enabled
+        }
+
+        self.port_connected[port_idx as usize] = true;
+        let speed = (ps >> 10) & 0x0F;
+        let _ = self.setup_device(port_id, speed, 0, 0, 0, 0);
+    }
+
+    fn setup_device(
+        &mut self,
+        root_port_id: u8,
+        speed: u32,
+        route_string: u32,
+        tt_hub_slot: u8,
+        tt_port_num: u8,
+        depth: u8,
+    ) -> Option<()> {
         // 1. Enable Slot
         let (cc, slot_id) = self.run_command(0, 0, TRB_ENABLE_SLOT << 10)?;
         if cc != CC_SUCCESS || slot_id == 0 || slot_id > self.max_slots {
@@ -589,40 +707,72 @@ impl XhciController {
         let ctrl_buf_virt = phys_to_virt(ctrl_buf_phys);
 
         unsafe {
-            core::ptr::write_volatile((self.dcbaa_virt as *mut u64).add(slot_id as usize), dev_ctx_phys);
+            core::ptr::write_volatile(
+                (self.dcbaa_virt as *mut u64).add(slot_id as usize),
+                dev_ctx_phys,
+            );
         }
 
         let mut ep0_max_pkt: u32 = match speed {
-            1 => 8,   // Full Speed (refine after 8-byte device descriptor)
+            1 => 8,   // Full Speed (refined after 8-byte device descriptor)
             2 => 8,   // Low Speed
             3 => 64,  // High Speed
             _ => 512, // SuperSpeed / SuperSpeed+
         };
 
-        // 3. Populate Input Context for Address Device (Slot + EP0)
-        unsafe {
-            // Input Control Context (ctx 0): Add Slot (bit 0) + EP0 (bit 1)
-            self.ctx_write(in_ctx_virt, 0, 1, (1 << 0) | (1 << 1));
-            // Slot Context (ctx 1): Context Entries = 1, Speed = speed, Root Hub Port = port_id
-            self.ctx_write(in_ctx_virt, 1, 0, (1 << 27) | ((speed & 0xF) << 20));
-            self.ctx_write(in_ctx_virt, 1, 1, (port_id as u32) << 16);
-            // EP0 Context (ctx 2 = DCI 1): CErr=3, EP Type=4 (Control), MaxPacketSize, Dequeue|1, AvgTRB=8
-            self.ctx_write(in_ctx_virt, 2, 1, (ep0_max_pkt << 16) | (4 << 3) | (3 << 1));
-            let dq = ep0_ring.phys | 1;
-            self.ctx_write(in_ctx_virt, 2, 2, dq as u32);
-            self.ctx_write(in_ctx_virt, 2, 3, (dq >> 32) as u32);
-            self.ctx_write(in_ctx_virt, 2, 4, 8);
-        }
-        fence(Ordering::SeqCst);
+        // 3. Populate Input Context for Address Device (Slot + EP0), with 1 retry for slow mice
+        let mut addressed = false;
+        for attempt in 0..2 {
+            unsafe {
+                core::ptr::write_bytes(in_ctx_virt as *mut u8, 0, 4096);
+                // Input Control Context (ctx 0): Add Slot (bit 0) + EP0 (bit 1)
+                self.ctx_write(in_ctx_virt, 0, 1, (1 << 0) | (1 << 1));
+                // Slot Context (ctx 1): Context Entries = 1, Speed, Route String
+                self.ctx_write(
+                    in_ctx_virt,
+                    1,
+                    0,
+                    (1 << 27) | ((speed & 0xF) << 20) | (route_string & 0x000F_FFFF),
+                );
+                // Slot DW1: Root Hub Port Number (bits 16..23)
+                self.ctx_write(in_ctx_virt, 1, 1, (root_port_id as u32) << 16);
+                // Slot DW2: TT Hub Slot ID (0..7) & TT Port Number (8..15) for LS/FS behind HS Hub
+                if tt_hub_slot != 0 {
+                    self.ctx_write(
+                        in_ctx_virt,
+                        1,
+                        2,
+                        (tt_hub_slot as u32) | ((tt_port_num as u32) << 8),
+                    );
+                }
+                // EP0 Context (ctx 2 = DCI 1): CErr=3, EP Type=4 (Control), MaxPacketSize, Dequeue|1, AvgTRB=8
+                self.ctx_write(in_ctx_virt, 2, 1, (ep0_max_pkt << 16) | (4 << 3) | (3 << 1));
+                let dq = ep0_ring.phys | 1;
+                self.ctx_write(in_ctx_virt, 2, 2, dq as u32);
+                self.ctx_write(in_ctx_virt, 2, 3, (dq >> 32) as u32);
+                self.ctx_write(in_ctx_virt, 2, 4, 8);
+            }
+            fence(Ordering::SeqCst);
 
-        let (cc_addr, _) = self.run_command(
-            in_ctx_phys,
-            0,
-            (TRB_ADDRESS_DEVICE << 10) | ((slot_id as u32) << 24),
-        )?;
-        if cc_addr != CC_SUCCESS {
+            if let Some((cc_addr, _)) = self.run_command(
+                in_ctx_phys,
+                0,
+                (TRB_ADDRESS_DEVICE << 10) | ((slot_id as u32) << 24),
+            ) {
+                if cc_addr == CC_SUCCESS {
+                    addressed = true;
+                    break;
+                }
+            }
+            if attempt == 0 {
+                arch::busy_wait_ms(25);
+            }
+        }
+        if !addressed {
             return None;
         }
+        // USB 2.0 spec §9.2.6.3: >= 2 ms SET_ADDRESS recovery window
+        arch::busy_wait_ms(5);
 
         let ep0_idx = self.ep0_slots.len();
         self.ep0_slots.push(Ep0Slot {
@@ -632,7 +782,7 @@ impl XhciController {
             ctrl_buf_virt,
         });
 
-        // 4. GET_DESCRIPTOR(Device, 8 bytes) to discover actual bMaxPacketSize0 for Full Speed devices
+        // 4. GET_DESCRIPTOR(Device, 8 bytes) to refine bMaxPacketSize0 for Full Speed devices
         if !self.control_transfer(ep0_idx, 0x80, 6, 0x0100, 0, true, 8, None) {
             return None;
         }
@@ -652,25 +802,60 @@ impl XhciController {
             );
         }
 
-        // 5. GET_DESCRIPTOR(Configuration, 9 bytes) -> then read full config descriptor (up to 512B)
+        // Read full 18-byte Device Descriptor to inspect bDeviceClass + VID:PID
+        let mut dev_class = 0u8;
+        let mut vid = 0u16;
+        let mut pid = 0u16;
+        if self.control_transfer(ep0_idx, 0x80, 6, 0x0100, 0, true, 18, None) {
+            unsafe {
+                dev_class = core::ptr::read_volatile((ctrl_buf_virt + 4) as *const u8);
+                let vlo = core::ptr::read_volatile((ctrl_buf_virt + 8) as *const u8) as u16;
+                let vhi = core::ptr::read_volatile((ctrl_buf_virt + 9) as *const u8) as u16;
+                let plo = core::ptr::read_volatile((ctrl_buf_virt + 10) as *const u8) as u16;
+                let phi = core::ptr::read_volatile((ctrl_buf_virt + 11) as *const u8) as u16;
+                vid = (vhi << 8) | vlo;
+                pid = (phi << 8) | plo;
+            }
+        }
+
+        // 5. GET_DESCRIPTOR(Configuration, 9 bytes) -> then full config descriptor (up to 2048B)
         if !self.control_transfer(ep0_idx, 0x80, 6, 0x0200, 0, true, 9, None) {
             return None;
         }
         let cfg_total = unsafe {
             let lo = core::ptr::read_volatile((ctrl_buf_virt + 2) as *const u8) as u16;
             let hi = core::ptr::read_volatile((ctrl_buf_virt + 3) as *const u8) as u16;
-            ((hi << 8) | lo).clamp(9, 512)
+            ((hi << 8) | lo).clamp(9, CTRL_BUF_MAX as u16)
         };
         if !self.control_transfer(ep0_idx, 0x80, 6, 0x0200, 0, true, cfg_total, None) {
             return None;
         }
 
-        // 6. Parse Configuration Descriptor for ALL HID Keyboard / Mouse interfaces
-        let mut cfg_buf = [0u8; 512];
+        let mut cfg_buf = [0u8; CTRL_BUF_MAX];
         let cfg_len = cfg_total as usize;
         unsafe {
             core::ptr::copy_nonoverlapping(ctrl_buf_virt as *const u8, cfg_buf.as_mut_ptr(), cfg_len);
         }
+
+        // 6A. USB Hub (Class 0x09): enumerate 1 level of downstream hub ports!
+        if dev_class == 0x09 && depth == 0 {
+            let config_val = if cfg_len >= 6 { cfg_buf[5].max(1) } else { 1 };
+            return self.setup_hub(
+                slot_id,
+                ep0_idx,
+                root_port_id,
+                speed,
+                dev_ctx_virt,
+                in_ctx_phys,
+                in_ctx_virt,
+                config_val,
+                &cfg_buf[..cfg_len],
+                vid,
+                pid,
+            );
+        }
+
+        // 6B. Parse Configuration Descriptor for ALL HID interfaces (Boot + Report Protocol)
         let hid_ifaces = parse_hid_interfaces(&cfg_buf[..cfg_len]);
         if hid_ifaces.is_empty() {
             return None;
@@ -681,6 +866,7 @@ impl XhciController {
         if !self.control_transfer(ep0_idx, 0x00, 9, config_val, 0, false, 0, None) {
             return None;
         }
+        arch::busy_wait_ms(5);
 
         // 8. Configure each matched HID Interrupt IN endpoint (supports composite kbd+mouse dongles!)
         let mut max_dci = 1u32;
@@ -688,24 +874,114 @@ impl XhciController {
             if self.hid_eps.len() >= MAX_HID_EPS {
                 break;
             }
-            // Request Boot Protocol (0) for boot-capable HID interfaces; ignore STALL on non-boot devices
-            if iface.is_boot {
-                let _ = self.control_transfer(
+
+            // Fetch & parse HID Report Descriptor for Mouse and Generic (proto=0) HID interfaces
+            let mut parsed_desc = hid_parse::ParsedHidDescriptor::empty();
+            if iface.proto == 0 || iface.proto == 2 {
+                let rlen = if iface.hid_report_desc_len > 0 {
+                    iface.hid_report_desc_len.clamp(16, CTRL_BUF_MAX as u16)
+                } else {
+                    256
+                };
+                if self.control_transfer(
                     ep0_idx,
-                    0x21,
-                    0x0B, // SET_PROTOCOL
-                    0,    // Boot Protocol
+                    0x81, // Standard Interface IN
+                    6,    // GET_DESCRIPTOR
+                    0x2200, // HID Report Descriptor
                     iface.iface_num as u16,
-                    false,
-                    0,
+                    true,
+                    rlen,
                     None,
-                );
+                ) {
+                    let mut rbuf = [0u8; CTRL_BUF_MAX];
+                    let n = rlen as usize;
+                    unsafe {
+                        core::ptr::copy_nonoverlapping(
+                            ctrl_buf_virt as *const u8,
+                            rbuf.as_mut_ptr(),
+                            n,
+                        );
+                    }
+                    parsed_desc = hid_parse::parse_report_descriptor(&rbuf[..n]);
+                }
             }
-            // SET_IDLE(0) so device sends reports cleanly on state change
+
+            let (kind, boot_active, mouse_layout, fallback_layout) = if iface.proto == 1 {
+                // Boot / HID Keyboard
+                let boot_ok = if iface.is_boot {
+                    self.control_transfer(
+                        ep0_idx,
+                        0x21,
+                        0x0B, // SET_PROTOCOL(Boot)
+                        0,
+                        iface.iface_num as u16,
+                        false,
+                        0,
+                        None,
+                    )
+                } else {
+                    false
+                };
+                (
+                    HidKind::Keyboard,
+                    boot_ok,
+                    HidMouseLayout::empty(),
+                    HidMouseLayout::empty(),
+                )
+            } else if iface.proto == 2 {
+                // Boot or Report Mouse
+                let boot_ok = if iface.is_boot {
+                    self.control_transfer(
+                        ep0_idx,
+                        0x21,
+                        0x0B, // SET_PROTOCOL(Boot)
+                        0,
+                        iface.iface_num as u16,
+                        false,
+                        0,
+                        None,
+                    )
+                } else {
+                    false
+                };
+                if boot_ok {
+                    (
+                        HidKind::Mouse,
+                        true,
+                        HidMouseLayout::boot_mouse(),
+                        parsed_desc.mouse,
+                    )
+                } else if parsed_desc.mouse.valid {
+                    (HidKind::Mouse, false, parsed_desc.mouse, parsed_desc.mouse)
+                } else {
+                    (
+                        HidKind::Mouse,
+                        true,
+                        HidMouseLayout::boot_mouse(),
+                        HidMouseLayout::empty(),
+                    )
+                }
+            } else {
+                // Generic HID (proto == 0): promote only if Report Descriptor has Mouse or Keyboard
+                if parsed_desc.mouse.valid {
+                    (HidKind::Mouse, false, parsed_desc.mouse, parsed_desc.mouse)
+                } else if parsed_desc.has_keyboard {
+                    (
+                        HidKind::Keyboard,
+                        false,
+                        HidMouseLayout::empty(),
+                        HidMouseLayout::empty(),
+                    )
+                } else {
+                    continue;
+                }
+            };
+
+            // SET_IDLE(0) so device reports cleanly on movement/key change (ignore STALL safely)
             let _ = self.control_transfer(
                 ep0_idx,
                 0x21,
-                0x0A, // SET_IDLE
+                0x0A,
                 0,
                 iface.iface_num as u16,
                 false,
@@ -730,7 +1006,7 @@ impl XhciController {
             }
 
             let xhci_interval = compute_xhci_interval(speed, iface.interval);
-            let mps = (iface.max_pkt as u32).clamp(4, 64);
+            let mps = (iface.max_pkt as u32).clamp(1, 1024);
 
             unsafe {
                 core::ptr::write_bytes(in_ctx_virt as *mut u8, 0, 4096);
@@ -746,11 +1022,6 @@ impl XhciController {
                 self.ctx_write(in_ctx_virt, 1, 2, slot_dw2);
                 self.ctx_write(in_ctx_virt, 1, 3, slot_dw3);
 
-                // Endpoint Context (ctx index = 1 + dci):
-                // dw0: Interval in bits 16..23
-                // dw1: MaxPacketSize(16..31) | MaxBurst=0(8..15) | EPType=7 Interrupt IN(3..5) | CErr=3(1..2)
-                // dw2/3: TR Dequeue Ptr | DCS(1)
-                // dw4: MaxESITPayload(16..31) | AvgTRBLength(0..15)
                 let ep_ctx_idx = 1 + (dci as usize);
                 self.ctx_write(in_ctx_virt, ep_ctx_idx, 0, (xhci_interval as u32) << 16);
                 self.ctx_write(
@@ -783,37 +1054,312 @@ impl XhciController {
                 self.ring_doorbell(slot_id, dci as u32);
             }
 
-            match iface.kind {
+            match kind {
                 HidKind::Keyboard => {
                     XHCI_KBD_COUNT.fetch_add(1, Ordering::Relaxed);
+                    kprintln!(
+                        "[xhci] port {} (route {:#x}) {:04x}:{:04x} USB Keyboard online (if={}, ep={}, mps={})",
+                        root_port_id,
+                        route_string,
+                        vid,
+                        pid,
+                        iface.iface_num,
+                        iface.ep_num,
+                        mps
+                    );
                 }
                 HidKind::Mouse => {
                     XHCI_MOUSE_COUNT.fetch_add(1, Ordering::Relaxed);
+                    kprintln!(
+                        "[xhci] port {} (route {:#x}) {:04x}:{:04x} USB Mouse online (if={}, boot={}, rid={}, x={}b@{}, mps={})",
+                        root_port_id,
+                        route_string,
+                        vid,
+                        pid,
+                        iface.iface_num,
+                        boot_active,
+                        mouse_layout.report_id,
+                        mouse_layout.x_size,
+                        mouse_layout.x_bit,
+                        mps
+                    );
                 }
             }
 
             self.hid_eps.push(HidEndpoint {
                 slot_id,
+                root_port_idx: root_port_id.saturating_sub(1),
                 dci,
                 iface_num: iface.iface_num,
-                kind: iface.kind,
+                kind,
+                boot_active,
+                mouse_layout,
+                fallback_layout,
                 max_pkt: mps as u16,
                 ring: ep_ring,
                 buf_phys,
                 buf_virt,
                 ep0_ring_idx: ep0_idx,
+                active: true,
+                err_streak: 0,
             });
         }
 
         Some(())
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn setup_hub(
+        &mut self,
+        slot_id: u8,
+        ep0_idx: usize,
+        root_port_id: u8,
+        hub_speed: u32,
+        dev_ctx_virt: u64,
+        in_ctx_phys: u64,
+        in_ctx_virt: u64,
+        config_val: u8,
+        cfg_buf: &[u8],
+        vid: u16,
+        pid: u16,
+    ) -> Option<()> {
+        if !self.control_transfer(ep0_idx, 0x00, 9, config_val as u16, 0, false, 0, None) {
+            return None;
+        }
+        arch::busy_wait_ms(10);
+
+        let ctrl_buf_virt = self.ep0_slots[ep0_idx].ctrl_buf_virt;
+
+        // Read USB 2.0 Hub Descriptor (0x2900) or USB 3.0 Hub Descriptor (0x2A00)
+        let desc_type = if hub_speed >= 4 { 0x2A00u16 } else { 0x2900u16 };
+        let ok = self.control_transfer(ep0_idx, 0xA0, 6, desc_type, 0, true, 12, None)
+            || (desc_type == 0x2A00
+                && self.control_transfer(ep0_idx, 0xA0, 6, 0x2900, 0, true, 9, None));
+        if !ok {
+            return None;
+        }
+
+        let (n_ports, hub_chars, pwr_on_2ms) = unsafe {
+            let np = core::ptr::read_volatile((ctrl_buf_virt + 2) as *const u8).clamp(1, 15);
+            let ch_lo = core::ptr::read_volatile((ctrl_buf_virt + 3) as *const u8) as u16;
+            let ch_hi = core::ptr::read_volatile((ctrl_buf_virt + 4) as *const u8) as u16;
+            let pwr = core::ptr::read_volatile((ctrl_buf_virt + 5) as *const u8);
+            (np, (ch_hi << 8) | ch_lo, pwr)
+        };
+
+        // Find optional Hub Status Interrupt IN endpoint so CONFIGURE_EP is universally accepted
+        let hub_ep = parse_first_intr_in_ep(cfg_buf);
+        let ttt: u32 = if hub_speed == 3 {
+            ((hub_chars >> 5) & 0x03) as u32
+        } else {
+            0
+        };
+
+        unsafe {
+            core::ptr::write_bytes(in_ctx_virt as *mut u8, 0, 4096);
+            let slot_dw0 = self.ctx_read(dev_ctx_virt, 0, 0);
+            let slot_dw1 = self.ctx_read(dev_ctx_virt, 0, 1);
+            let slot_dw2 = self.ctx_read(dev_ctx_virt, 0, 2);
+            let slot_dw3 = self.ctx_read(dev_ctx_virt, 0, 3);
+
+            if let Some((ep_num, mps, interval)) = hub_ep {
+                let dci = ep_num * 2 + 1;
+                if let Some(hub_ring) = Ring::new() {
+                    self.ctx_write(in_ctx_virt, 0, 1, (1 << 0) | (1u32 << dci));
+                    // Slot DW0: Context Entries = dci, Hub = 1 (bit 26)
+                    self.ctx_write(
+                        in_ctx_virt,
+                        1,
+                        0,
+                        (slot_dw0 & !(0x1F << 27)) | ((dci as u32) << 27) | (1 << 26),
+                    );
+                    // Slot DW1: Number of Ports (bits 24..31)
+                    self.ctx_write(
+                        in_ctx_virt,
+                        1,
+                        1,
+                        (slot_dw1 & 0x00FF_FFFF) | ((n_ports as u32) << 24),
+                    );
+                    // Slot DW2: TTT (bits 16..17)
+                    self.ctx_write(
+                        in_ctx_virt,
+                        1,
+                        2,
+                        (slot_dw2 & !(0x03 << 16)) | (ttt << 16),
+                    );
+                    self.ctx_write(in_ctx_virt, 1, 3, slot_dw3);
+
+                    let xhci_interval = compute_xhci_interval(hub_speed, interval);
+                    let mps32 = (mps as u32).clamp(1, 64);
+                    let ep_ctx_idx = 1 + (dci as usize);
+                    self.ctx_write(in_ctx_virt, ep_ctx_idx, 0, (xhci_interval as u32) << 16);
+                    self.ctx_write(
+                        in_ctx_virt,
+                        ep_ctx_idx,
+                        1,
+                        (mps32 << 16) | (7 << 3) | (3 << 1),
+                    );
+                    let dq = hub_ring.phys | 1;
+                    self.ctx_write(in_ctx_virt, ep_ctx_idx, 2, dq as u32);
+                    self.ctx_write(in_ctx_virt, ep_ctx_idx, 3, (dq >> 32) as u32);
+                    self.ctx_write(in_ctx_virt, ep_ctx_idx, 4, (mps32 << 16) | mps32);
+                    // Keep hub_ring frame allocated for controller lifetime
+                    core::mem::forget(hub_ring);
+                }
+            } else {
+                self.ctx_write(in_ctx_virt, 0, 1, 1 << 0);
+                self.ctx_write(in_ctx_virt, 1, 0, slot_dw0 | (1 << 26));
+                self.ctx_write(
+                    in_ctx_virt,
+                    1,
+                    1,
+                    (slot_dw1 & 0x00FF_FFFF) | ((n_ports as u32) << 24),
+                );
+                self.ctx_write(
+                    in_ctx_virt,
+                    1,
+                    2,
+                    (slot_dw2 & !(0x03 << 16)) | (ttt << 16),
+                );
+                self.ctx_write(in_ctx_virt, 1, 3, slot_dw3);
+            }
+        }
+        fence(Ordering::SeqCst);
+
+        let _ = self.run_command(
+            in_ctx_phys,
+            0,
+            (TRB_CONFIGURE_EP << 10) | ((slot_id as u32) << 24),
+        );
+
+        kprintln!(
+            "[xhci] port {} {:04x}:{:04x} USB Hub online ({} downstream ports, speed={})",
+            root_port_id,
+            vid,
+            pid,
+            n_ports,
+            hub_speed
+        );
+
+        // Power on all downstream hub ports (PORT_POWER = 8)
+        for p in 1..=n_ports {
+            let _ = self.control_transfer(ep0_idx, 0x23, 3, 8, p as u16, false, 0, None);
+        }
+        let pwr_wait = ((pwr_on_2ms as u64) * 2).clamp(120, 350);
+        arch::busy_wait_ms(pwr_wait);
+
+        // Enumerate each connected downstream port
+        for p in 1..=n_ports {
+            if !self.control_transfer(ep0_idx, 0xA3, 0, 0, p as u16, true, 4, None) {
+                continue;
+            }
+            let port_st = unsafe {
+                let b0 = core::ptr::read_volatile(ctrl_buf_virt as *const u8) as u16;
+                let b1 = core::ptr::read_volatile((ctrl_buf_virt + 1) as *const u8) as u16;
+                (b1 << 8) | b0
+            };
+            if (port_st & 0x0001) == 0 {
+                continue; // No device attached on this hub port
+            }
+
+            // Issue downstream PORT_RESET (feature = 4)
+            if !self.control_transfer(ep0_idx, 0x23, 3, 4, p as u16, false, 0, None) {
+                continue;
+            }
+            let rst_dl = Timeout::from_ms(200);
+            while !rst_dl.expired() {
+                arch::busy_wait_ms(10);
+                if self.control_transfer(ep0_idx, 0xA3, 0, 0, p as u16, true, 4, None) {
+                    let st = unsafe {
+                        let b0 = core::ptr::read_volatile(ctrl_buf_virt as *const u8) as u16;
+                        let b1 = core::ptr::read_volatile((ctrl_buf_virt + 1) as *const u8) as u16;
+                        let b2 = core::ptr::read_volatile((ctrl_buf_virt + 2) as *const u8) as u16;
+                        let b3 = core::ptr::read_volatile((ctrl_buf_virt + 3) as *const u8) as u16;
+                        (((b1 << 8) | b0), ((b3 << 8) | b2))
+                    };
+                    if (st.1 & (1 << 4)) != 0 || (st.0 & (1 << 4)) == 0 {
+                        break;
+                    }
+                }
+            }
+            // Clear C_PORT_RESET (20) & C_PORT_CONNECTION (16)
+            let _ = self.control_transfer(ep0_idx, 0x23, 1, 20, p as u16, false, 0, None);
+            let _ = self.control_transfer(ep0_idx, 0x23, 1, 16, p as u16, false, 0, None);
+            arch::busy_wait_ms(20);
+
+            if !self.control_transfer(ep0_idx, 0xA3, 0, 0, p as u16, true, 4, None) {
+                continue;
+            }
+            let final_st = unsafe {
+                let b0 = core::ptr::read_volatile(ctrl_buf_virt as *const u8) as u16;
+                let b1 = core::ptr::read_volatile((ctrl_buf_virt + 1) as *const u8) as u16;
+                (b1 << 8) | b0
+            };
+            if (final_st & 0x0003) != 0x0003 {
+                continue; // Not connected + enabled
+            }
+
+            let child_speed = if hub_speed >= 4 {
+                hub_speed
+            } else if (final_st & (1 << 9)) != 0 {
+                2 // Low Speed
+            } else if (final_st & (1 << 10)) != 0 {
+                3 // High Speed
+            } else {
+                1 // Full Speed
+            };
+
+            let (tt_slot, tt_port) = if hub_speed == 3 && child_speed < 3 {
+                (slot_id, p)
+            } else {
+                (0, 0)
+            };
+
+            let _ = self.setup_device(root_port_id, child_speed, p as u32, tt_slot, tt_port, 1);
+        }
+
+        Some(())
+    }
+
     fn poll_events(&mut self) {
+        let mut need_reset_ep: Option<(u8, u8, u64)> = None;
+
         for _ in 0..32 {
             let Some(ev) = self.pop_event() else {
                 break;
             };
             let ev_type = (ev.control >> 10) & 0x3F;
+
+            if ev_type == TRB_PORT_STATUS_CHANGE {
+                let port_id = ((ev.param >> 24) & 0xFF) as u8;
+                if port_id >= 1 && port_id <= self.max_ports {
+                    let idx = (port_id - 1) as usize;
+                    let off = 0x400 + idx * 0x10;
+                    let ps = unsafe { self.rd32(self.op_base, off) };
+                    // Acknowledge CSC/PRC/PEC change bits
+                    unsafe {
+                        self.wr32(
+                            self.op_base,
+                            off,
+                            (ps & 0x0E00_0200) | (1 << 17) | (1 << 18) | (1 << 21),
+                        );
+                    }
+                    if (ps & 1) == 0 {
+                        self.port_connected[idx] = false;
+                        self.hotplug_mask &= !(1u32 << idx);
+                        for ep in self.hid_eps.iter_mut() {
+                            if ep.root_port_idx as usize == idx {
+                                ep.active = false;
+                            }
+                        }
+                    } else if !self.port_connected[idx] {
+                        self.hotplug_mask |= 1u32 << idx;
+                        self.hotplug_ready_tsc = arch::rdtsc().wrapping_add(arch::ticks_for_us(180_000));
+                    }
+                }
+                continue;
+            }
+
             if ev_type != TRB_TRANSFER_EVENT {
                 continue;
             }
@@ -825,11 +1371,12 @@ impl XhciController {
             if let Some(ep) = self
                 .hid_eps
                 .iter_mut()
-                .find(|e| e.slot_id == slot_id && e.dci == dci)
+                .find(|e| e.active && e.slot_id == slot_id && e.dci == dci)
             {
                 if cc == CC_SUCCESS || cc == CC_SHORT_PACKET {
+                    ep.err_streak = 0;
                     let transferred = (ep.max_pkt as usize).saturating_sub(residual);
-                    let mut report = [0u8; 16];
+                    let mut report = [0u8; 64];
                     let copy_len = transferred.min(report.len());
                     unsafe {
                         core::ptr::copy_nonoverlapping(
@@ -845,27 +1392,118 @@ impl XhciController {
                             keyboard::push_hid_boot_report(&krep);
                         }
                         HidKind::Mouse if copy_len >= 3 => {
-                            let buttons = report[0] & 0x07;
-                            let dx = report[1] as i8 as i32;
-                            let dy = report[2] as i8 as i32;
-                            let dz = if copy_len >= 4 {
-                                report[3] as i8 as i32
-                            } else {
-                                0
-                            };
-                            mouse::push_relative(dx, dy, dz, buttons);
+                            let slice = &report[..copy_len];
+                            if ep.boot_active {
+                                // Handle dongles that ACK SET_PROTOCOL(0) yet emit Report-ID packets
+                                if ep.fallback_layout.valid
+                                    && ep.fallback_layout.report_id != 0
+                                    && copy_len > 4
+                                    && slice[0] == ep.fallback_layout.report_id
+                                {
+                                    if let Some((btns, dx, dy, dz, is_abs)) =
+                                        ep.fallback_layout.decode(slice)
+                                    {
+                                        dispatch_mouse_sample(
+                                            &ep.fallback_layout,
+                                            btns,
+                                            dx,
+                                            dy,
+                                            dz,
+                                            is_abs,
+                                        );
+                                    }
+                                } else {
+                                    let buttons = slice[0] & 0x07;
+                                    let dx = slice[1] as i8 as i32;
+                                    let dy = slice[2] as i8 as i32;
+                                    let dz = if copy_len >= 4 { slice[3] as i8 as i32 } else { 0 };
+                                    mouse::push_relative(dx, dy, dz, buttons);
+                                }
+                            } else if let Some((btns, dx, dy, dz, is_abs)) =
+                                ep.mouse_layout.decode(slice)
+                            {
+                                dispatch_mouse_sample(
+                                    &ep.mouse_layout,
+                                    btns,
+                                    dx,
+                                    dy,
+                                    dz,
+                                    is_abs,
+                                );
+                            }
                         }
                         _ => {}
                     }
-                }
 
-                // Re-arm the next Interrupt IN transfer immediately
-                let mps = ep.max_pkt as u32;
-                let buf_phys = ep.buf_phys;
-                ep.ring
-                    .push(buf_phys, mps, (TRB_NORMAL << 10) | (1 << 5) | (1 << 2));
-                unsafe {
-                    self.ring_doorbell(slot_id, dci as u32);
+                    // Re-arm the next Interrupt IN transfer immediately
+                    let mps = ep.max_pkt as u32;
+                    let buf_phys = ep.buf_phys;
+                    ep.ring
+                        .push(buf_phys, mps, (TRB_NORMAL << 10) | (1 << 5) | (1 << 2));
+                    unsafe {
+                        self.ring_doorbell(slot_id, dci as u32);
+                    }
+                } else if cc == CC_STALL_ERROR || cc == CC_USB_TX_ERROR {
+                    ep.err_streak = ep.err_streak.saturating_add(1);
+                    if ep.err_streak <= 3 {
+                        let mps = ep.max_pkt as u32;
+                        let buf_phys = ep.buf_phys;
+                        let dq = ep.ring.enqueue_ptr_with_cycle();
+                        ep.ring
+                            .push(buf_phys, mps, (TRB_NORMAL << 10) | (1 << 5) | (1 << 2));
+                        need_reset_ep = Some((slot_id, dci, dq));
+                    } else {
+                        ep.active = false;
+                    }
+                }
+            }
+        }
+
+        if let Some((slot_id, dci, dq)) = need_reset_ep {
+            let _ = self.run_command(
+                0,
+                0,
+                (TRB_RESET_EP << 10) | ((dci as u32) << 16) | ((slot_id as u32) << 24),
+            );
+            let _ = self.run_command(
+                dq,
+                0,
+                (TRB_SET_TR_DEQUEUE << 10) | ((dci as u32) << 16) | ((slot_id as u32) << 24),
+            );
+            unsafe {
+                self.ring_doorbell(slot_id, dci as u32);
+            }
+        }
+
+        // Periodic cheap root-port connect scan (~once per second) to catch late-powering mice
+        let now = arch::rdtsc();
+        if now.wrapping_sub(self.last_port_scan_tsc) >= arch::ticks_for_us(1_000_000) {
+            self.last_port_scan_tsc = now;
+            for idx in 0..(self.max_ports as usize) {
+                let ps = unsafe { self.rd32(self.op_base, 0x400 + idx * 0x10) };
+                if (ps & 1) == 0 {
+                    if self.port_connected[idx] {
+                        self.port_connected[idx] = false;
+                        for ep in self.hid_eps.iter_mut() {
+                            if ep.root_port_idx as usize == idx {
+                                ep.active = false;
+                            }
+                        }
+                    }
+                } else if !self.port_connected[idx] && (self.hotplug_mask & (1u32 << idx)) == 0 {
+                    self.hotplug_mask |= 1u32 << idx;
+                    self.hotplug_ready_tsc = now.wrapping_add(arch::ticks_for_us(180_000));
+                }
+            }
+        }
+
+        // Process debounced hot-plug ports once settle window elapses
+        if self.hotplug_mask != 0 && now.wrapping_sub(self.hotplug_ready_tsc) < (1u64 << 63) {
+            let mask = self.hotplug_mask;
+            self.hotplug_mask = 0;
+            for idx in 0..(self.max_ports as usize) {
+                if (mask & (1u32 << idx)) != 0 && !self.port_connected[idx] {
+                    self.enumerate_root_port(idx as u8);
                 }
             }
         }
@@ -879,7 +1517,7 @@ impl XhciController {
         let targets: Vec<(usize, u8)> = self
             .hid_eps
             .iter()
-            .filter(|e| e.kind == HidKind::Keyboard)
+            .filter(|e| e.active && e.kind == HidKind::Keyboard)
             .map(|e| (e.ep0_ring_idx, e.iface_num))
             .collect();
         for (ep0_idx, iface_num) in targets {
@@ -894,6 +1532,26 @@ impl XhciController {
                 Some(&[usb_leds]),
             );
         }
+    }
+}
+
+#[inline]
+fn dispatch_mouse_sample(
+    layout: &HidMouseLayout,
+    buttons: u8,
+    dx: i32,
+    dy: i32,
+    dz: i32,
+    is_abs: bool,
+) {
+    if is_abs {
+        let rx = (layout.x_max - layout.x_min).max(1);
+        let ry = (layout.y_max - layout.y_min).max(1);
+        let ax = (dx - layout.x_min).clamp(0, rx);
+        let ay = (dy - layout.y_min).clamp(0, ry);
+        mouse::push_absolute(ax, ay, rx, ry, buttons, dz);
+    } else {
+        mouse::push_relative(dx, dy, dz, buttons);
     }
 }
 
@@ -914,7 +1572,34 @@ fn compute_xhci_interval(speed: u32, b_interval: u8) -> u8 {
     }
 }
 
-/// Walk a USB Configuration Descriptor blob to extract all HID Keyboard and Mouse interfaces.
+/// Find the first Interrupt IN endpoint in a Hub configuration descriptor.
+fn parse_first_intr_in_ep(buf: &[u8]) -> Option<(u8, u16, u8)> {
+    let mut off = 0usize;
+    while off + 2 <= buf.len() {
+        let len = buf[off] as usize;
+        let dtype = buf[off + 1];
+        if len < 2 || off + len > buf.len() {
+            break;
+        }
+        if dtype == 5 && len >= 7 {
+            let ep_addr = buf[off + 2];
+            let attrs = buf[off + 3];
+            if (ep_addr & 0x80) != 0 && (attrs & 0x03) == 0x03 {
+                let ep_num = ep_addr & 0x0F;
+                let max_pkt = (buf[off + 4] as u16) | ((buf[off + 5] as u16) << 8);
+                let interval = buf[off + 6];
+                if (1..=15).contains(&ep_num) {
+                    return Some((ep_num, max_pkt, interval));
+                }
+            }
+        }
+        off += len;
+    }
+    None
+}
+
+/// Walk a USB Configuration Descriptor blob to extract all HID interfaces
+/// (Boot Keyboard, Boot Mouse, and Generic Report-Protocol HID interfaces).
 fn parse_hid_interfaces(buf: &[u8]) -> Vec<ParsedHidIface> {
     let mut out = Vec::new();
     if buf.len() < 9 || buf[1] != 2 {
@@ -922,7 +1607,8 @@ fn parse_hid_interfaces(buf: &[u8]) -> Vec<ParsedHidIface> {
     }
     let config_val = buf[5].max(1);
     let mut off = 0usize;
-    let mut cur_iface: Option<(u8, HidKind, bool)> = None;
+    // (iface_num, proto, is_boot, hid_report_desc_len)
+    let mut cur_iface: Option<(u8, u8, bool, u16)> = None;
 
     while off + 2 <= buf.len() {
         let len = buf[off] as usize;
@@ -939,19 +1625,22 @@ fn parse_hid_interfaces(buf: &[u8]) -> Vec<ParsedHidIface> {
             let proto = buf[off + 7];
             cur_iface = None;
             if alt == 0 && class == 0x03 {
-                if subclass == 0x01 && proto == 0x01 {
-                    cur_iface = Some((iface_num, HidKind::Keyboard, true));
-                } else if subclass == 0x01 && proto == 0x02 {
-                    cur_iface = Some((iface_num, HidKind::Mouse, true));
-                } else if proto == 0x01 {
-                    cur_iface = Some((iface_num, HidKind::Keyboard, false));
-                } else if proto == 0x02 {
-                    cur_iface = Some((iface_num, HidKind::Mouse, false));
+                let is_boot = subclass == 0x01 && (proto == 0x01 || proto == 0x02);
+                let norm_proto = if proto == 0x01 || proto == 0x02 { proto } else { 0 };
+                cur_iface = Some((iface_num, norm_proto, is_boot, 0));
+            }
+        } else if dtype == 0x21 && len >= 9 {
+            // HID Class Descriptor: wDescriptorLength at bytes 7..9 for Report Descriptor (0x22)
+            if let Some(ref mut cur) = cur_iface {
+                let rtype = buf[off + 6];
+                let rlen = (buf[off + 7] as u16) | ((buf[off + 8] as u16) << 8);
+                if rtype == 0x22 && rlen > 0 {
+                    cur.3 = rlen;
                 }
             }
         } else if dtype == 5 && len >= 7 {
             // Endpoint Descriptor
-            if let Some((iface_num, kind, is_boot)) = cur_iface {
+            if let Some((iface_num, proto, is_boot, rlen)) = cur_iface {
                 let ep_addr = buf[off + 2];
                 let attrs = buf[off + 3];
                 let is_in = (ep_addr & 0x80) != 0;
@@ -960,15 +1649,16 @@ fn parse_hid_interfaces(buf: &[u8]) -> Vec<ParsedHidIface> {
                     let ep_num = ep_addr & 0x0F;
                     let max_pkt = (buf[off + 4] as u16) | ((buf[off + 5] as u16) << 8);
                     let interval = buf[off + 6];
-                    if ep_num >= 1 && ep_num <= 15 && max_pkt >= 3 {
+                    if (1..=15).contains(&ep_num) && max_pkt >= 3 {
                         out.push(ParsedHidIface {
                             config_val,
                             iface_num,
-                            kind,
+                            proto,
                             is_boot,
                             ep_num,
                             max_pkt,
                             interval,
+                            hid_report_desc_len: rlen,
                         });
                         cur_iface = None; // Take first Interrupt IN endpoint per interface
                     }

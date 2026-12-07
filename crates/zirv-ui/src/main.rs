@@ -11,6 +11,7 @@
 #![no_main]
 
 mod apps;
+mod clipboard;
 mod extra_apps;
 mod extra_games;
 mod files_app;
@@ -21,6 +22,7 @@ mod taskmgr;
 mod theft3d;
 
 use apps::{CalcApp, ClockApp, NetUiApp, NotesApp};
+use clipboard::{ClipboardManager, CLIP_MAX_BYTES};
 use extra_apps::{CalendarApp, ConverterApp, PaintApp, SecurityApp};
 use files_app::FilesApp;
 use games::{GameTab, GamesSuite};
@@ -762,6 +764,45 @@ impl TerminalApp {
         }
     }
 
+    fn copy_text(&self) -> &str {
+        if self.input_len > 0 {
+            core::str::from_utf8(&self.input[..self.input_len]).unwrap_or("")
+        } else if self.count > 0 {
+            let last = self.count - 1;
+            core::str::from_utf8(&self.lines[last][..self.lens[last]]).unwrap_or("")
+        } else {
+            ""
+        }
+    }
+
+    fn cut_text(&mut self, out: &mut [u8]) -> usize {
+        if self.input_len == 0 {
+            return 0;
+        }
+        let n = self.input_len.min(out.len());
+        out[..n].copy_from_slice(&self.input[..n]);
+        self.input_len = 0;
+        n
+    }
+
+    fn paste_text(&mut self, text: &str) -> bool {
+        let mut added = false;
+        for &b in text.as_bytes() {
+            if b == b'\n' || b == b'\r' {
+                break;
+            }
+            if self.input_len + 1 >= MAX_LINE {
+                break;
+            }
+            if (0x20..=0x7E).contains(&b) {
+                self.input[self.input_len] = b;
+                self.input_len += 1;
+                added = true;
+            }
+        }
+        added
+    }
+
     fn handle_key(&mut self, ev: KeyEvent) -> bool {
         if (ev.modifiers & KeyEvent::MOD_CTRL) != 0 && ev.code == KeyCode::Char {
             if ev.ascii == b'c' || ev.ascii == b'C' {
@@ -936,6 +977,12 @@ static mut PAINT_APP: PaintApp = PaintApp::new();
 static mut SECURITY_APP: SecurityApp = SecurityApp::new();
 static mut CALENDAR_APP: CalendarApp = CalendarApp::new();
 static mut CONVERTER_APP: ConverterApp = ConverterApp::new();
+static mut CLIPBOARD: ClipboardManager = ClipboardManager::new();
+
+#[inline]
+fn clipboard_mgr() -> &'static mut ClipboardManager {
+    unsafe { &mut *core::ptr::addr_of_mut!(CLIPBOARD) }
+}
 
 #[inline]
 fn files_app() -> &'static mut FilesApp {
@@ -1195,6 +1242,9 @@ struct Desktop {
     drag: DragState,
     prev_buttons: u8,
     hover: HoverTarget,
+    kbd_start_idx: Option<usize>,
+    kbd_desktop_idx: Option<usize>,
+    kbd_widget: [Option<WidgetId>; NUM_APPS],
     last_title_click_ns: u64,
     last_title_click_win: usize,
     mouse: MouseState,
@@ -1451,6 +1501,9 @@ impl Desktop {
             drag: DragState::None,
             prev_buttons: 0,
             hover: HoverTarget::None,
+            kbd_start_idx: None,
+            kbd_desktop_idx: None,
+            kbd_widget: [None; NUM_APPS],
             last_title_click_ns: 0,
             last_title_click_win: usize::MAX,
             mouse: MouseState {
@@ -1535,10 +1588,72 @@ impl Desktop {
         let dur = self.style.anim_popup_ms * 1_000_000;
         self.start_open = open;
         if open {
+            self.kbd_start_idx = Some(0);
             self.start_anim.start_open(now, dur);
         } else {
+            self.kbd_start_idx = None;
             self.start_anim.start_close(now, (dur * 3) / 4);
         }
+    }
+
+    fn start_focus_count(&self) -> usize {
+        let (_, n) = self.start_filtered();
+        n + START_CATS.len() + START_QUICK.len() + 2
+    }
+
+    fn start_focus_target(&self) -> Option<HoverTarget> {
+        if !self.start_open {
+            return None;
+        }
+        let idx = self.kbd_start_idx?;
+        let (_, n) = self.start_filtered();
+        if idx < n {
+            Some(HoverTarget::StartApp(idx))
+        } else if idx < n + START_CATS.len() {
+            Some(HoverTarget::StartCat(idx - n))
+        } else if idx < n + START_CATS.len() + START_QUICK.len() {
+            Some(HoverTarget::StartQuick(idx - n - START_CATS.len()))
+        } else if idx == n + START_CATS.len() + START_QUICK.len() {
+            Some(HoverTarget::StartReboot)
+        } else {
+            Some(HoverTarget::StartShutdown)
+        }
+    }
+
+    fn step_start_focus(&mut self, delta: i32) {
+        let total = self.start_focus_count();
+        if total == 0 {
+            self.kbd_start_idx = None;
+            return;
+        }
+        let cur = self.kbd_start_idx.unwrap_or(0) as i32;
+        let next = (cur + delta).rem_euclid(total as i32) as usize;
+        self.kbd_start_idx = Some(next);
+    }
+
+    fn step_desktop_focus(&mut self, delta: i32, sh: i32) {
+        let mut visible = [0usize; NUM_APPS];
+        let mut cnt = 0usize;
+        for slot in 0..NUM_APPS {
+            if self.icon_visible(slot, sh) {
+                visible[cnt] = slot;
+                cnt += 1;
+            }
+        }
+        if cnt == 0 {
+            self.kbd_desktop_idx = None;
+            return;
+        }
+        let next_pos = match self.kbd_desktop_idx {
+            None => {
+                if delta >= 0 { 0 } else { cnt - 1 }
+            }
+            Some(cur_slot) => {
+                let pos = visible[..cnt].iter().position(|&s| s == cur_slot).unwrap_or(0) as i32;
+                (pos + delta).rem_euclid(cnt as i32) as usize
+            }
+        };
+        self.kbd_desktop_idx = Some(visible[next_pos]);
     }
 
     fn set_audio_flyout(&mut self, open: bool) {
@@ -2498,9 +2613,18 @@ impl Desktop {
             let data = self.settings_data(net_ui, tel);
             settings_app::hit_test_settings(&data, rect, px, py)
         };
-        let Some(WidgetId(v)) = id else {
+        let Some(id) = id else {
             return false;
         };
+        self.handle_settings_widget(id, net_ui, tel)
+    }
+
+    fn handle_settings_widget(
+        &mut self,
+        WidgetId(v): WidgetId,
+        net_ui: &mut NetUiApp,
+        tel: &mut CachedTelemetry,
+    ) -> bool {
         match v {
             0..=5 => {
                 self.settings_tab = match v {
@@ -2606,6 +2730,160 @@ impl Desktop {
             }
             _ => false,
         }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn collect_window_widgets(
+        &self,
+        win_idx: usize,
+        notes: &NotesApp,
+        calc: &CalcApp,
+        net_ui: &NetUiApp,
+        clock: &ClockApp,
+        taskmgr: &TaskManagerApp,
+        tel: &CachedTelemetry,
+    ) -> ([WidgetId; 64], usize) {
+        let win = self.windows[win_idx];
+        let rect = Rect::new(win.x + 14, win.y + TITLEBAR_H + 10, win.w - 28, win.h - TITLEBAR_H - 20);
+        match win.kind {
+            AppKind::Activity => {
+                let apps = self.app_summaries();
+                let data = TaskMgrViewData {
+                    apps: &apps,
+                    sys: &tel.sys,
+                    gpu: &tel.gpu,
+                    net: &tel.net,
+                    audio: &tel.audio,
+                    tasks: &tel.tasks,
+                    task_count: tel.task_count,
+                    drivers: &tel.drivers,
+                    driver_count: tel.driver_count,
+                    devices: &tel.devices,
+                    device_count: tel.device_count,
+                };
+                Ui::collect_focusables(&self.style, rect, |ui| taskmgr.view(&data, ui))
+            }
+            AppKind::Files => Ui::collect_focusables(&self.style, rect, |ui| files_app().view(ui)),
+            AppKind::Settings => {
+                let data = self.settings_data(net_ui, tel);
+                Ui::collect_focusables(&self.style, rect, |ui| settings_app::view_settings(&data, ui))
+            }
+            AppKind::Notes => Ui::collect_focusables(&self.style, rect, |ui| notes.view(ui, true)),
+            AppKind::Calculator => Ui::collect_focusables(&self.style, rect, |ui| calc.view(ui)),
+            AppKind::Clock => Ui::collect_focusables(&self.style, rect, |ui| clock.view(&tel.rtc, ui)),
+            AppKind::Paint => Ui::collect_focusables(&self.style, rect, |ui| paint_app().view(ui)),
+            AppKind::Security => Ui::collect_focusables(&self.style, rect, |ui| security_app().view(ui)),
+            AppKind::Calendar => Ui::collect_focusables(&self.style, rect, |ui| calendar_app().view(&tel.rtc, ui)),
+            AppKind::Converter => Ui::collect_focusables(&self.style, rect, |ui| converter_app().view(ui)),
+            _ => ([WidgetId(0); 64], 0),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn cycle_window_widget(
+        &mut self,
+        win_idx: usize,
+        reverse: bool,
+        notes: &NotesApp,
+        calc: &CalcApp,
+        net_ui: &NetUiApp,
+        clock: &ClockApp,
+        taskmgr: &TaskManagerApp,
+        tel: &CachedTelemetry,
+    ) -> bool {
+        let (ids, cnt) = self.collect_window_widgets(win_idx, notes, calc, net_ui, clock, taskmgr, tel);
+        if cnt == 0 {
+            self.kbd_widget[win_idx] = None;
+            return false;
+        }
+        let next = match self.kbd_widget[win_idx] {
+            None => {
+                if reverse { ids[cnt - 1] } else { ids[0] }
+            }
+            Some(cur) => {
+                if let Some(pos) = ids[..cnt].iter().position(|&id| id == cur) {
+                    let npos = if reverse {
+                        if pos == 0 { cnt - 1 } else { pos - 1 }
+                    } else {
+                        (pos + 1) % cnt
+                    };
+                    ids[npos]
+                } else if reverse {
+                    ids[cnt - 1]
+                } else {
+                    ids[0]
+                }
+            }
+        };
+        self.kbd_widget[win_idx] = Some(next);
+        true
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn activate_window_widget(
+        &mut self,
+        win_idx: usize,
+        id: WidgetId,
+        sw: i32,
+        sh: i32,
+        notes: &mut NotesApp,
+        calc: &mut CalcApp,
+        net_ui: &mut NetUiApp,
+        clock: &mut ClockApp,
+        games: &mut GamesSuite,
+        taskmgr: &mut TaskManagerApp,
+        tel: &mut CachedTelemetry,
+    ) -> DirtyRect {
+        let tb_rect = DirtyRect::new(0, sh - TASKBAR_H, sw, TASKBAR_H);
+        let full = DirtyRect::full(sw, sh);
+        let mut d = self.windows[win_idx].bounds_with_shadow();
+        match self.windows[win_idx].kind {
+            AppKind::Activity => {
+                let apps = self.app_summaries();
+                if let TaskMgrAction::EndApp(w) = taskmgr.handle_action(id, &apps) {
+                    let wb = self.windows[w].bounds_with_shadow().expand(26);
+                    self.close_window(w, games);
+                    d = d.union(wb).union(tb_rect);
+                }
+            }
+            AppKind::Files => {
+                let eff = files_app().handle_action(id);
+                d = d.union(self.apply_app_effect(eff, sw, sh));
+            }
+            AppKind::Settings => {
+                if self.handle_settings_widget(id, net_ui, tel) {
+                    return full;
+                }
+                d = d.union(tb_rect);
+            }
+            AppKind::Notes => {
+                let eff = notes.handle_action(id);
+                tel.refresh();
+                d = d.union(self.apply_app_effect(eff, sw, sh));
+            }
+            AppKind::Calculator => {
+                calc.press_key(id.0);
+            }
+            AppKind::Clock => {
+                clock.click_action(id);
+            }
+            AppKind::Paint => {
+                let eff = paint_app().handle_action(id);
+                d = d.union(self.apply_app_effect(eff, sw, sh));
+            }
+            AppKind::Security => {
+                let eff = security_app().handle_action(id);
+                d = d.union(self.apply_app_effect(eff, sw, sh));
+            }
+            AppKind::Calendar => {
+                calendar_app().handle_action(id, &tel.rtc);
+            }
+            AppKind::Converter => {
+                converter_app().handle_action(id);
+            }
+            _ => {}
+        }
+        d
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2940,6 +3218,43 @@ impl Desktop {
                 }
                 self.hover = self.hit_test_hover(px, py, sw, sh, notes, calc, net_ui, clock, games, taskmgr, tel);
                 return MouseAction::Damage(d.union(tb_rect));
+            }
+
+            // Clipboard Manager popup mouse click
+            if clipboard_mgr().open {
+                let cr = clipboard_mgr().rect(sw, sh, TASKBAR_H);
+                if pt_in(px, py, cr.x0, cr.y0, cr.width(), cr.height()) {
+                    if let Some(hit) = clipboard_mgr().hit_test(px, py, sw, sh, TASKBAR_H) {
+                        if hit == usize::MAX {
+                            clipboard_mgr().clear();
+                            self.show_toast("Clipboard cleared", self.tone_color(Tone::Neutral));
+                            return MouseAction::Damage(cr.expand(24));
+                        } else {
+                            clipboard_mgr().promote(hit);
+                            clipboard_mgr().open = false;
+                            let clip_txt = clipboard_mgr().current();
+                            let mut d = cr.expand(24);
+                            if let Some(fi) = self.top_visible_window() {
+                                let pasted = match fi {
+                                    0 => term.paste_text(clip_txt),
+                                    4 => notes.paste_text(clip_txt),
+                                    5 => calc.paste_text(clip_txt),
+                                    11 => converter_app().paste_text(clip_txt),
+                                    _ => false,
+                                };
+                                if pasted {
+                                    self.show_toast("Pasted from clipboard", self.tone_color(Tone::Accent));
+                                    d = d.union(self.windows[fi].bounds_with_shadow());
+                                }
+                            }
+                            return MouseAction::Damage(d);
+                        }
+                    }
+                    return MouseAction::Damage(cr.expand(24));
+                } else {
+                    clipboard_mgr().open = false;
+                    return MouseAction::Damage(cr.expand(24));
+                }
             }
 
             // Audio flyout
@@ -3466,7 +3781,21 @@ impl Desktop {
             }
             let (ix, iy) = self.desktop_tile_pos(slot);
             if clip.intersects(ix - 6, iy - 6, ICON_W + 14, ICON_H + 16) {
-                draw_desktop_icon(comp, ix, iy, icon, label, col, self.hover == HoverTarget::DesktopTile(slot), false);
+                let kbd_sel = self.kbd_desktop_idx == Some(slot);
+                draw_desktop_icon(
+                    comp,
+                    ix,
+                    iy,
+                    icon,
+                    label,
+                    col,
+                    self.hover == HoverTarget::DesktopTile(slot) || kbd_sel,
+                    false,
+                );
+                if kbd_sel {
+                    comp.stroke_rounded_rect_r(ix - 2, iy - 2, ICON_W + 4, ICON_H + 4, 10, pal.accent, 245);
+                    comp.stroke_rounded_rect_r(ix - 1, iy - 1, ICON_W + 2, ICON_H + 2, 9, 0xFFFFFF, 170);
+                }
             }
         }
         // Drop-target cell highlight
@@ -3561,7 +3890,8 @@ impl Desktop {
                         devices: &tel.devices,
                         device_count: tel.device_count,
                     };
-                    Ui::render(comp, rect, hb, |ui| taskmgr.view(&data, ui));
+                    let kf = if is_focused { self.kbd_widget[idx] } else { None };
+                    Ui::render_with_focus(comp, rect, hb, kf, |ui| taskmgr.view(&data, ui));
                 }
                 AppKind::Files => {
                     let hb = match self.hover {
@@ -3569,7 +3899,8 @@ impl Desktop {
                         _ => None,
                     };
                     let rect = Rect::new(bx, by, bw, bh);
-                    Ui::render(comp, rect, hb, |ui| files_app().view(ui));
+                    let kf = if is_focused { self.kbd_widget[idx] } else { None };
+                    Ui::render_with_focus(comp, rect, hb, kf, |ui| files_app().view(ui));
                 }
                 AppKind::Settings => {
                     let hb = match self.hover {
@@ -3578,7 +3909,8 @@ impl Desktop {
                     };
                     let data = self.settings_data(net_ui, tel);
                     let rect = Rect::new(bx, by, bw, bh);
-                    Ui::render(comp, rect, hb, |ui| settings_app::view_settings(&data, ui));
+                    let kf = if is_focused { self.kbd_widget[idx] } else { None };
+                    Ui::render_with_focus(comp, rect, hb, kf, |ui| settings_app::view_settings(&data, ui));
                 }
                 AppKind::Notes => {
                     let hb = match self.hover {
@@ -3586,7 +3918,8 @@ impl Desktop {
                         _ => None,
                     };
                     let rect = Rect::new(bx, by, bw, bh);
-                    Ui::render(comp, rect, hb, |ui| notes.view(ui, is_focused));
+                    let kf = if is_focused { self.kbd_widget[idx] } else { None };
+                    Ui::render_with_focus(comp, rect, hb, kf, |ui| notes.view(ui, is_focused));
                 }
                 AppKind::Calculator => {
                     let hk = match self.hover {
@@ -3594,7 +3927,8 @@ impl Desktop {
                         _ => None,
                     };
                     let rect = Rect::new(bx, by, bw, bh);
-                    Ui::render(comp, rect, hk, |ui| calc.view(ui));
+                    let kf = if is_focused { self.kbd_widget[idx] } else { None };
+                    Ui::render_with_focus(comp, rect, hk, kf, |ui| calc.view(ui));
                 }
                 AppKind::Clock => {
                     let hb = match self.hover {
@@ -3602,7 +3936,8 @@ impl Desktop {
                         _ => None,
                     };
                     let rect = Rect::new(bx, by, bw, bh);
-                    Ui::render(comp, rect, hb, |ui| clock.view(&tel.rtc, ui));
+                    let kf = if is_focused { self.kbd_widget[idx] } else { None };
+                    Ui::render_with_focus(comp, rect, hb, kf, |ui| clock.view(&tel.rtc, ui));
                 }
                 AppKind::Games => {
                     let hb = match self.hover {
@@ -3617,7 +3952,8 @@ impl Desktop {
                         _ => None,
                     };
                     let rect = Rect::new(bx, by, bw, bh);
-                    Ui::render(comp, rect, hb, |ui| paint_app().view(ui));
+                    let kf = if is_focused { self.kbd_widget[idx] } else { None };
+                    Ui::render_with_focus(comp, rect, hb, kf, |ui| paint_app().view(ui));
                 }
                 AppKind::Security => {
                     let hb = match self.hover {
@@ -3625,7 +3961,8 @@ impl Desktop {
                         _ => None,
                     };
                     let rect = Rect::new(bx, by, bw, bh);
-                    Ui::render(comp, rect, hb, |ui| security_app().view(ui));
+                    let kf = if is_focused { self.kbd_widget[idx] } else { None };
+                    Ui::render_with_focus(comp, rect, hb, kf, |ui| security_app().view(ui));
                 }
                 AppKind::Calendar => {
                     let hb = match self.hover {
@@ -3633,7 +3970,8 @@ impl Desktop {
                         _ => None,
                     };
                     let rect = Rect::new(bx, by, bw, bh);
-                    Ui::render(comp, rect, hb, |ui| calendar_app().view(&tel.rtc, ui));
+                    let kf = if is_focused { self.kbd_widget[idx] } else { None };
+                    Ui::render_with_focus(comp, rect, hb, kf, |ui| calendar_app().view(&tel.rtc, ui));
                 }
                 AppKind::Converter => {
                     let hb = match self.hover {
@@ -3641,7 +3979,8 @@ impl Desktop {
                         _ => None,
                     };
                     let rect = Rect::new(bx, by, bw, bh);
-                    Ui::render(comp, rect, hb, |ui| converter_app().view(ui));
+                    let kf = if is_focused { self.kbd_widget[idx] } else { None };
+                    Ui::render_with_focus(comp, rect, hb, kf, |ui| converter_app().view(ui));
                 }
             }
         }
@@ -3662,6 +4001,11 @@ impl Desktop {
         // 5. Audio flyout (with cubic ease-out slide + fade)
         if self.audio_anim.is_visible() {
             self.render_audio_flyout(comp, clip, sw, sh, tel);
+        }
+
+        // 5B. Floating Crystal Glass Clipboard Manager popup (Alt+V)
+        if clipboard_mgr().open {
+            clipboard_mgr().render(comp, clip, sw, sh, TASKBAR_H);
         }
 
         // 6. Floating Crystal Glass notification toast
@@ -3817,19 +4161,25 @@ impl Desktop {
             comp.fill_rect_alpha(sm.x0 + 1, sm.y0 + 49, START_SIDEBAR_W, side_h, pal.sidebar_bg, 108);
         }
         comp.fill_rect_alpha(sm.x0 + START_SIDEBAR_W, sm.y0 + 49, 1, side_h, 0xFFFFFF, 58);
+        let kbd_t = self.start_focus_target();
         for (i, &label) in START_CATS.iter().enumerate() {
             let (x, y, w) = (sm.x0 + 12, sm.y0 + 60 + (i as i32) * 40, START_SIDEBAR_W - 24);
             let active = self.start_cat == i;
-            let hov = self.start_open && self.hover == HoverTarget::StartCat(i);
+            let kbd_f = kbd_t == Some(HoverTarget::StartCat(i));
+            let hov = self.start_open && (self.hover == HoverTarget::StartCat(i) || kbd_f);
             if active || hov {
                 comp.draw_clear_glass_button(x, y, w, 34, pal.btn_base, pal.accent, active, hov);
+            }
+            if kbd_f {
+                comp.stroke_rounded_rect_r(x - 2, y - 2, w + 4, 38, 8, pal.accent, 245);
             }
             comp.draw_ui_clipped(x + 12, y + 8, x + w - 4, label, if active { 0xFFFFFF } else { pal.text_primary });
         }
         comp.draw_ui(sm.x0 + 20, sm.y0 + 234, "Settings", pal.text_muted);
         for (i, &(label, _)) in START_QUICK.iter().enumerate() {
             let (x, y, w) = (sm.x0 + 12, sm.y0 + 258 + (i as i32) * 36, START_SIDEBAR_W - 24);
-            let hov = self.start_open && self.hover == HoverTarget::StartQuick(i);
+            let kbd_f = kbd_t == Some(HoverTarget::StartQuick(i));
+            let hov = self.start_open && (self.hover == HoverTarget::StartQuick(i) || kbd_f);
             if hov {
                 if comp.is_transparent() {
                     comp.fill_rounded_rect_r(x, y, w, 30, 6, 0x050A14, 24);
@@ -3840,6 +4190,9 @@ impl Desktop {
                     comp.fill_rounded_rect_r(x, y, w, 30, 6, pal.btn_base, 225);
                     comp.stroke_rounded_rect_r(x, y, w, 30, 6, pal.btn_border, 150);
                 }
+            }
+            if kbd_f {
+                comp.stroke_rounded_rect_r(x - 2, y - 2, w + 4, 34, 8, pal.accent, 245);
             }
             comp.draw_ui(x + 14, y + 6, label, if hov { pal.text_primary } else { pal.text_secondary });
         }
@@ -3856,7 +4209,8 @@ impl Desktop {
             let row = (r / 2) as i32;
             let rx = lx + c * (col_w + gap);
             let ry = sm.y0 + 60 + row * START_ROW_H;
-            let hov = self.start_open && self.hover == HoverTarget::StartApp(r);
+            let kbd_f = kbd_t == Some(HoverTarget::StartApp(r));
+            let hov = self.start_open && (self.hover == HoverTarget::StartApp(r) || kbd_f);
             let running = self.windows[w_idx].open;
             if hov || running {
                 if comp.is_transparent() {
@@ -3887,6 +4241,9 @@ impl Desktop {
                     if hov { 195 } else { 90 },
                 );
             }
+            if kbd_f {
+                comp.stroke_rounded_rect_r(rx - 2, ry - 2, col_w + 4, START_ROW_H - 2, 10, pal.accent, 245);
+            }
             let icol = if pal.is_light { col } else { zirv_flux::blend_rgb_fast(col, 0xE2E8F0, 100) };
             if comp.is_transparent() {
                 comp.fill_rounded_rect_r(rx + 8, ry + 8, 32, 32, 8, 0x050A14, if pal.is_light { 34 } else { 76 });
@@ -3911,13 +4268,21 @@ impl Desktop {
         // Footer
         let fy = sm.y1 - 50;
         comp.fill_rect_alpha(sm.x0 + 1, sm.y1 - 58, sm.width() - 2, 1, 0xFFFFFF, 62);
-        comp.draw_ui_clipped(sm.x0 + 18, fy + 8, sm.x1 - 292, "Right-click app to pin  |  Alt+L theme", pal.text_muted);
-        let r_hov = self.start_open && self.hover == HoverTarget::StartReboot;
+        comp.draw_ui_clipped(sm.x0 + 18, fy + 8, sm.x1 - 292, "Tab / Arrows + Enter  |  Alt+L theme", pal.text_muted);
+        let r_kbd = kbd_t == Some(HoverTarget::StartReboot);
+        let r_hov = self.start_open && (self.hover == HoverTarget::StartReboot || r_kbd);
         comp.draw_clear_glass_button(sm.x1 - 280, fy, 128, 34, pal.btn_base, pal.accent, false, r_hov);
+        if r_kbd {
+            comp.stroke_rounded_rect_r(sm.x1 - 282, fy - 2, 132, 38, 8, pal.accent, 245);
+        }
         comp.draw_icon_18(IconId::Reboot, sm.x1 - 268, fy + 8, pal.text_secondary);
         comp.draw_ui(sm.x1 - 242, fy + 8, "Restart", pal.text_primary);
-        let s_hov = self.start_open && self.hover == HoverTarget::StartShutdown;
+        let s_kbd = kbd_t == Some(HoverTarget::StartShutdown);
+        let s_hov = self.start_open && (self.hover == HoverTarget::StartShutdown || s_kbd);
         comp.draw_clear_glass_button(sm.x1 - 142, fy, 128, 34, pal.btn_base, 0xB91C1C, s_hov, s_hov);
+        if s_kbd {
+            comp.stroke_rounded_rect_r(sm.x1 - 144, fy - 2, 132, 38, 8, 0xEF4444, 245);
+        }
         comp.draw_icon_18(IconId::Power, sm.x1 - 130, fy + 8, if s_hov { 0xFFFFFF } else { 0xB91C1C });
         comp.draw_ui(sm.x1 - 104, fy + 8, "Shut down", if s_hov { 0xFFFFFF } else { pal.text_primary });
     }
@@ -4330,8 +4695,27 @@ pub extern "sysv64" fn _start(_arg: u64) -> ! {
         while let Ok(ev) = sys::console_read_key(false) {
             active_input = true;
             let tb_rect = DirtyRect::new(0, sh - TASKBAR_H, sw, TASKBAR_H);
-            if ev.code == KeyCode::Escape {
+            if ev.code == KeyCode::Super {
                 if desktop.ctx_menu.open {
+                    damage = damage.union(desktop.ctx_menu.rect());
+                    desktop.close_ctx_menu();
+                }
+                if desktop.audio_flyout {
+                    damage = damage.union(desktop.audio_flyout_rect(sw, sh).expand(24)).union(tb_rect);
+                    desktop.set_audio_flyout(false);
+                }
+                if clipboard_mgr().open {
+                    damage = damage.union(clipboard_mgr().rect(sw, sh, TASKBAR_H).expand(24));
+                    clipboard_mgr().open = false;
+                }
+                let next = !desktop.start_open;
+                desktop.set_start_open(next);
+                damage = damage.union(desktop.start_menu_rect(sh).expand(28)).union(tb_rect);
+            } else if ev.code == KeyCode::Escape {
+                if clipboard_mgr().open {
+                    damage = damage.union(clipboard_mgr().rect(sw, sh, TASKBAR_H).expand(24));
+                    clipboard_mgr().open = false;
+                } else if desktop.ctx_menu.open {
                     damage = damage.union(desktop.ctx_menu.rect());
                     desktop.close_ctx_menu();
                 } else if desktop.audio_flyout {
@@ -4341,6 +4725,142 @@ pub extern "sysv64" fn _start(_arg: u64) -> ! {
                     let next = !desktop.start_open;
                     desktop.set_start_open(next);
                     damage = damage.union(desktop.start_menu_rect(sh).expand(28)).union(tb_rect);
+                }
+            } else if ev.code == KeyCode::Char
+                && (((ev.modifiers & KeyEvent::MOD_ALT) != 0 && (ev.ascii == b'v' || ev.ascii == b'V'))
+                    || ((ev.modifiers & (KeyEvent::MOD_CTRL | KeyEvent::MOD_SHIFT))
+                        == (KeyEvent::MOD_CTRL | KeyEvent::MOD_SHIFT)
+                        && (ev.ascii == b'v' || ev.ascii == b'V')))
+            {
+                // Toggle floating Crystal Glass Clipboard Manager (Alt+V or Ctrl+Shift+V)
+                let was_open = clipboard_mgr().open;
+                clipboard_mgr().open = !was_open;
+                if desktop.start_open {
+                    desktop.set_start_open(false);
+                    damage = damage.union(desktop.start_menu_rect(sh).expand(28));
+                }
+                damage = damage.union(clipboard_mgr().rect(sw, sh, TASKBAR_H).expand(24)).union(tb_rect);
+            } else if clipboard_mgr().open {
+                // Full keyboard navigation inside Clipboard Manager popup
+                let cr = clipboard_mgr().rect(sw, sh, TASKBAR_H).expand(24);
+                let rev = (ev.modifiers & KeyEvent::MOD_SHIFT) != 0;
+                match ev.code {
+                    KeyCode::Down => {
+                        clipboard_mgr().step_selection(1);
+                        damage = damage.union(cr);
+                    }
+                    KeyCode::Up => {
+                        clipboard_mgr().step_selection(-1);
+                        damage = damage.union(cr);
+                    }
+                    KeyCode::Tab => {
+                        clipboard_mgr().step_selection(if rev { -1 } else { 1 });
+                        damage = damage.union(cr);
+                    }
+                    KeyCode::Delete | KeyCode::Backspace => {
+                        let sel = clipboard_mgr().selected;
+                        clipboard_mgr().remove(sel);
+                        damage = damage.union(cr);
+                    }
+                    KeyCode::Enter => {
+                        let sel = clipboard_mgr().selected;
+                        clipboard_mgr().promote(sel);
+                        clipboard_mgr().open = false;
+                        damage = damage.union(cr);
+                        let txt = clipboard_mgr().current();
+                        if !txt.is_empty() {
+                            if let Some(fi) = desktop.top_visible_window() {
+                                let pasted = match fi {
+                                    0 => term.paste_text(txt),
+                                    4 => notes.paste_text(txt),
+                                    5 => calc.paste_text(txt),
+                                    11 => converter_app().paste_text(txt),
+                                    _ => false,
+                                };
+                                if pasted {
+                                    desktop.show_toast("Pasted from clipboard", desktop.tone_color(Tone::Accent));
+                                    damage = damage.union(desktop.windows[fi].bounds_with_shadow());
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            } else if ev.code == KeyCode::Char
+                && (ev.modifiers & KeyEvent::MOD_CTRL) != 0
+                && (ev.modifiers & KeyEvent::MOD_ALT) == 0
+                && matches!(ev.ascii.to_ascii_lowercase(), b'c' | b'x' | b'v' | b'a')
+            {
+                // System-wide Clipboard shortcuts: Ctrl+C (Copy), Ctrl+X (Cut), Ctrl+V (Paste), Ctrl+A (Select All)
+                let key = ev.ascii.to_ascii_lowercase();
+                if let Some(fi) = desktop.top_visible_window() {
+                    let mut tmp = [0u8; CLIP_MAX_BYTES];
+                    match key {
+                        b'a' => {
+                            if fi == 4 && notes.select_all() {
+                                damage = damage.union(desktop.windows[4].bounds_with_shadow());
+                            }
+                        }
+                        b'c' => {
+                            let copied = match fi {
+                                0 => {
+                                    let s = term.copy_text();
+                                    clipboard_mgr().copy(s)
+                                }
+                                4 => {
+                                    let s = notes.copy_text();
+                                    clipboard_mgr().copy(s)
+                                }
+                                5 => {
+                                    let n = calc.copy_value(&mut tmp);
+                                    let s = core::str::from_utf8(&tmp[..n]).unwrap_or("");
+                                    clipboard_mgr().copy(s)
+                                }
+                                11 => {
+                                    let n = converter_app().copy_value(&mut tmp);
+                                    let s = core::str::from_utf8(&tmp[..n]).unwrap_or("");
+                                    clipboard_mgr().copy(s)
+                                }
+                                _ => false,
+                            };
+                            if copied {
+                                desktop.show_toast("Copied to clipboard", desktop.tone_color(Tone::Positive));
+                                damage = damage.union(desktop.windows[fi].bounds_with_shadow());
+                            }
+                        }
+                        b'x' => {
+                            let cut_n = match fi {
+                                0 => term.cut_text(&mut tmp),
+                                4 => notes.cut_text(&mut tmp),
+                                5 => calc.cut_value(&mut tmp),
+                                11 => converter_app().cut_value(&mut tmp),
+                                _ => 0,
+                            };
+                            if cut_n > 0 {
+                                let s = core::str::from_utf8(&tmp[..cut_n]).unwrap_or("");
+                                clipboard_mgr().copy(s);
+                                desktop.show_toast("Cut to clipboard", desktop.tone_color(Tone::Caution));
+                                damage = damage.union(desktop.windows[fi].bounds_with_shadow());
+                            }
+                        }
+                        b'v' => {
+                            let txt = clipboard_mgr().current();
+                            if !txt.is_empty() {
+                                let pasted = match fi {
+                                    0 => term.paste_text(txt),
+                                    4 => notes.paste_text(txt),
+                                    5 => calc.paste_text(txt),
+                                    11 => converter_app().paste_text(txt),
+                                    _ => false,
+                                };
+                                if pasted {
+                                    desktop.show_toast("Pasted from clipboard", desktop.tone_color(Tone::Accent));
+                                    damage = damage.union(desktop.windows[fi].bounds_with_shadow());
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
                 }
             } else if ev.code == KeyCode::Char
                 && (ev.modifiers & KeyEvent::MOD_ALT) != 0
@@ -4478,12 +4998,26 @@ pub extern "sysv64" fn _start(_arg: u64) -> ! {
                     .union(desktop.windows[pf].bounds_with_shadow())
                     .union(desktop.windows[11].bounds_with_shadow().expand(26))
                     .union(tb_rect);
+            } else if ev.code == KeyCode::Char
+                && ((ev.modifiers & KeyEvent::MOD_ALT) != 0 && (ev.ascii == b'q' || ev.ascii == b'Q')
+                    || (ev.modifiers & KeyEvent::MOD_CTRL) != 0 && (ev.ascii == b'w' || ev.ascii == b'W'))
+            {
+                if let Some(fi) = desktop.top_visible_window() {
+                    let wb = desktop.windows[fi].bounds_with_shadow().expand(26);
+                    desktop.close_window(fi, games);
+                    damage = damage.union(wb).union(tb_rect);
+                }
             } else if ev.code == KeyCode::Tab && (ev.modifiers & KeyEvent::MOD_ALT) != 0 {
-                // Cycle through open windows only (restores minimized ones)
+                // Cycle through open windows (Alt+Tab forward, Alt+Shift+Tab backward)
+                let rev = (ev.modifiers & KeyEvent::MOD_SHIFT) != 0;
                 let prev = desktop.focused;
                 let mut next = prev;
                 for k in 1..=NUM_APPS {
-                    let cand = (prev + k) % NUM_APPS;
+                    let cand = if rev {
+                        (prev + NUM_APPS - k) % NUM_APPS
+                    } else {
+                        (prev + k) % NUM_APPS
+                    };
                     if desktop.windows[cand].open {
                         next = cand;
                         break;
@@ -4495,6 +5029,177 @@ pub extern "sysv64" fn _start(_arg: u64) -> ! {
                         .union(desktop.windows[prev].bounds_with_shadow())
                         .union(desktop.windows[next].bounds_with_shadow().expand(26))
                         .union(tb_rect);
+                }
+            } else if desktop.start_open {
+                // Full keyboard navigation inside Start Menu (Tab / Shift+Tab / Arrows / Enter / Space)
+                let rev = (ev.modifiers & KeyEvent::MOD_SHIFT) != 0;
+                let (_, app_cnt) = desktop.start_filtered();
+                let cur_idx = desktop.kbd_start_idx.unwrap_or(0);
+                let sm_dmg = desktop.start_menu_rect(sh).expand(28).union(tb_rect);
+                match ev.code {
+                    KeyCode::Tab => {
+                        desktop.step_start_focus(if rev { -1 } else { 1 });
+                        damage = damage.union(sm_dmg);
+                    }
+                    KeyCode::Right => {
+                        desktop.step_start_focus(1);
+                        damage = damage.union(sm_dmg);
+                    }
+                    KeyCode::Left => {
+                        desktop.step_start_focus(-1);
+                        damage = damage.union(sm_dmg);
+                    }
+                    KeyCode::Down => {
+                        let step = if cur_idx < app_cnt && cur_idx + 2 < app_cnt { 2 } else { 1 };
+                        desktop.step_start_focus(step);
+                        damage = damage.union(sm_dmg);
+                    }
+                    KeyCode::Up => {
+                        let step = if cur_idx < app_cnt && cur_idx >= 2 { -2 } else { -1 };
+                        desktop.step_start_focus(step);
+                        damage = damage.union(sm_dmg);
+                    }
+                    KeyCode::Enter => {
+                        if let Some(target) = desktop.start_focus_target() {
+                            match target {
+                                HoverTarget::StartApp(r) => {
+                                    let (list, n) = desktop.start_filtered();
+                                    if r < n {
+                                        let slot = list[r];
+                                        let w_idx = DESKTOP_APPS[slot].0;
+                                        desktop.set_start_open(false);
+                                        if w_idx == 2 {
+                                            files_app().refresh();
+                                        } else if w_idx == 9 {
+                                            security_app().refresh();
+                                        }
+                                        desktop.raise_window(w_idx);
+                                        damage = damage
+                                            .union(sm_dmg)
+                                            .union(desktop.windows[w_idx].bounds_with_shadow().expand(26));
+                                    }
+                                }
+                                HoverTarget::StartCat(c) => {
+                                    desktop.start_cat = c;
+                                    desktop.kbd_start_idx = Some(0);
+                                    damage = damage.union(sm_dmg);
+                                }
+                                HoverTarget::StartQuick(q) => {
+                                    desktop.set_start_open(false);
+                                    desktop.settings_tab = START_QUICK[q].1;
+                                    if desktop.settings_tab == SettingsTab::Sound {
+                                        refresh_audio(tel);
+                                    }
+                                    desktop.raise_window(3);
+                                    damage = damage
+                                        .union(sm_dmg)
+                                        .union(desktop.windows[3].bounds_with_shadow().expand(26));
+                                }
+                                HoverTarget::StartReboot => {
+                                    run_power_transition(&mut comp, PowerAction::Reboot);
+                                }
+                                HoverTarget::StartShutdown => {
+                                    run_power_transition(&mut comp, PowerAction::Shutdown);
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    KeyCode::Char if ev.ascii == b' ' => {
+                        if let Some(target) = desktop.start_focus_target() {
+                            match target {
+                                HoverTarget::StartApp(r) => {
+                                    let (list, n) = desktop.start_filtered();
+                                    if r < n {
+                                        let w_idx = DESKTOP_APPS[list[r]].0;
+                                        desktop.set_start_open(false);
+                                        if w_idx == 2 {
+                                            files_app().refresh();
+                                        } else if w_idx == 9 {
+                                            security_app().refresh();
+                                        }
+                                        desktop.raise_window(w_idx);
+                                        damage = damage
+                                            .union(sm_dmg)
+                                            .union(desktop.windows[w_idx].bounds_with_shadow().expand(26));
+                                    }
+                                }
+                                HoverTarget::StartCat(c) => {
+                                    desktop.start_cat = c;
+                                    desktop.kbd_start_idx = Some(0);
+                                    damage = damage.union(sm_dmg);
+                                }
+                                HoverTarget::StartQuick(q) => {
+                                    desktop.set_start_open(false);
+                                    desktop.settings_tab = START_QUICK[q].1;
+                                    desktop.raise_window(3);
+                                    damage = damage
+                                        .union(sm_dmg)
+                                        .union(desktop.windows[3].bounds_with_shadow().expand(26));
+                                }
+                                HoverTarget::StartReboot => {
+                                    run_power_transition(&mut comp, PowerAction::Reboot);
+                                }
+                                HoverTarget::StartShutdown => {
+                                    run_power_transition(&mut comp, PowerAction::Shutdown);
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            } else if desktop.top_visible_window().is_none() {
+                // Full keyboard navigation across Desktop Icons when no window is open
+                let rev = (ev.modifiers & KeyEvent::MOD_SHIFT) != 0;
+                match ev.code {
+                    KeyCode::Tab => {
+                        desktop.step_desktop_focus(if rev { -1 } else { 1 }, sh);
+                        damage = DirtyRect::full(sw, sh);
+                    }
+                    KeyCode::Down | KeyCode::Right => {
+                        desktop.step_desktop_focus(1, sh);
+                        damage = DirtyRect::full(sw, sh);
+                    }
+                    KeyCode::Up | KeyCode::Left => {
+                        desktop.step_desktop_focus(-1, sh);
+                        damage = DirtyRect::full(sw, sh);
+                    }
+                    KeyCode::Enter | KeyCode::Char if ev.code == KeyCode::Enter || ev.ascii == b' ' => {
+                        if let Some(slot) = desktop.kbd_desktop_idx {
+                            let w_idx = DESKTOP_APPS[slot].0;
+                            if w_idx == 2 {
+                                files_app().refresh();
+                            } else if w_idx == 9 {
+                                security_app().refresh();
+                            }
+                            desktop.raise_window(w_idx);
+                            damage = damage
+                                .union(desktop.windows[w_idx].bounds_with_shadow().expand(26))
+                                .union(tb_rect);
+                        }
+                    }
+                    _ => {}
+                }
+            } else if ev.code == KeyCode::Tab && desktop.windows[desktop.focused].is_visible() {
+                // Universal ZirvSDK Tab / Shift+Tab focus cycling inside ANY focused app window!
+                let fi = desktop.focused;
+                let rev = (ev.modifiers & KeyEvent::MOD_SHIFT) != 0;
+                if desktop.cycle_window_widget(fi, rev, notes, calc, net_ui, clock, taskmgr, tel) {
+                    damage = damage.union(desktop.windows[fi].bounds_with_shadow());
+                }
+            } else if (ev.code == KeyCode::Enter || (ev.code == KeyCode::Char && ev.ascii == b' '))
+                && desktop.windows[desktop.focused].is_visible()
+                && !matches!(desktop.focused, 0 | 4 | 7)
+                && desktop.kbd_widget[desktop.focused].is_some()
+            {
+                // Activate keyboard-focused ZirvSDK widget (Settings, Task Manager, Files, Security, Clock, Calendar, Paint, Calc, Converter)
+                let fi = desktop.focused;
+                if let Some(wid) = desktop.kbd_widget[fi] {
+                    let act_dmg = desktop.activate_window_widget(
+                        fi, wid, sw, sh, notes, calc, net_ui, clock, games, taskmgr, tel,
+                    );
+                    damage = damage.union(act_dmg);
                 }
             } else if desktop.focused == 4 && desktop.windows[4].is_visible() {
                 if notes.handle_key(ev) {

@@ -37,13 +37,13 @@
       <div class="wrap">
         <div class="eyebrow">
           <span class="live-dot"></span>
-          <span id="hero-release-pill">v0.7.0 · x86_64 UEFI ISO · Crystal Glass &amp; ZirvSDK · 0 external crates</span>
+          <span id="hero-release-pill">v0.8.0 · x86_64 UEFI ISO · Native ASM Core &amp; Intel iGPU · 0 external crates</span>
         </div>
         <h1>A pure-Rust capability operating system.</h1>
         <p class="hero-lead">
           Non-POSIX hybrid x86_64 OS built from scratch with zero C code and zero third-party dependencies —
-          combining the Zirvium kernel (SMAP/SMEP/UMIP, USB xHCI &amp; Intel I2C-HID), ZirvFS v2.0 AEAD + exFAT + RAM tmpfs,
-          ZirvNet v1.0, Crystal Glass UI with 9 scenic wallpapers, live window resizing, and ZirvSDK.
+          combining the Zirvium kernel (5 native x86_64 NASM core modules, Intel 10th-Gen+ iGPU, SMAP/SMEP/UMIP, USB xHCI Hubs &amp; Intel I2C-HID),
+          ZirvFS v2.0 AEAD + exFAT + RAM tmpfs, ZirvNet v1.0, Crystal Glass UI with Clipboard Manager, full keyboard Tab navigation, live resizing, and ZirvSDK.
         </p>
         <div class="btn-row">
           <a class="btn btn-primary" id="hero-download-btn" href="https://github.com/gauthamnair2005/ZirvOS/releases/latest">
@@ -103,11 +103,11 @@
               <span>0xFFFF_8000_0000_0000 – 0xFFFF_FFFF_FFFF_FFFF</span>
             </div>
             <div class="nodes">
-              <button class="node" data-mod="kernel" type="button"><strong>Memory &amp; SMP</strong><span>64 TiB HHDM</span></button>
+              <button class="node" data-mod="kernel" type="button"><strong>Core &amp; ASM</strong><span>64 TiB · 5 NASM</span></button>
               <button class="node" data-mod="caps" type="button"><strong>Capabilities</strong><span>CSpace · 11 Rights</span></button>
               <button class="node" data-mod="zirvfs" type="button"><strong>ZirvFS v2.0</strong><span>AEAD · CoW · exFAT</span></button>
               <button class="node" data-mod="zirvnet" type="button"><strong>ZirvNet v1.0</strong><span>IPv4 · DNS · TCP</span></button>
-              <button class="node" data-mod="drivers" type="button"><strong>Drivers</strong><span>VirtIO · AHCI · HDA</span></button>
+              <button class="node" data-mod="drivers" type="button"><strong>Drivers</strong><span>Intel iGPU · xHCI · I2C</span></button>
             </div>
           </div>
 
@@ -133,7 +133,7 @@
               <span class="tag">941.6 KiB</span>
             </span>
           </div>
-          <p id="insp-body">Crystal Glass desktop environment with live 8-way window resizing, titlebar maximize/restore, 9 procedural &amp; scenic nature wallpapers, 12 everyday apps (Files, Security, Settings, Task Manager, Paint Studio, Calendar, Converter, Notes, Calculator, Clock, Terminal) and an 8-title Game Library.</p>
+          <p id="insp-body">Crystal Glass desktop environment with circular Start Orb (Super key), universal keyboard Tab navigation, system-wide Clipboard Manager (Ctrl+C/X/V/A &amp; Alt+V), live 8-way resizing, 9 procedural &amp; scenic wallpapers, 12 everyday apps, and an 8-title Game Library.</p>
           <a id="insp-link" href="docs.html?doc=user-guide">Read documentation →</a>
         </div>
       </div>
@@ -148,12 +148,12 @@
         <div class="shell">
           <div class="shell-chips">
             <button class="chip" data-cmd="lsblk" type="button">lsblk</button>
-            <button class="chip" data-cmd="blkid" type="button">blkid</button>
+            <button class="chip" data-cmd="dmesg | filter gpu" type="button">dmesg | filter gpu</button>
             <button class="chip" data-cmd="fs info" type="button">fs info</button>
             <button class="chip" data-cmd="fsck" type="button">fsck</button>
             <button class="chip" data-cmd="net info" type="button">net info</button>
             <button class="chip" data-cmd="http example.com /" type="button">http example.com /</button>
-            <button class="chip" data-cmd="dev list | filter virtio" type="button">dev list | filter virtio</button>
+            <button class="chip" data-cmd="dev list | filter intel" type="button">dev list | filter intel</button>
           </div>
           <div class="shell-out" id="term-output" aria-live="polite"></div>
           <form class="shell-form" id="term-form">

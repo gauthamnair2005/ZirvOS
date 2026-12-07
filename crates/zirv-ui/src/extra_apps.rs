@@ -616,6 +616,43 @@ impl ConverterApp {
         }
     }
 
+    pub fn copy_value(&self, out: &mut [u8]) -> usize {
+        let mut bw = BufWriter::new(out);
+        let signed = if self.negative { -self.value } else { self.value };
+        let _ = write!(bw, "{}", signed);
+        bw.as_bytes().len()
+    }
+
+    pub fn cut_value(&mut self, out: &mut [u8]) -> usize {
+        let n = self.copy_value(out);
+        self.value = 0;
+        self.negative = false;
+        n
+    }
+
+    pub fn paste_text(&mut self, text: &str) -> bool {
+        let mut any = false;
+        let mut neg = false;
+        let mut val = 0i64;
+        for (i, b) in text.trim().bytes().enumerate() {
+            if i == 0 && b == b'-' {
+                neg = true;
+            } else if b.is_ascii_digit() {
+                if val < 999_999_999 {
+                    val = val * 10 + (b - b'0') as i64;
+                }
+                any = true;
+            } else {
+                break;
+            }
+        }
+        if any {
+            self.value = val;
+            self.negative = neg && self.category == 2;
+        }
+        any
+    }
+
     pub fn handle_key(&mut self, ev: KeyEvent) -> bool {
         match ev.code {
             KeyCode::Backspace => {

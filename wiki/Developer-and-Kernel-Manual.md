@@ -8,10 +8,10 @@ This manual documents the internal architecture, memory layout, capability ABI, 
 
 ZirvOS is engineered from bare metal up under four strict invariants:
 
-- **100% Pure Rust (`#![no_std]`, Rust Edition 2021):** Zero C code, zero external assembly toolchains (`core::arch::asm!` / `global_asm!` only), and **zero external crates** in `Cargo.lock` (verified automatically by CI).
+- **Pure Rust + Native x86_64 NASM Assembly Core (`#![no_std]`, Rust Edition 2021):** Zero C code and **zero external crates** in `Cargo.lock` (verified automatically by CI), paired with 5 focused hand-written x86_64 NASM ELF64 modules (`crates/zirvos-kernel/asm/*.asm`, assembled with `-Werror` via `build.rs`) for SMAP-safe ISR traps, `SYSCALL`/`o64 sysret` + `fxsave64`/`fxrstor64` context switches, SMP AP trampoline, fenced MMIO/DMA/PCI/TSC I/O, and `movnti` VRAM blitting.
 - **Non-POSIX Capability Architecture:** Processes hold unforgeable generational `Handle` capabilities with explicit `Rights` bitmasks rather than ambient filesystem paths or integer file descriptors.
 - **Zero-Copy VMO Data Paths:** Graphics framebuffers, 3D command buffers, and large shared buffers move between Ring-3 and Ring-0 via `Vmo` (`Virtual Memory Object`) mappings.
-- **Deterministic Small Footprint:** All 5 compiled release binaries (`BOOTX64.EFI` + 4 ELF executables, including embedded fonts, vector icons, Zirv3D v2.0, ZirvNet v1.0, and 4 games) total **~1.52 MiB**.
+- **Deterministic Small Footprint:** All 5 compiled release binaries (`BOOTX64.EFI` + 4 ELF executables, including embedded fonts, vector icons, Zirv3D v2.0, ZirvNet v1.0, ZirvFS v2.0, 12 apps, and 8 games) total **~2.1 MiB**.
 
 ### Workspace Crate Layout
 

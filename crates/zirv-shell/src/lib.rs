@@ -353,6 +353,7 @@ fn execute_stage(
         }
         "sys" => cmd_sys(&args[1..argc], out),
         "dev" => cmd_dev(&args[1..argc], out),
+        "dmesg" => cmd_fs(&["cat", "/run/boot.log"], stage, out),
         "gpu" => cmd_gpu(&args[1..argc], out),
         "net" => cmd_net(&args[1..argc], out),
         "ping" => cmd_ping(&args[1..argc], out),

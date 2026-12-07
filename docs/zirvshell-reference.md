@@ -34,6 +34,7 @@ zirv> fs log | head 5
 | :--- | :--- |
 | `help` | Prints full categorized ZirvShell command summary |
 | `sys` / `sys info` | Kernel version, CPU brand, SMP online cores, 64 TiB HHDM physical bits, RAM &amp; heap telemetry |
+| `dmesg` | Prints Ring-0 boot &amp; hardware probe diagnostics captured in `/run/boot.log` (pipeable: `dmesg \| filter i2c`, `dmesg \| filter ps2`, `dmesg \| filter gpu`) |
 | `dev` / `dev list` | Enumerates PCI/PCIe bus devices (BDF, Vendor:Device, class, bound driver) |
 | `gpu` / `gpu info` | Active display adapter, resolution, VRAM, PAT-WC status, VirtIO-GPU &amp; Zirv3D acceleration flags |
 | `audio` | Intel HDA controller status, sample rate, volume %, mute state |

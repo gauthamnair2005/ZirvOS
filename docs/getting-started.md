@@ -16,7 +16,8 @@ This guide walks through downloading prebuilt UEFI images, building all 5 pure-R
   ```bash
   rustup target add x86_64-unknown-uefi x86_64-unknown-none
   ```
-- **Linux / macOS Packaging Tools (for disk image creation):** `dosfstools`, `mtools`, `zip`, `gzip`.
+- **NASM Assembler (`2.15+`):** Required by `crates/zirvos-kernel/build.rs` to assemble the 5 native x86_64 ELF64 kernel assembly modules (`isr_trap.asm`, `syscall_context.asm`, `ap_trampoline.asm`, `hw_io.asm`, `fb_blit.asm`). Place `nasm` on `PATH` (or `D:\nasm\nasm.exe` on Windows; `sudo apt install nasm` on Debian/Ubuntu).
+- **Linux / macOS Packaging Tools (for disk image creation):** `nasm`, `dosfstools`, `mtools`, `zip`, `gzip`.
 
 ---
 
@@ -115,24 +116,29 @@ gunzip -c zirvos-v0.6.0-uefi.img.gz | sudo dd of=/dev/sdX bs=4M status=progress 
 
 Alternatively, flash `zirvos-v0.6.0.iso` (El Torito UEFI ISO) with Rufus/Ventoy/BalenaEtcher, or format any USB flash drive as **FAT32** and extract `zirvos-v0.6.0-esp.zip` directly to the root of the drive so `EFI/BOOT/BOOTX64.EFI`, `boot/zirvium.elf`, `boot/rootfs.zirvfs`, and `boot/rootfs.sha256` exist at the top level.
 
-### Bare-Metal Hardware Driver Coverage (`v0.6.0`)
-- **Interrupts & MMIO (>4 GiB RAM):** Dedicated Uncacheable (`UC`) MMIO arena (`MMIO_UC_BASE`) for LAPIC, IOAPIC, xHCI, Intel LPSS I2C, AHCI, and Intel HDA; transparent **xAPIC-UC + x2APIC MSR** support; MADT `gsi_base == 0` & Type-2 ISO routing.
-- **Keyboards & Pointers:** Hardened **PS/2 8042** (Port 1 clock + `0xF4` scan enable + hardware `0xED` Caps/Num/Scroll Lock LEDs + hybrid polling fallback), pure-Rust **USB 3.x xHCI + USB HID Boot Keyboard & Mouse** (`USBLEGSUP` BIOS handoff, Intel `CSZ=1` 64-byte contexts, Scratchpads, composite dongles), **Intel Serial IO DesignWare I2C + HID-over-I2C Precision Touchpad** (7th–14th Gen Intel laptops), and **VirtIO-Tablet**.
-- **COM1 Serial Auto-Probe:** Hardware 16550 scratch-register detection prevents phantom `0xFF` reads on laptops without a physical serial port.
+### Bare-Metal Hardware Driver Coverage (`v0.7.x`)
+- **Native x86_64 NASM Assembly Core (`crates/zirvos-kernel/asm/`):** Hand-written ELF64 assembly for SMAP-safe ISR traps (`isr_trap.asm`), hardened `SYSCALL`/`o64 sysret` + `fxsave64`/`fxrstor64` context switches (`syscall_context.asm`), 16→32→64-bit SMP AP wakeup (`ap_trampoline.asm`), fenced MMIO/DMA/`clflush`/PCI/TSC primitives (`hw_io.asm`), and non-temporal `movnti` VRAM blitting (`fb_blit.asm`).
+- **Native Intel 10th-Gen+ iGPU Driver (`intel_gpu.rs`):** Detects Intel Gen9.5 / Gen11 / Gen12 / Xe integrated GPUs (including Comet Lake-U UHD 610 GT1), reads PCI `GGC (0x50)` stolen VRAM + UMA floor to unlock full **Crystal Glass** transparency on bare-metal laptops, enables PAT-WC VRAM, adds `PIPE_FRMCOUNT` hardware VBlank sync, and controls eDP PWM backlight.
+- **Interrupts & MMIO (>4 GiB RAM):** Dedicated Uncacheable (`UC`) MMIO arena (`MMIO_UC_BASE`) for LAPIC, IOAPIC, xHCI, Intel LPSS I2C, AHCI, and Intel HDA; transparent **xAPIC-UC + x2APIC MSR** support; calibrated TSC microsecond/millisecond deadlines; MADT `gsi_base == 0` & Type-2 ISO routing.
+- **Keyboards, Trackpads & USB Input:** Hardened **PS/2 8042** (Port 1 clock + `0xF4` scan enable + hardware `0xED` Caps/Num/Scroll Lock LEDs, independent Left/Right modifiers, clean `0xAA` Left Shift release, lock repeat guards, full Numpad + ISO keys, `0xFF` touchpad reset recovery, hybrid polling), **USB 3.x xHCI + HID** (`USBLEGSUP` BIOS handoff, Intel `CSZ=1` 64-byte contexts, Scratchpads, 1-level USB Hubs, live hot-plugging, shared `hid_parse.rs` report descriptor parser), **Intel Serial IO DesignWare I2C-HID** touchpads (Mouse Emulation + PTP Selective Reporting + dual polling), and **VirtIO-Tablet**.
+- **COM1 Serial Auto-Probe & On-Screen `dmesg`:** Hardware 16550 scratch-register detection prevents phantom `0xFF` reads on laptops without COM1; all kernel boot messages are captured into `/run/boot.log` and inspectable live via `dmesg` in Terminal.
 
 ---
 
-## 6. Keyboard Shortcuts & Serial Debugging
+## 6. Keyboard Shortcuts, Tab Navigation, Clipboard & Serial Debugging
 
 | Shortcut / Channel | Action |
 | :--- | :--- |
+| `Windows` / `Super` | Toggle the circular **Crystal Start Orb** Start Menu from anywhere |
+| `Tab` / `Shift + Tab` + `Enter` | Universal keyboard-only UI focus navigation across Desktop icons, Start Menu, and every **ZirvSDK** app (works even without a mouse or touchpad!) |
+| `Ctrl + C` / `Ctrl + X` / `Ctrl + V` / `Ctrl + A` | System-wide **Copy**, **Cut**, **Paste**, and **Select All** across Notes, Terminal, Calculator, and Unit Converter |
+| `Alt + V` / `Ctrl + Shift + V` | Toggle the floating 8-slot Crystal Glass **Clipboard Manager** popup (`Up`/`Down`/`Tab` + `Enter` to paste, `Del` to remove, `Esc` to close) |
 | `Alt + T` | Open / focus **ZirvOS Terminal** directly from the desktop |
-| `Alt + L` | Instantly toggle **Executive Light Mode** and **Executive Dark Mode** |
+| `Alt + L` / `Alt + W` / `Alt + X` | Toggle **Light / Dark Mode**, cycle 9 wallpapers, or **Maximize / Restore** the active window |
 | `Alt + G` | Open / focus **Games** suite |
-| `Esc` | Toggle the **Start Menu** (or close open context menus / flyouts) |
+| `Esc` | Close Clipboard Manager / popups or toggle the **Start Menu** |
 | Taskbar Clock (`HH:MM:SS`) | Live 1-second hardware RTC + scheduler heartbeat indicator |
-| Right-click Desktop / Taskbar | Open context menu (Sort icons, Toggle theme, Pin/Unpin, Settings) |
-| Drag Taskbar Tab | Reorder open or pinned applications on the taskbar |
+| `dmesg` (in Terminal) | View `/run/boot.log` kernel hardware diagnostics (`dmesg \| filter i2c`, `dmesg \| filter ps2`, `dmesg \| filter gpu`) |
 | `-serial stdio` (COM1 `0x3F8`) | Streams complete Ring-0 kernel boot, SMP, PCIe, AHCI, ZirvFS, and ZirvNet diagnostics (auto-skipped on laptops without COM1) |
 
 ---
@@ -143,7 +149,7 @@ Alternatively, flash `zirvos-v0.6.0.iso` (El Torito UEFI ISO) with Rufus/Ventoy/
 | :--- | :--- |
 | QEMU hangs at UEFI shell (`Shell>`) | Ensure OVMF code image matches x86_64 and `EFI/BOOT/BOOTX64.EFI` exists inside the ISO/ESP drive. |
 | Mouse cursor drifts or hits edge in QEMU | Pass `-device virtio-tablet-pci` (or `-device qemu-xhci -device usb-kbd -device usb-mouse`) for seamless pointer input. |
-| Bare-metal laptop touchpad unresponsive | Modern Intel laptops connect touchpads via LPSS I2C (`intel-i2c-hid`). Press `Alt + T` (or plug in any USB mouse via `xhci-usb-hid`) and run `pci` / `drivers` to verify your controller PCI ID. |
+| Bare-metal laptop touchpad unresponsive | Use **`Tab` / `Shift+Tab` + `Enter`** or **`Alt + T`** (or plug in a USB mouse via `xhci-usb-hid`) and run `dmesg \| filter i2c`, `dmesg \| filter ps2`, and `dev list` to inspect the exact touchpad bus/PCI IDs. |
 | No network in ZirvShell (`net info`) | Attach `-netdev user,id=net0 -device e1000e,netdev=net0` (or `virtio-net-pci` / `rtl8139`) and run `net dhcp`. |
 | `format sata0 ...` returns Access Denied | `sata0` is the live UEFI Boot ESP protected by `guard_boot_esp()`. Attach a secondary disk (`sata1`) or explicitly pass `--force`. |
 | Slow emulation on software TCG | Add `-accel tcg,thread=multi,tb-size=512` (Linux/macOS) or `-accel whpx,kernel-irqchip=off` (Windows) / `-enable-kvm` (Linux). |

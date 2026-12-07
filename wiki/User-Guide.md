@@ -13,10 +13,10 @@ ZirvOS boots on 64-bit UEFI (`x86_64`) systems and is tested primarily on QEMU Q
 | **CPU** | 64-bit x86_64 with SSE2, `SYSCALL`, `NX` | Multi-core x86_64 with `PDPE1GB` (1 GiB pages) &amp; `SMEP` |
 | **Firmware** | UEFI x86_64 (OVMF `edk2-x86_64-code.fd`) | UEFI GOP 32bpp (`1920×1080` or `2560×1440`) |
 | **RAM** | 512 MiB | 4 GiB – 8 GiB (architecturally supports up to **64 TiB**) |
-| **Graphics / VRAM** | UEFI GOP (`>= 16 MiB` opaque mode) | Bochs VBE (`128 MiB` VRAM) or **VirtIO-GPU 1.0** (`>= 32 MiB` enables frosted-glass transparency) |
+| **Graphics / VRAM** | UEFI GOP (`>= 16 MiB` opaque mode) | Native **Intel 10th-Gen+ iGPU** (UHD 610 / Gen9.5–Xe), Bochs VBE (`128 MiB` VRAM), or **VirtIO-GPU 1.0** (`>= 32 MiB` enables Crystal Glass transparency) |
 | **Network** | Optional | Intel E1000 / E1000e, VirtIO-Net, or Realtek RTL8139 |
 | **Audio** | Optional | Intel HDA (`intel-hda` + `hda-duplex`) |
-| **Input** | PS/2 Keyboard &amp; Mouse | VirtIO 1.0 Absolute Tablet (`virtio-tablet-pci`) for seamless cursor tracking |
+| **Input** | PS/2 Keyboard &amp; Mouse | USB 3.x xHCI Keyboard/Mouse/Hub, Intel LPSS I2C-HID Touchpad, or VirtIO Absolute Tablet (`virtio-tablet-pci`) |
 | **Storage** | Live RAM Volume (zero disk needed) | AHCI 1.x SATA disk or UEFI FAT32 ESP volume |
 
 ---
@@ -70,6 +70,7 @@ Every code update publishes verified bootable images on [GitHub Releases](https:
      ```bash
      rustup target add x86_64-unknown-uefi x86_64-unknown-none
      ```
+   - **NASM (`2.15+`)** for assembling the 5 kernel x86_64 assembly modules (`D:\nasm\nasm.exe` or on `PATH`; `sudo apt install nasm` on Debian/Ubuntu).
    - QEMU (`qemu-system-x86_64`) + OVMF UEFI firmware.
    - Git `2.42+` (ZirvOS uses Git's native SHA-256 object format).
 
@@ -142,10 +143,19 @@ Open **Settings → Personalize** (or press `Alt + E`) to customize your desktop
 - **Atmospheric &amp; Crystal Themes:** **Crystal Prism**, **Aurora Veil**, **Sunset Horizon**, **Amethyst Silk**, and **Obsidian Wave**.
 - **Themes &amp; Effects:** Switch **Light / Dark Mode** (`Alt + L`), pick from **6 Accent Colors**, cycle wallpapers (`Alt + W`), toggle **Crystal Glass**, or hot-reload `/etc/ui/theme.conf` (`Alt + R`).
 
+### Universal Keyboard Navigation & System-Wide Clipboard Manager
+- **Keyboard-First Desktop Navigation (`Tab` / `Shift + Tab`):** Every interactive element across the Desktop icon grid, Start Menu, and all **ZirvSDK** applications supports full keyboard focus cycling with a crisp 2px luminous Crystal Glass focus ring — press `Tab` / `Shift + Tab` (or Arrow keys on Desktop / Start Menu) to move focus and `Enter` or `Space` to activate, allowing 100% mouse-free operation on any machine.
+- **System-Wide Clipboard (`Ctrl + C` / `Ctrl + X` / `Ctrl + V` / `Ctrl + A`):** Copy, Cut, Paste, and Select All work seamlessly across **Notes** (with visual accent highlight on Select All), **Terminal**, **Calculator**, and **Unit Converter**.
+- **Floating Crystal Glass Clipboard Manager (`Alt + V` / `Ctrl + Shift + V`):** Stores up to **8 deduplicated history entries** (up to 1024 bytes each). Navigate history with `Up` / `Down` / `Tab` or pointer hover, press `Enter` (or click) to paste any saved clip into the active app, press `Delete` / `Backspace` to remove an entry, click **Clear All**, or press `Esc` to dismiss.
+
 ### Desktop Keyboard Shortcuts
 
 | Shortcut | Action |
 | :--- | :--- |
+| `Windows` / `Super` | Toggle the circular **Crystal Start Orb** Start Menu |
+| `Tab` / `Shift + Tab` + `Enter` | Move luminous keyboard focus ring &amp; activate buttons/controls across Desktop, Start Menu, and all **ZirvSDK** apps |
+| `Ctrl + C` / `Ctrl + X` / `Ctrl + V` / `Ctrl + A` | Copy, Cut, Paste, and Select All across Notes, Terminal, Calculator, and Converter |
+| `Alt + V` / `Ctrl + Shift + V` | Toggle the floating 8-slot Crystal Glass **Clipboard Manager** popup |
 | `Alt + L` | Toggle Light / Dark Mode |
 | `Alt + W` | Cycle through all 9 wallpapers live |
 | `Alt + X` | Toggle Maximize / Restore on the focused window |
@@ -153,7 +163,7 @@ Open **Settings → Personalize** (or press `Alt + E`) to customize your desktop
 | `Alt + E` / `Alt + F` / `Alt + S` | Open **Settings**, **Files**, or **Security** |
 | `Alt + M` / `Alt + G` / `Alt + P` | Open **Task Manager**, **Games**, or **Paint Studio** |
 | `Alt + C` / `Alt + U` / `Alt + T` | Open **Calendar**, **Unit Converter**, or **Terminal** |
-| `Alt + Tab` / `Esc` | Cycle open windows / Toggle Start Menu or close popups |
+| `Alt + Tab` / `Esc` | Cycle open windows / Close popups or toggle Start Menu |
 
 ---
 
@@ -196,6 +206,7 @@ ZirvShell is a **non-POSIX** structured terminal engine. Pipelines (`|`) run ove
 | `sys clock` | Show CMOS RTC UTC wall-clock and monotonic nanoseconds since boot |
 | `sys tasks` | List active Zirvium Tasks, thread counts, and capability handle counts |
 | `sys drivers` | List registered In-Kernel &amp; Hybrid drivers and categories |
+| `dmesg` | Print kernel Ring-0 boot &amp; hardware probe diagnostics from `/run/boot.log` (pipeable: `dmesg \| filter i2c`) |
 | `sys reboot` / `sys shutdown` | Trigger hardware reboot or ACPI power-off |
 | `dev list` | List enumerated PCI/PCIe devices (bus:slot.func, VID:DID, BAR0, bound driver) |
 | `gpu info` | Inspect active GPU adapter, VRAM size, PAT-WC, SSE2, VirGL, UMA &amp; Zirv3D v2.0 capabilities |

@@ -44,16 +44,21 @@ This standalone architecture manual documents the **x86_64 UEFI boot handoff**, 
 
 ---
 
-## 3. Multi-Core SMP, APIC/x2APIC & Bare-Metal Hardware Drivers
+## 3. Native x86_64 NASM Core, SMP, Intel 10th-Gen+ iGPU & Bare-Metal Drivers
 
-- **ACPI MADT Discovery (`apic.rs`):** Parses Local APIC (Type 0), Local x2APIC (Type 9), primary IOAPIC (`gsi_base == 0`, Type 1), 64-bit LAPIC overrides (Type 5), and ISA Interrupt Source Overrides (Type 2: GSI remap, polarity, trigger mode). Maps LAPIC and IOAPIC strictly Uncacheable via `mm::map_mmio_uc()`, clears `LAPIC_TPR = 0`, and transparently supports both **xAPIC-UC** and **x2APIC MSR (`0x800..0x83F`)** modes.
-- **Pure-Rust AP Trampoline (`smp.rs`):** Copies a compact 16-bit real-mode → 32-bit protected-mode → 64-bit long-mode trampoline at `0x8000` (with `<4 GiB` PML4 copy for >4 GiB RAM systems) and wakes every Application Processor via `INIT-SIPI-SIPI`.
-- **Per-CPU State & 250 Hz Preemption:** Dedicated TSS `IST1` (`#DF`) and `IST2` (`#NMI`), 64 KiB per-thread Ring-0 stacks, `SWAPGS`, `CR4.SMEP`, `CR4.SMAP` + `STAC`/`CLAC`, `CR4.UMIP`, and a rising-edge PIT Ch.2 calibrated **250 Hz (`4 ms`)** Local APIC timer.
-- **Unified Bare-Metal Input Stack:**
-  - **PS/2 8042 (`keyboard.rs`, `mouse.rs`):** Port 1 clock enable, `0xF4` scanning, hardware `0xED` Caps/Num/Scroll Lock LEDs, non-destructive Port 2 ACK probe, pre-`sti` drain, and hybrid 8042 polling fallback.
-  - **USB 3.x xHCI + HID Boot (`xhci.rs`):** PCI `0x0C:0x03:0x30`, `USBLEGSUP` UEFI-to-OS BIOS handoff, 32/64-byte contexts (`CSZ`), Intel Scratchpad buffers, composite keyboard+mouse dongles, and USB `SET_REPORT` LED sync.
-  - **Intel LPSS DesignWare I2C-HID (`i2c_hid.rs`):** PCI `8086` `0x0C:0x80`, PCI D0 wake, LPSS reset release, DesignWare `0x4457_0140` signature validation, and HID-over-I2C v1.0 Precision Touchpad polling.
-  - **16550 UART Auto-Probe (`serial.rs`):** Scratch-register (`COM1 + 7`) hardware probe cleanly disables COM1 polling on laptops without a physical serial port.
+- **5 Hand-Written x86_64 NASM Assembly Core Modules (`crates/zirvos-kernel/asm/` + `build.rs`):** Assembled cleanly with `-f elf64 -Werror` and linked directly into `ZIRVIUM.ELF`:
+  - `isr_trap.asm` — 256-vector IDT/ISR stubs with SMAP `RFLAGS.AC` clear (`cld; clac; lfence`), safe `swapgs`, and aligned Ring-0 trap frames.
+  - `syscall_context.asm` — Hardened `SYSCALL`/`o64 sysret` fast path with canonical RIP guard, cooperative/preemptive context switching, `fxsave64`/`fxrstor64` FPU/SSE state persistence, and Ring-3 XMM scrubbing.
+  - `ap_trampoline.asm` — Native 16-bit real → 32-bit protected → 64-bit long-mode SMP Application Processor bring-up trampoline paired with calibrated 10 ms / 200 µs Intel MP delays (`smp.rs`).
+  - `hw_io.asm` — Fenced MMIO (`mmio_read/write`), cache-line DMA barriers (`clflush`), IRQ-atomic PCI `0xCF8`/`0xCFC` config I/O, serialized `lfence; rdtsc`, and port I/O primitives wired across `pci.rs`, `xhci.rs`, `i2c_hid.rs`, and `ahci.rs`.
+  - `fb_blit.asm` — Non-temporal 64-byte `movnti` + `sfence` Write-Combining VRAM blitter accelerating `console.rs` and Ring-3 presentation.
+- **ACPI MADT & Calibrated TSC Timing (`apic.rs`, `arch/mod.rs`):** Parses Local APIC (Type 0), Local x2APIC (Type 9), primary IOAPIC (`gsi_base == 0`, Type 1), 64-bit LAPIC overrides (Type 5), and ISA ISOs (Type 2). Maps LAPIC/IOAPIC strictly Uncacheable via `mm::map_mmio_uc()`, transparently supports **xAPIC-UC** and **x2APIC MSR (`0x800..0x83F`)**, calibrates the CPU TSC via PIT Ch.2 for lock-free microsecond/millisecond `Timeout` deadlines, and runs a **250 Hz (`4 ms`)** LAPIC timer with `CR4.SMEP`, `CR4.SMAP` (`STAC`/`CLAC`), and `CR4.UMIP`.
+- **Native Intel 10th-Gen+ iGPU Driver (`intel_gpu.rs`, `gpu.rs`):** Identifies Intel Gen9.5 / Gen11 / Gen12 / Xe integrated GPUs (including Comet Lake-U **UHD 610 GT1** `8086:9B21`), reads PCI `GGC (0x50)` stolen VRAM (+ 256 MiB UMA floor) instead of 16 MiB `BAR0` `GTTMMADR` so **Crystal Glass** transparency runs natively on real laptops, maps PAT-WC VRAM, provides `PIPE_FRMCOUNT` hardware VBlank sync, and controls eDP PWM backlight (`0xC8250..0xC8258`).
+- **Unified Bare-Metal Input Stack (`hid_parse.rs`, `keyboard.rs`, `mouse.rs`, `xhci.rs`, `i2c_hid.rs`):**
+  - **PS/2 8042 (`keyboard.rs`, `mouse.rs`):** Port 1 clock enable, `0xF4` scanning, hardware `0xED` Caps/Num/Scroll Lock LEDs, independent Left/Right modifier tracking, clean `0xAA` Left Shift release, lock repeat guards, full Numpad + ISO `0x56` keys, `0xFF` touchpad reset recovery, calibrated millisecond timeouts, pre-`sti` drain, and hybrid polling.
+  - **USB 3.x xHCI + HID (`xhci.rs`, `hid_parse.rs`):** PCI `0x0C:0x03:0x30`, `USBLEGSUP` BIOS handoff, 32/64-byte contexts (`CSZ`), Scratchpads, EP0 STALL recovery, 1-level USB Hub enumeration, live hot-plugging, shared `#![no_std]` HID Report Descriptor parser, and USB `SET_REPORT` LED sync.
+  - **Intel LPSS DesignWare I2C-HID (`i2c_hid.rs`):** PCI `8086` `0x0C:0x80`, PCI D0 wake, LPSS reset release, Linux-compatible `IC_CON` (`0x65`/`0x63`), default Mouse Emulation preservation with PTP (`0x03`) + Selective Reporting (`0x55`/`0x57`/`0x58`) fallback, dual plain + `wInputRegister` polling, and full `[i2c]` diagnostics logged to `/run/boot.log` (`dmesg`).
+  - **16550 UART Auto-Probe & `/run/boot.log` (`serial.rs`, `main.rs`):** Scratch-register (`COM1 + 7`) hardware probe cleanly disables COM1 polling on laptops without a physical serial port, while mirroring every `kprintln!` into `/run/boot.log` for on-screen `dmesg` inspection.
 
 ---
 

@@ -19,7 +19,6 @@ use crate::security;
 use crate::store;
 use crate::zirvfs;
 use crate::zirvnet;
-use core::arch::global_asm;
 use zirvos_abi::status::{KResult, Status};
 use zirvos_abi::syscall::{CHANNEL_MAX_MSG_BYTES, CHANNEL_MAX_MSG_HANDLES};
 use zirvos_abi::{
@@ -48,58 +47,7 @@ pub struct SyscallFrame {
     pub user_rsp: u64,
 }
 
-global_asm!(
-    r#"
-.global zirvos_syscall_entry
-zirvos_syscall_entry:
-    swapgs
-    mov gs:[8], rsp
-    mov rsp, gs:[0]
-
-    push qword ptr gs:[8]
-    push r11
-    push rcx
-    push r15
-    push r14
-    push r13
-    push r12
-    push rbp
-    push rbx
-    push r9
-    push r8
-    push r10
-    push rdx
-    push rsi
-    push rdi
-    push rax
-
-    cld
-    sti
-    mov rdi, rsp
-    call zirvos_syscall_dispatch
-
-    cli
-    pop rax
-    pop rdi
-    pop rsi
-    pop rdx
-    pop r10
-    pop r8
-    pop r9
-    pop rbx
-    pop rbp
-    pop r12
-    pop r13
-    pop r14
-    pop r15
-    pop rcx
-    pop r11
-    pop rsp
-    swapgs
-    sysretq
-"#
-);
-
+// `zirvos_syscall_entry` is assembled from `asm/syscall_context.asm` via NASM.
 extern "C" {
     fn zirvos_syscall_entry();
 }

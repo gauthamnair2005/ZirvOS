@@ -5,7 +5,7 @@
 //!
 //! Uses a fixed zero-allocation ring buffer (safe inside IRQ1 and non-blocking polling).
 
-use crate::arch::{inb, outb};
+use crate::arch::{inb, outb, Timeout};
 use crate::drivers::{self, DriverDomain, DriverInfo};
 use crate::sync::IrqSpinLock;
 use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
@@ -36,15 +36,23 @@ pub fn ps2_present() -> bool {
 }
 
 struct KeyboardState {
-    shift: bool,
-    ctrl: bool,
-    alt: bool,
+    lshift: bool,
+    rshift: bool,
+    lctrl: bool,
+    rctrl: bool,
+    lalt: bool,
+    ralt: bool,
+    super_down: bool,
+    caps_down: bool,
+    num_down: bool,
+    scroll_down: bool,
     caps_lock: bool,
     num_lock: bool,
     scroll_lock: bool,
     extended: bool,
     pause_skip: u8,
     serial_esc: u8, // 0 = normal, 1 = saw ESC (0x1B), 2 = saw CSI '['
+    prev_hid_gui: bool,
     prev_hid_keys: [u8; 6],
     ring: [KeyEvent; RING_CAP],
     head: usize,
@@ -55,21 +63,44 @@ struct KeyboardState {
 impl KeyboardState {
     const fn new() -> Self {
         Self {
-            shift: false,
-            ctrl: false,
-            alt: false,
+            lshift: false,
+            rshift: false,
+            lctrl: false,
+            rctrl: false,
+            lalt: false,
+            ralt: false,
+            super_down: false,
+            caps_down: false,
+            num_down: false,
+            scroll_down: false,
             caps_lock: false,
             num_lock: false,
             scroll_lock: false,
             extended: false,
             pause_skip: 0,
             serial_esc: 0,
+            prev_hid_gui: false,
             prev_hid_keys: [0; 6],
             ring: [EMPTY_KEY; RING_CAP],
             head: 0,
             tail: 0,
             count: 0,
         }
+    }
+
+    #[inline]
+    fn shift(&self) -> bool {
+        self.lshift || self.rshift
+    }
+
+    #[inline]
+    fn ctrl(&self) -> bool {
+        self.lctrl || self.rctrl
+    }
+
+    #[inline]
+    fn alt(&self) -> bool {
+        self.lalt || self.ralt
     }
 
     fn sync_led_flags(&self) {
@@ -89,13 +120,13 @@ impl KeyboardState {
 
     fn modifiers(&self) -> u8 {
         let mut m = 0u8;
-        if self.shift {
+        if self.shift() {
             m |= KeyEvent::MOD_SHIFT;
         }
-        if self.ctrl {
+        if self.ctrl() {
             m |= KeyEvent::MOD_CTRL;
         }
-        if self.alt {
+        if self.alt() {
             m |= KeyEvent::MOD_ALT;
         }
         m
@@ -120,8 +151,8 @@ impl KeyboardState {
     }
 
     fn decode_scancode(&mut self, sc: u8) {
-        // Ignore PS/2 controller protocol responses (ACK, Resend, BAT OK, Error)
-        if matches!(sc, 0x00 | 0xAA | 0xEE | 0xFA | 0xFE | 0xFF) {
+        // Ignore PS/2 protocol bytes (NEVER filter 0xAA — 0xAA is Set-1 Left Shift release!)
+        if matches!(sc, 0x00 | 0xEE | 0xFA | 0xFE | 0xFF) {
             return;
         }
         if self.pause_skip > 0 {
@@ -145,19 +176,41 @@ impl KeyboardState {
         if is_ext {
             if released {
                 if code == 0x1D {
-                    self.ctrl = false;
+                    self.rctrl = false;
                 } else if code == 0x38 {
-                    self.alt = false;
+                    self.ralt = false;
+                } else if code == 0x5B || code == 0x5C {
+                    self.super_down = false;
                 }
                 return;
             }
             let key = match code {
                 0x1D => {
-                    self.ctrl = true;
+                    self.rctrl = true;
                     return;
                 }
                 0x38 => {
-                    self.alt = true;
+                    self.ralt = true;
+                    return;
+                }
+                0x5B | 0x5C => {
+                    if !self.super_down {
+                        self.super_down = true;
+                        self.push(KeyEvent {
+                            code: KeyCode::Super,
+                            modifiers: self.modifiers(),
+                            ascii: 0,
+                        });
+                    }
+                    return;
+                }
+                0x35 => {
+                    // Extended Numpad '/'
+                    self.push(KeyEvent {
+                        code: KeyCode::Char,
+                        modifiers: self.modifiers(),
+                        ascii: b'/',
+                    });
                     return;
                 }
                 0x48 => KeyCode::Up,
@@ -178,36 +231,49 @@ impl KeyboardState {
             return;
         }
 
-        // Modifier & lock keys
+        // Modifier & lock keys (Left/Right tracked separately + repeat guards on locks)
         match code {
-            0x2A | 0x36 => {
-                self.shift = !released;
+            0x2A => {
+                self.lshift = !released;
+                return;
+            }
+            0x36 => {
+                self.rshift = !released;
                 return;
             }
             0x1D => {
-                self.ctrl = !released;
+                self.lctrl = !released;
                 return;
             }
             0x38 => {
-                self.alt = !released;
+                self.lalt = !released;
                 return;
             }
             0x3A => {
-                if !released {
+                if released {
+                    self.caps_down = false;
+                } else if !self.caps_down {
+                    self.caps_down = true;
                     self.caps_lock = !self.caps_lock;
                     self.sync_led_flags();
                 }
                 return;
             }
             0x45 => {
-                if !released {
+                if released {
+                    self.num_down = false;
+                } else if !self.num_down {
+                    self.num_down = true;
                     self.num_lock = !self.num_lock;
                     self.sync_led_flags();
                 }
                 return;
             }
             0x46 => {
-                if !released {
+                if released {
+                    self.scroll_down = false;
+                } else if !self.scroll_down {
+                    self.scroll_down = true;
                     self.scroll_lock = !self.scroll_lock;
                     self.sync_led_flags();
                 }
@@ -226,8 +292,52 @@ impl KeyboardState {
             0x0E => self.push(KeyEvent { code: KeyCode::Backspace, modifiers: mods, ascii: 0 }),
             0x0F => self.push(KeyEvent { code: KeyCode::Tab, modifiers: mods, ascii: 0 }),
             0x1C => self.push(KeyEvent { code: KeyCode::Enter, modifiers: mods, ascii: 0 }),
+            // Numpad cluster (0x47..=0x53): emits digits when NumLock ON, nav keys when NumLock OFF
+            0x4A => self.push(KeyEvent { code: KeyCode::Char, modifiers: mods, ascii: b'-' }),
+            0x4E => self.push(KeyEvent { code: KeyCode::Char, modifiers: mods, ascii: b'+' }),
+            0x47..=0x53 => {
+                if self.num_lock && !self.shift() {
+                    let ch = match code {
+                        0x47 => Some(b'7'),
+                        0x48 => Some(b'8'),
+                        0x49 => Some(b'9'),
+                        0x4B => Some(b'4'),
+                        0x4C => Some(b'5'),
+                        0x4D => Some(b'6'),
+                        0x4F => Some(b'1'),
+                        0x50 => Some(b'2'),
+                        0x51 => Some(b'3'),
+                        0x52 => Some(b'0'),
+                        0x53 => Some(b'.'),
+                        _ => None,
+                    };
+                    if let Some(ascii) = ch {
+                        self.push(KeyEvent { code: KeyCode::Char, modifiers: mods, ascii });
+                    }
+                } else {
+                    let nav = match code {
+                        0x47 => Some(KeyCode::Home),
+                        0x48 => Some(KeyCode::Up),
+                        0x4B => Some(KeyCode::Left),
+                        0x4D => Some(KeyCode::Right),
+                        0x4F => Some(KeyCode::End),
+                        0x50 => Some(KeyCode::Down),
+                        0x53 => Some(KeyCode::Delete),
+                        _ => None,
+                    };
+                    if let Some(kc) = nav {
+                        self.push(KeyEvent { code: kc, modifiers: mods, ascii: 0 });
+                    }
+                }
+            }
+            // ISO 102nd key (`\` / `|` on UK/EU/India laptops)
+            0x56 => self.push(KeyEvent {
+                code: KeyCode::Char,
+                modifiers: mods,
+                ascii: if self.shift() { b'|' } else { b'\\' },
+            }),
             _ => {
-                if let Some(ch) = scancode_to_ascii(code, self.shift, self.caps_lock) {
+                if let Some(ch) = scancode_to_ascii(code, self.shift(), self.caps_lock) {
                     self.push(KeyEvent {
                         code: KeyCode::Char,
                         modifiers: mods,
@@ -240,14 +350,24 @@ impl KeyboardState {
 
     fn decode_hid_boot_report(&mut self, report: &[u8; 8]) {
         let mod_byte = report[0];
-        let ctrl = (mod_byte & 0x11) != 0;
-        let shift = (mod_byte & 0x22) != 0;
-        let alt = (mod_byte & 0x44) != 0;
-        self.ctrl = ctrl;
-        self.shift = shift;
-        self.alt = alt;
+        self.lctrl = (mod_byte & 0x01) != 0;
+        self.lshift = (mod_byte & 0x02) != 0;
+        self.lalt = (mod_byte & 0x04) != 0;
+        self.rctrl = (mod_byte & 0x10) != 0;
+        self.rshift = (mod_byte & 0x20) != 0;
+        self.ralt = (mod_byte & 0x40) != 0;
+        let shift = self.shift();
+        let gui = (mod_byte & 0x88) != 0; // Bit 3 = Left GUI (Super), Bit 7 = Right GUI (Super)
 
         let mods = self.modifiers();
+        if gui && !self.prev_hid_gui {
+            self.push(KeyEvent {
+                code: KeyCode::Super,
+                modifiers: mods,
+                ascii: 0,
+            });
+        }
+        self.prev_hid_gui = gui;
         let keys = &report[2..8];
 
         // Ignore rollover error reports (all 0x01)
@@ -463,7 +583,8 @@ fn hid_usage_to_ascii(usage: u8, shift: bool, caps: bool) -> Option<u8> {
 static KEYBOARD: IrqSpinLock<KeyboardState> = IrqSpinLock::new(KeyboardState::new());
 
 unsafe fn wait_input_clear() -> bool {
-    for _ in 0..20_000 {
+    let dl = Timeout::from_ms(15);
+    while !dl.expired() {
         let st = inb(PS2_STATUS);
         if st == 0xFF {
             return false;
@@ -477,7 +598,8 @@ unsafe fn wait_input_clear() -> bool {
 }
 
 unsafe fn wait_output_ready() -> bool {
-    for _ in 0..20_000 {
+    let dl = Timeout::from_ms(15);
+    while !dl.expired() {
         let st = inb(PS2_STATUS);
         if st == 0xFF {
             return false;
@@ -496,7 +618,8 @@ unsafe fn kbd_send_cmd(byte: u8) -> Option<u8> {
         return None;
     }
     outb(PS2_DATA, byte);
-    for _ in 0..30_000 {
+    let dl = Timeout::from_ms(20);
+    while !dl.expired() {
         let st = inb(PS2_STATUS);
         if st == 0xFF {
             return None;

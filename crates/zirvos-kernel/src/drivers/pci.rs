@@ -3,11 +3,8 @@
 //! Discovers bridges, storage controllers (AHCI/NVMe/IDE), VirtIO devices,
 //! display adapters, network NICs, USB controllers, and audio codecs on boot.
 
-use crate::arch::{inl, outl};
+use crate::arch::hw::{pci_cfg_read32, pci_cfg_write32};
 use crate::drivers::{self, DeviceNode, DriverDomain, DriverInfo};
-
-const PCI_CONFIG_ADDR: u16 = 0xCF8;
-const PCI_CONFIG_DATA: u16 = 0xCFC;
 
 #[inline]
 pub fn pci_read32(bus: u8, slot: u8, func: u8, offset: u8) -> u32 {
@@ -16,10 +13,7 @@ pub fn pci_read32(bus: u8, slot: u8, func: u8, offset: u8) -> u32 {
         | (((slot & 0x1F) as u32) << 11)
         | (((func & 0x07) as u32) << 8)
         | ((offset & 0xFC) as u32);
-    unsafe {
-        outl(PCI_CONFIG_ADDR, addr);
-        inl(PCI_CONFIG_DATA)
-    }
+    pci_cfg_read32(addr)
 }
 
 #[inline]
@@ -29,10 +23,7 @@ pub fn pci_write32(bus: u8, slot: u8, func: u8, offset: u8, value: u32) {
         | (((slot & 0x1F) as u32) << 11)
         | (((func & 0x07) as u32) << 8)
         | ((offset & 0xFC) as u32);
-    unsafe {
-        outl(PCI_CONFIG_ADDR, addr);
-        outl(PCI_CONFIG_DATA, value);
-    }
+    pci_cfg_write32(addr, value);
 }
 
 /// Enable PCI Memory Space (bit 1) and Bus Mastering DMA (bit 2) on a PCI function.
@@ -45,6 +36,32 @@ pub fn enable_bus_master(bus: u8, slot: u8, func: u8) {
 pub fn enable_io_bus_master(bus: u8, slot: u8, func: u8) {
     let cmd = pci_read32(bus, slot, func, 0x04);
     pci_write32(bus, slot, func, 0x04, cmd | 0x07);
+}
+
+/// Wake a PCI function out of D3hot/D2/D1 into power state D0 via PCI PM Capability (Cap ID 0x01).
+pub fn ensure_d0(bus: u8, slot: u8, func: u8) {
+    let status = (pci_read32(bus, slot, func, 0x04) >> 16) as u16;
+    if (status & (1 << 4)) == 0 {
+        return;
+    }
+    let mut cap = (pci_read32(bus, slot, func, 0x34) & 0xFC) as u8;
+    for _ in 0..32 {
+        if cap == 0 || cap < 0x40 || cap == 0xFC {
+            break;
+        }
+        let hdr = pci_read32(bus, slot, func, cap);
+        let cap_id = (hdr & 0xFF) as u8;
+        let next = ((hdr >> 8) & 0xFC) as u8;
+        if cap_id == 0x01 {
+            let pmcsr = pci_read32(bus, slot, func, cap + 4);
+            if (pmcsr & 0x03) != 0 {
+                pci_write32(bus, slot, func, cap + 4, pmcsr & !0x03);
+                crate::arch::busy_wait_ms(12);
+            }
+            break;
+        }
+        cap = next;
+    }
 }
 
 /// Probe the byte size of PCI MMIO BAR `index` (0..=5) via standard write-all-1s mask probe.
@@ -177,11 +194,18 @@ pub fn init() -> usize {
         for slot in 0u8..32 {
             let id0 = pci_read32(bus, slot, 0, 0x00);
             let vendor0 = (id0 & 0xFFFF) as u16;
-            if vendor0 == 0xFFFF || vendor0 == 0x0000 {
+            // On Intel PCH (bus 0, slots 0x14..0x1F such as Serial IO I2C 00:15.x / 00:19.x),
+            // BIOS often hides Function 0 while leaving Function 1..3 enabled (e.g., touchpad on 00:15.1).
+            let force_multifunc = bus == 0 && (0x14..=0x1F).contains(&slot);
+            if (vendor0 == 0xFFFF || vendor0 == 0x0000) && !force_multifunc {
                 continue;
             }
-            let header_type = ((pci_read32(bus, slot, 0, 0x0C) >> 16) & 0xFF) as u8;
-            let max_func = if (header_type & 0x80) != 0 { 8 } else { 1 };
+            let max_func = if force_multifunc {
+                8
+            } else {
+                let header_type = ((pci_read32(bus, slot, 0, 0x0C) >> 16) & 0xFF) as u8;
+                if (header_type & 0x80) != 0 { 8 } else { 1 }
+            };
 
             for func in 0u8..max_func {
                 let id = pci_read32(bus, slot, func, 0x00);

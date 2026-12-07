@@ -12,7 +12,8 @@ param(
     [ValidateSet("auto", "whpx", "tcg")]
     [string]$Accel = "auto",
     [string]$OvmfCode = "",
-    [string]$RustRoot = "D:\Rust"
+    [string]$RustRoot = "D:\Rust",
+    [string]$NasmRoot = "D:\nasm"
 )
 
 $ErrorActionPreference = "Stop"
@@ -21,6 +22,10 @@ if (Test-Path "$RustRoot\.cargo\bin\cargo.exe") {
     $env:RUSTUP_HOME = "$RustRoot\.rustup"
     $env:CARGO_HOME  = "$RustRoot\.cargo"
     $env:PATH        = "$RustRoot\.cargo\bin;$env:PATH"
+}
+if (Test-Path "$NasmRoot\nasm.exe") {
+    $env:NASM = "$NasmRoot\nasm.exe"
+    $env:PATH = "$NasmRoot;$env:PATH"
 }
 
 $RepoRoot = (Resolve-Path "$PSScriptRoot\..").Path

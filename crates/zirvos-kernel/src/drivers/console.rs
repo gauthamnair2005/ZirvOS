@@ -4,7 +4,7 @@
 
 use alloc::vec;
 use alloc::vec::Vec;
-use crate::arch::inb;
+use crate::arch::{hw, inb};
 use crate::mm::phys_to_virt;
 use crate::object::vmo::Vmo;
 use crate::sync::SpinLock;
@@ -202,7 +202,11 @@ impl FramebufferConsole {
             return;
         }
         unsafe {
-            core::ptr::copy_nonoverlapping(self.backbuf.as_ptr(), self.ptr, self.backbuf.len());
+            hw::fb_copy_wc(
+                self.ptr as *mut u8,
+                self.backbuf.as_ptr() as *const u8,
+                self.backbuf.len() * 4,
+            );
         }
     }
 
@@ -216,10 +220,8 @@ impl FramebufferConsole {
         } else {
             for y in 0..self.height {
                 let row_off = (y * self.stride) as usize;
-                for x in 0..self.width {
-                    unsafe {
-                        core::ptr::write_volatile(self.ptr.add(row_off + x as usize), self.bg);
-                    }
+                unsafe {
+                    hw::fb_fill32_wc(self.ptr.add(row_off), self.bg, self.width as usize);
                 }
             }
         }
@@ -479,6 +481,10 @@ fn wait_vga_vsync() {
     if !VSYNC_ENABLED.load(Ordering::Relaxed) {
         return;
     }
+    // Prefer real Intel Display Engine hardware VBlank frame counter when available
+    if crate::drivers::intel_gpu::wait_vblank() {
+        return;
+    }
     unsafe {
         if inb(0x3DA) == 0xFF {
             return; // No legacy VGA status port on pure UEFI / Intel iGPU hardware
@@ -572,15 +578,10 @@ pub fn present_vmo(
             let pixels = chunk_bytes >> 2;
 
             if fast_copy {
-                // 64-bit paired-pixel burst copy (2x fewer VRAM write transactions)
-                let qwords = pixels >> 1;
+                // Non-temporal 64-byte MOVNTI + SFENCE Write-Combining VRAM burst transfer
+                // (zero XMM clobbering, zero CPU cache pollution on Intel UHD / AMD / GOP VRAM)
                 unsafe {
-                    if qwords > 0 {
-                        core::ptr::copy_nonoverlapping(src_ptr as *const u64, dst_ptr as *mut u64, qwords);
-                    }
-                    if (pixels & 1) != 0 {
-                        *dst_ptr.add(pixels - 1) = *src_ptr.add(pixels - 1);
-                    }
+                    hw::fb_copy_wc(dst_ptr as *mut u8, src_ptr as *const u8, chunk_bytes);
                 }
             } else {
                 for i in 0..pixels {

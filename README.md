@@ -14,8 +14,8 @@
 [![Target](https://img.shields.io/badge/Arch-x86__64%20UEFI-0f294a?style=flat-square&logo=intel&logoColor=white)](#architecture--data-flow)
 [![Downloads](https://img.shields.io/github/downloads/gauthamnair2005/ZirvOS/total?style=flat-square&color=047857)](https://github.com/gauthamnair2005/ZirvOS/releases)
 
-**A modern, non-POSIX, capability-based hybrid x86_64 operating system written from scratch in 100% pure Rust**  
-*Zero external crates · Zero C code · Crystal Glass UI &amp; ZirvSDK · ZirvFS v2.0 AEAD + exFAT + RAM tmpfs · Real TCP/IP Networking*
+**A modern, non-POSIX, capability-based hybrid x86_64 operating system written from scratch in pure Rust &amp; x86_64 NASM assembly**  
+*Zero external crates · Zero C code · Native x86_64 ASM Core · Intel 10th-Gen+ iGPU Crystal Glass · Clipboard Manager &amp; Tab Navigation · ZirvFS v2.0 AEAD + exFAT + RAM tmpfs · Real TCP/IP*
 
 [Official Website](https://gauthamnair2005.github.io/ZirvOS/) · [Web Docs](https://gauthamnair2005.github.io/ZirvOS/docs.html) · [GitHub Wiki](https://github.com/gauthamnair2005/ZirvOS/wiki) · [ZirvSDK Guide](docs/zirvsdk-guide.md) · [Security Policy](SECURITY.md) · [Architecture](#architecture--data-flow) · [Telemetry](#live-build-telemetry) · [Quick Start](#quick-start) · [Releases](#automated-releases--changelog)
 
@@ -73,11 +73,11 @@ flowchart LR
 | Binary | Target | Subsystem | Release Size |
 | :--- | :--- | :--- | ---: |
 | `BOOTX64.EFI` | `x86_64-unknown-uefi` | Pure-Rust UEFI Bootloader (64 TiB 1G/2M Paging) | **11.5 KiB** |
-| `ZIRVIUM.ELF` | `x86_64-unknown-none` | Zirvium Hybrid Kernel · ZirvNet v1.0 · Drivers | **682.1 KiB** |
+| `ZIRVIUM.ELF` | `x86_64-unknown-none` | Zirvium Hybrid Kernel · ZirvNet v1.0 · Drivers | **735.8 KiB** |
 | `INIT.ELF` | `x86_64-unknown-none` | Ring-3 Capability & IPC Bootstrap Verifier | **29.4 KiB** |
-| `ZIRVSHELL.ELF` | `x86_64-unknown-none` | Standalone Non-POSIX Structured Pipe Shell | **244.8 KiB** |
-| `ZIRVUI.ELF` | `x86_64-unknown-none` | ZirvUI Desktop · ZirvFlux · Zirv3D v2.0 · Games | **1158.8 KiB** |
-| **Total OS** | **5 Binaries (`v0.8.0`)** | **`114` `.rs` files · `56,365` LOC · `0` external crates** | **2.08 MiB** |
+| `ZIRVSHELL.ELF` | `x86_64-unknown-none` | Standalone Non-POSIX Structured Pipe Shell | **244.7 KiB** |
+| `ZIRVUI.ELF` | `x86_64-unknown-none` | ZirvUI Desktop · ZirvFlux · Zirv3D v2.0 · Games | **1,196.2 KiB** |
+| **Total OS** | **5 Binaries (`v0.8.0`)** | **`119` `.rs` files · `59,935` LOC · `0` external crates** | **2.17 MiB** |
 
 > ⚡ **Latest Automated Build:** [`v0.8.0`](https://github.com/gauthamnair2005/ZirvOS/releases/tag/v0.8.0) · Commit `36e9820` · Synced `2026-12-07` · [Download UEFI Disk Image & ESP Zip](https://github.com/gauthamnair2005/ZirvOS/releases/latest)
 <!-- ZIRVOS:LIVE_TELEMETRY_END -->
@@ -92,7 +92,8 @@ Select any subsystem below to inspect its technical specifications.
 <summary><b>ZirvFlux Crystal Glass, ZirvSDK &amp; ZirvUI Workstation (`v0.7.0`)</b> — Centralized UI Engine, Live Resize, Scenic Landscapes &amp; 12 Apps</summary>
 
 - **Centralized File-Governed UI (`/etc/ui/theme.conf` + `crates/zirv-sdk`):** Every core app and third-party **ZirvSDK** app declares only content and semantic intent (`Tone`, `ButtonKind`) using single-source `Ui::hit_test` + `Ui::render`. ZirvOS centrally governs spacing, button sizes, glass strength, animations, and theme colors — press `Alt+R` to hot-reload live overrides from `/tmp/ui-theme.conf`.
-- **Crystal Glass (`ZirvGlass`) Compositor &amp; Live Windowing:** Smooth anti-aliased rounded corners, pure transparent frosted glass on titlebars, outer window frames, taskbar, Start menu, and popups with minor white shine streaks and dynamic feathered white title glows, paired with calmer semi-frosted app content surfaces, a circular **Crystal Start Orb** on the taskbar, 60 FPS integer cubic ease-out animations, **live 8-way edge &amp; corner window resizing** with dynamic resize cursors, and a connected 3-button **Minimize | Maximize/Restore | Close** titlebar pill (plus double-click titlebar, drag-to-unmaximize, and `Alt+X`).
+- **Crystal Glass (`ZirvGlass`) Compositor &amp; Live Windowing:** Smooth anti-aliased rounded corners, pure transparent frosted glass on titlebars, outer window frames, taskbar, Start menu, and popups with minor white shine streaks and dynamic feathered white title glows, paired with calmer semi-frosted app content surfaces, a circular **Crystal Start Orb** on the taskbar (toggled via the **Windows / Super** key or `Esc`), 60 FPS integer cubic ease-out animations, **live 8-way edge &amp; corner window resizing** with dynamic resize cursors, and a connected 3-button **Minimize | Maximize/Restore | Close** titlebar pill (plus double-click titlebar, drag-to-unmaximize, and `Alt+X`).
+- **Universal Keyboard `Tab` Navigation &amp; System-Wide Clipboard Manager:** Full keyboard-only desktop operation with luminous 2px focus rings (`Tab` / `Shift+Tab` / `Enter` across Desktop icons, Start Menu, and every **ZirvSDK** app); system-wide `Ctrl+C`, `Ctrl+X`, `Ctrl+V`, and `Ctrl+A` across **Notes**, **Terminal**, **Calculator**, and **Unit Converter**, plus a floating 8-slot Crystal Glass **Clipboard Manager** popup (`Alt+V` or `Ctrl+Shift+V`).
 - **Pure-Black Boot Splash &amp; Dual-Orbital Buffer Progress Circle:** Seamless pitch-black `#000000` early-kernel and Ring-3 handoff featuring the sculpted geometric **ZirvOS Tri-Facet Crystal Core** emblem and signature dual-orbital buffer circle.
 - **9 Curated Procedural Wallpapers (Light &amp; Dark Adaptive):** Includes 4 crisp **native-HD scenic natural landscapes** (**Pine Forest**, **River Valley**, **Lush Meadow**, **Alpine Lake** with true mirrored reflections) alongside **Crystal Prism**, **Aurora Veil**, **Sunset Horizon**, **Amethyst Silk**, and **Obsidian Wave** — switchable live via **Settings → Personalize** or `Alt+W`.
 - **12 Everyday Apps &amp; 8-Title Game Library:** **Files**, **Security**, **Settings**, **Task Manager**, **Notes**, **Calculator**, **Clock &amp; Stopwatch**, **Calendar**, **Unit Converter**, **Paint Studio**, **Terminal**, and **Games** (*Neon Velocity 3D*, *Theft Run 3D*, *Neon Snake*, *Brick Breaker*, *Prism Blocks*, *Crystal 2048*, *Cyber Pong*, *Mine Sweeper*).
@@ -100,11 +101,12 @@ Select any subsystem below to inspect its technical specifications.
 </details>
 
 <details>
-<summary><b>Zirvium Kernel v0.7</b> — 64 TiB Memory, SMP, SMAP/SMEP/UMIP, Bare-Metal USB xHCI &amp; I2C-HID</summary>
+<summary><b>Zirvium Kernel v0.7</b> — 64 TiB Memory, Native x86_64 NASM Core, Intel 10th-Gen+ iGPU, SMP &amp; Bare-Metal Input</summary>
 
 - **Uncapped 64 TiB Memory Architecture:** 4-level x86_64 Higher-Half Direct Map (`HHDM_BASE = 0xFFFF_8000_0000_0000`) with `1 GiB` (`PDPE1GB`) / `2 MiB` huge pages, dedicated Uncacheable (`UC`) MMIO arena (`PML4[506]`), dedicated PAT Write-Combining GPU VRAM alias (`PML4[508]`), and dynamic kernel heap across `61 TiB`.
-- **Multi-Core SMP &amp; Hardware Isolation:** ACPI MADT discovery (xAPIC-UC &amp; x2APIC MSRs), pure-Rust `INIT-SIPI-SIPI` AP bring-up, `250 Hz` LAPIC preemption, `CR4.SMEP`, `CR4.SMAP` (`STAC`/`CLAC` usercopy), `CR4.UMIP`, `EFER.NXE`, and Ring-0 Security Audit Ring.
-- **Bare-Metal &amp; Virtual Hardware Drivers:** PCI/PCIe enumerator, **USB 3.x xHCI + HID Boot** (keyboards &amp; mice with `USBLEGSUP` handoff), **Intel LPSS DesignWare I2C-HID** precision touchpads, **PS/2 8042** + VirtIO Tablet, **Intel HDA Audio**, **AHCI 1.x SATA DMA**, **VirtIO-GPU 1.0** + Bochs VBE + UEFI GOP, COM1 auto-probe UART, CMOS RTC, and ACPI Power.
+- **5 Native x86_64 NASM Assembly Core Modules (`crates/zirvos-kernel/asm/`):** Hand-written ELF64 assembly (`-Werror`, linked via `build.rs`) for SMAP-safe IDT/ISR trap stubs (`isr_trap.asm`), hardened `SYSCALL`/`o64 sysret` + `fxsave64`/`fxrstor64` context switching (`syscall_context.asm`), real-to-long-mode SMP AP wakeup (`ap_trampoline.asm`), fenced MMIO/DMA/`clflush`/atomic-PCI/TSC primitives (`hw_io.asm`), and a non-temporal `movnti` + `sfence` Write-Combining VRAM blitter (`fb_blit.asm`).
+- **Native Intel 10th-Gen+ iGPU Driver (`intel_gpu.rs`):** Detects Intel Gen9.5 / Gen11 / Gen12 / Xe integrated GPUs (including **Comet Lake-U UHD 610 GT1**), reads PCI `GGC (0x50)` stolen VRAM + UMA floor to enable full **Crystal Glass** transparency on bare metal, configures PAT-WC VRAM, adds `PIPE_FRMCOUNT` hardware VBlank sync, and drives eDP PWM panel backlight.
+- **Bare-Metal Input &amp; Platform Drivers:** Calibrated TSC microsecond/millisecond deadlines, **USB 3.x xHCI + HID** (1-level USB Hubs, live hot-plugging, shared `hid_parse.rs` report descriptor parser, `USBLEGSUP` BIOS handoff), **Intel LPSS DesignWare I2C-HID** touchpads (Mouse Emulation + PTP Selective Reporting + dual polling), hardened **PS/2 8042** keyboard/mouse (independent L/R modifiers, clean `0xAA` Left Shift release, lock repeat guards, full Numpad/ISO keys, `0xFF` touchpad reset recovery), **Intel HDA Audio**, **AHCI 1.x SATA DMA**, **VirtIO-GPU 1.0** + Bochs VBE + UEFI GOP, COM1 auto-probe UART, CMOS RTC, and `/run/boot.log` (`dmesg`).
 
 </details>
 
@@ -151,7 +153,7 @@ Select any subsystem below to inspect its technical specifications.
 
 | Category | Commands |
 | :--- | :--- |
-| **System &amp; Hardware** | `sys`, `dev`, `gpu`, `mouse`, `disk`, `cap`, `pipe` |
+| **System &amp; Hardware** | `sys`, `dmesg`, `dev`, `gpu`, `mouse`, `disk`, `cap`, `pipe` |
 | **ZirvNet Networking** | `net info`, `net dhcp`, `net release`, `arp`, `route`, `ping <host>`, `dns <host>`, `tcpping <host> <port>`, `http <host>` |
 | **ZirvFS &amp; Disk Admin** | `mkfs.zirvfs`, `mkfs.fat32`, `format`, `part init\|list\|add`, `lsblk`, `blkid`, `df`, `mount`, `umount`, `fsck`, `wipefs`, `disk bench`, `fs info\|ls\|cat\|write\|commit\|branch\|checkout\|rollback\|scrub\|corrupt\|wear\|io\|mode\|redundancy` |
 | **Object Store** | `store ls`, `store read <key>`, `store write <key> <val>` |
@@ -185,8 +187,9 @@ Select any subsystem below to inspect its technical specifications.
 <summary><b>Linux / macOS (Bash + QEMU)</b></summary>
 
 ```bash
-# Install Rust targets (stable toolchain, zero external crates)
+# Install Rust targets + NASM (stable toolchain, zero external crates)
 rustup target add x86_64-unknown-uefi x86_64-unknown-none
+# On Debian/Ubuntu: sudo apt install nasm dosfstools mtools zip
 
 # Build & package bootable FAT32 UEFI image + ESP zip into build/dist/
 ./scripts/build-ci.sh dev release

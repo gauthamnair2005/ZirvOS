@@ -10,7 +10,9 @@
 
 use alloc::vec::Vec;
 use crate::arch::{inw, outw};
-use crate::drivers::{self, console, mouse, pci, virtio_gpu, DeviceNode, DriverDomain, DriverInfo};
+use crate::drivers::{
+    self, console, intel_gpu, mouse, pci, virtio_gpu, DeviceNode, DriverDomain, DriverInfo,
+};
 use crate::mm;
 use crate::sync::IrqSpinLock;
 use zirvos_abi::status::{KResult, Status};
@@ -129,12 +131,7 @@ fn identify_gpu(dev: &DeviceNode, has_vbe: bool, virgl_3d: bool, virtio_2d: bool
         (0x1B36, 0x0100) => ("RedHat QXL Display", "qxl-fb", 1),
         (0x15AD, 0x0405) => ("VMware SVGA II", "svga-fb", 1),
         (0x8086, did) => {
-            let name = match did & 0xFF00 {
-                0x9A00 | 0x4600 | 0xA700 => "Intel Iris Xe iGPU",
-                0x7D00 | 0x6400 | 0xE200 => "Intel Arc iGPU",
-                0x3E00 | 0x9B00 | 0x5900 => "Intel UHD iGPU",
-                _ => "Intel Integrated Graphics",
-            };
+            let (name, _, _) = intel_gpu::identify_intel_id(did);
             (name, "intel-igpu-uma", 4)
         }
         (0x1002, did) => {
@@ -160,6 +157,11 @@ pub fn init(fb: &FramebufferInfo, double_buffered: bool) -> GpuInfo {
     let vgpu = virtio_gpu::init(fb.width, fb.height);
     let has_vbe = !vgpu.scanout_bound && fb.phys_base != 0 && probe_vbe_dispi();
 
+    // 1B. Bring up native Intel 10th-Gen+ iGPU driver (UHD 610 GT1 / UHD 620 / Iris Xe / Arc)
+    let igpu_intel = gpu_dev
+        .filter(|d| d.vendor_id == 0x8086)
+        .map(intel_gpu::init);
+
     let (adapter_name, driver_name, gpu_class, vid, did) = if let Some(d) = gpu_dev {
         let (an, dn, gc) = identify_gpu(d, has_vbe, vgpu.virgl_3d, vgpu.active);
         (an, dn, gc, d.vendor_id, d.device_id)
@@ -167,22 +169,31 @@ pub fn init(fb: &FramebufferInfo, double_buffered: bool) -> GpuInfo {
         ("UEFI GOP Linear Framebuffer", "gop-fbcon", 0, 0, 0)
     };
 
-    // 2. Probe real hardware PCI BAR0 video memory aperture size
-    let bar0_vram = if let Some(d) = gpu_dev {
-        pci::probe_bar_size(d.bus, d.slot, d.func, 0)
+    // 2. Probe real hardware VRAM / UMA aperture size
+    //    CRITICAL: On Intel iGPUs, BAR0 is the 16 MiB GTTMMADR register block (NOT VRAM!),
+    //    and probing BAR0 disables PCI_CMD.MEM on the live display! Use Intel GGC stolen VRAM
+    //    + 256 MiB UMA GMADR floor instead.
+    let effective_vram = if let Some(ref ig) = igpu_intel {
+        ig.stolen_vram_bytes.max(256 * 1024 * 1024).max(fb.size)
     } else {
-        0
+        let bar_vram = if let Some(d) = gpu_dev {
+            pci::probe_bar_size(d.bus, d.slot, d.func, 0)
+        } else {
+            0
+        };
+        bar_vram
+            .max(fb.size)
+            .max(if has_vbe || vgpu.active { 32 * 1024 * 1024 } else { 0 })
     };
-    let effective_vram = bar0_vram
-        .max(fb.size)
-        .max(if has_vbe || vgpu.active { 32 * 1024 * 1024 } else { 0 });
 
     // 3. Upgrade linear framebuffer to hardware PAT Write-Combining (WC) or VirtIO-GPU DMA scanout
+    //    Map only the active framebuffer window (clamped 16..64 MiB) so page-table setup stays instant.
     let mut pat_wc_ok = false;
     if vgpu.scanout_bound && !vgpu.fb_virt.is_null() {
         console::upgrade_framebuffer_ptr(core::ptr::null_mut(), vgpu.fb_virt, vgpu.width, vgpu.height);
     } else if fb.phys_base != 0 {
-        if let Some(wc_virt) = mm::map_vram_wc(fb.phys_base, effective_vram.max(fb.size)) {
+        let wc_map_bytes = fb.size.max(16 * 1024 * 1024).min(64 * 1024 * 1024);
+        if let Some(wc_virt) = mm::map_vram_wc(fb.phys_base, wc_map_bytes) {
             console::upgrade_framebuffer_ptr(wc_virt as *mut u32, core::ptr::null_mut(), 0, 0);
             pat_wc_ok = true;
         }
@@ -223,8 +234,10 @@ pub fn init(fb: &FramebufferInfo, double_buffered: bool) -> GpuInfo {
         accel_flags |= GpuAccelFlags::HW_MODESET;
     }
 
-    let transparency_ok =
-        (fb.phys_base != 0 || vgpu.scanout_bound) && double_buffered && effective_vram >= 32 * 1024 * 1024;
+    // Enable full Crystal Glass transparency on every double-buffered GPU / Intel & AMD UMA iGPU
+    // (previously blocked on Intel iGPUs because BAR0 GTTMMADR is 16 MiB, below the old 32 MiB check!)
+    let transparency_ok = (fb.phys_base != 0 || vgpu.scanout_bound)
+        && (double_buffered || is_igpu_uma || pat_wc_ok);
 
     let mut modes = Vec::new();
     if has_vbe {
@@ -250,6 +263,8 @@ pub fn init(fb: &FramebufferInfo, double_buffered: bool) -> GpuInfo {
 
     let compute_units = if vgpu.virgl_3d {
         16
+    } else if let Some(ref ig) = igpu_intel {
+        ig.eu_count
     } else if is_igpu_uma {
         24
     } else {
@@ -423,7 +438,13 @@ pub fn set_mode(
     if brightness_pct > 0 {
         let clamped = brightness_pct.clamp(20, 100) as u8;
         st.info.brightness_pct = clamped;
-        console::set_brightness(clamped);
+        // Drive real Intel eDP hardware backlight PWM when present (keeping fast MOVNTI blits at 100%),
+        // else fall back to software framebuffer brightness scaling.
+        if intel_gpu::set_backlight_pct(clamped) {
+            console::set_brightness(100);
+        } else {
+            console::set_brightness(clamped);
+        }
     }
 
     Ok(st.info)

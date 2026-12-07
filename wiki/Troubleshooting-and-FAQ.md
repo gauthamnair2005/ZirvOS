@@ -16,10 +16,11 @@
 - `sata0` is the live UEFI Boot ESP protected by ZirvFS's `guard_boot_esp()`.
 - Attach a secondary virtual/physical SATA drive (`sata1`) for formatting experiments, or explicitly pass `--force` if you intend to wipe the boot medium.
 
-### Bare-metal laptop keyboard, touchpad, or desktop heartbeat check
+### Bare-metal laptop keyboard, touchpad, Intel iGPU transparency & heartbeat check
 - Watch the **bottom-right taskbar clock (`HH:MM:SS`)** — live ticking seconds confirm the 250 Hz LAPIC timer, RTC, and ZirvUI event loop are active.
-- Press **`Alt + T`** to open Terminal directly from the keyboard, or **`Caps Lock`** to test physical PS/2 (`0xED`) / USB HID (`SET_REPORT`) LED control.
-- On 7th–14th Gen Intel laptops with Precision Touchpads, ZirvOS probes Intel LPSS DesignWare I2C (`intel-i2c-hid`) automatically; external wired/wireless USB mice and keyboards are supported via the pure-Rust **USB 3.x xHCI** driver (`xhci-usb-hid`).
+- Press the **`Windows` / `Super`** key to toggle the Start Menu, **`Tab` / `Shift + Tab` + `Enter`** to navigate any icon, Start Menu tile, or ZirvSDK app without a mouse, **`Alt + T`** to open Terminal, **`Alt + V`** for the Clipboard Manager, or **`Caps Lock`** to verify PS/2 (`0xED`) / USB HID LEDs.
+- **Intel 10th-Gen+ iGPU Transparency:** ZirvOS includes a native Intel iGPU driver (`intel_gpu.rs`) that reads PCI `GGC (0x50)` stolen VRAM (e.g., Comet Lake-U UHD 610 GT1) so Crystal Glass transparency works automatically on bare-metal laptops.
+- **Touchpad / USB Mouse Diagnostics:** On 7th–14th Gen Intel laptops, ZirvOS probes Intel LPSS DesignWare I2C (`intel-i2c-hid`), PS/2 AUX (`ps2-mouse`, with `0xFF` touchpad reset recovery), and USB 3.x xHCI + Hubs (`xhci-usb-hid`). Open Terminal (`Alt + T`) and run `dmesg | filter i2c`, `dmesg | filter ps2`, and `dev list` to inspect live hardware probe output from `/run/boot.log`.
 - Laptops without a physical COM1 serial port are automatically detected via the 16550 scratch register (`COM1 + 7`), preventing floating-port `0xFF` poll loops.
 
 ### How do I switch between Light Mode and Dark Mode quickly?

@@ -69,11 +69,16 @@ enum UiBackend<'a> {
         py: i32,
         hit: Option<WidgetId>,
     },
+    CollectFocus {
+        ids: [WidgetId; 64],
+        count: usize,
+    },
 }
 
 /// Declarative UI surface passed to every app's `view(&self, ui: &mut Ui)` method.
 pub struct Ui<'a> {
     backend: UiBackend<'a>,
+    focused: Option<WidgetId>,
     style: UiStyleSpec,
     x: i32,
     y: i32,
@@ -89,9 +94,25 @@ impl<'a> Ui<'a> {
         hovered: Option<WidgetId>,
         build: impl FnOnce(&mut Ui),
     ) {
+        Self::render_with_focus(comp, bounds, hovered, None, build);
+    }
+
+    /// Render a declarative `view` closure with an optional keyboard-focused `WidgetId` highlight ring.
+    pub fn render_with_focus(
+        comp: &'a mut FluxCompositor,
+        bounds: Rect,
+        hovered: Option<WidgetId>,
+        focused: Option<WidgetId>,
+        build: impl FnOnce(&mut Ui),
+    ) {
         let style = *comp.style();
+        let effective_hover = hovered.or(focused);
         let mut ui = Ui {
-            backend: UiBackend::Render { comp, hovered },
+            backend: UiBackend::Render {
+                comp,
+                hovered: effective_hover,
+            },
+            focused,
             style,
             x: bounds.x,
             y: bounds.y,
@@ -112,6 +133,7 @@ impl<'a> Ui<'a> {
     ) -> Option<WidgetId> {
         let mut ui = Ui {
             backend: UiBackend::HitTest { px, py, hit: None },
+            focused: None,
             style: *style,
             x: bounds.x,
             y: bounds.y,
@@ -121,7 +143,32 @@ impl<'a> Ui<'a> {
         build(&mut ui);
         match ui.backend {
             UiBackend::HitTest { hit, .. } => hit,
-            UiBackend::Render { .. } => None,
+            _ => None,
+        }
+    }
+
+    /// Collect all interactive `WidgetId`s emitted by `view` in exact visual tab order.
+    pub fn collect_focusables(
+        style: &UiStyleSpec,
+        bounds: Rect,
+        build: impl FnOnce(&mut Ui),
+    ) -> ([WidgetId; 64], usize) {
+        let mut ui = Ui {
+            backend: UiBackend::CollectFocus {
+                ids: [WidgetId(0); 64],
+                count: 0,
+            },
+            focused: None,
+            style: *style,
+            x: bounds.x,
+            y: bounds.y,
+            w: bounds.w.max(0),
+            bottom: bounds.y + bounds.h.max(0),
+        };
+        build(&mut ui);
+        match ui.backend {
+            UiBackend::CollectFocus { ids, count } => (ids, count),
+            _ => ([WidgetId(0); 64], 0),
         }
     }
 
@@ -146,9 +193,41 @@ impl<'a> Ui<'a> {
     }
 
     fn register_hit(&mut self, id: WidgetId, rect: Rect) {
-        if let UiBackend::HitTest { px, py, ref mut hit } = self.backend {
-            if rect.contains(px, py) {
-                *hit = Some(id);
+        match self.backend {
+            UiBackend::HitTest { px, py, ref mut hit } => {
+                if rect.contains(px, py) {
+                    *hit = Some(id);
+                }
+            }
+            UiBackend::CollectFocus { ref mut ids, ref mut count } => {
+                if *count < ids.len() && (*count == 0 || ids[*count - 1] != id) {
+                    ids[*count] = id;
+                    *count += 1;
+                }
+            }
+            UiBackend::Render { ref mut comp, .. } => {
+                if self.focused == Some(id) {
+                    let pal = comp.palette();
+                    // Crisp 2px luminous Crystal Glass keyboard focus ring
+                    comp.stroke_rounded_rect_r(
+                        rect.x - 2,
+                        rect.y - 2,
+                        rect.w + 4,
+                        rect.h + 4,
+                        8,
+                        pal.accent,
+                        245,
+                    );
+                    comp.stroke_rounded_rect_r(
+                        rect.x - 1,
+                        rect.y - 1,
+                        rect.w + 2,
+                        rect.h + 2,
+                        7,
+                        0xFFFFFF,
+                        175,
+                    );
+                }
             }
         }
     }

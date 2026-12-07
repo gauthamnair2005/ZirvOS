@@ -4,7 +4,7 @@
 //! - Intel Serial IO DesignWare I2C + HID-over-I2C Precision Touchpad (modern Intel laptops)
 //! - PS/2 8042 IntelliMouse (safe non-destructive probe + IRQ12 + hybrid 8042 polling)
 
-use crate::arch::{inb, outb};
+use crate::arch::{inb, outb, Timeout};
 use crate::drivers::{self, keyboard, virtio_input, DriverDomain, DriverInfo};
 use crate::sync::IrqSpinLock;
 use zirvos_abi::MouseState;
@@ -99,7 +99,8 @@ impl MouseInner {
 static MOUSE: IrqSpinLock<MouseInner> = IrqSpinLock::new(MouseInner::new());
 
 unsafe fn wait_write() -> bool {
-    for _ in 0..30_000 {
+    let dl = Timeout::from_ms(25);
+    while !dl.expired() {
         let st = inb(PS2_STATUS);
         if st == 0xFF {
             return false;
@@ -113,7 +114,8 @@ unsafe fn wait_write() -> bool {
 }
 
 unsafe fn wait_read() -> bool {
-    for _ in 0..30_000 {
+    let dl = Timeout::from_ms(25);
+    while !dl.expired() {
         let st = inb(PS2_STATUS);
         if st == 0xFF {
             return false;
@@ -127,7 +129,8 @@ unsafe fn wait_read() -> bool {
 }
 
 unsafe fn wait_aux_read() -> Option<u8> {
-    for _ in 0..30_000 {
+    let dl = Timeout::from_ms(25);
+    while !dl.expired() {
         let st = inb(PS2_STATUS);
         if st == 0xFF {
             return None;
@@ -153,7 +156,14 @@ unsafe fn mouse_cmd(cmd: u8) -> Option<u8> {
         return None;
     }
     outb(PS2_DATA, cmd);
-    wait_aux_read()
+    // Allow skipping up to 2 stale BAT bytes (0xAA/0x00) if a laptop EC just woke Port 2
+    for _ in 0..3 {
+        let b = wait_aux_read()?;
+        if b == 0xFA || b == 0xFE {
+            return Some(b);
+        }
+    }
+    None
 }
 
 unsafe fn set_sample_rate(rate: u8) {
@@ -230,6 +240,15 @@ pub fn init(screen_w: u32, screen_h: u32) -> bool {
     let mut has_wheel = false;
     if keyboard::ps2_present() {
         keyboard::with_ps2_io_lock(|| unsafe {
+            // Drain any stale bytes sitting in the 8042 output buffer before probing Port 2
+            for _ in 0..32 {
+                let st = inb(PS2_STATUS);
+                if st == 0xFF || (st & 0x01) == 0 {
+                    break;
+                }
+                let _ = inb(PS2_DATA);
+            }
+
             if wait_write() {
                 outb(PS2_CMD, 0xA8); // Enable auxiliary PS/2 port
             }
@@ -250,9 +269,29 @@ pub fn init(screen_w: u32, screen_h: u32) -> bool {
                 }
             }
 
-            // Probe Port 2 presence with a single Set Defaults (0xF6) command:
-            // Only proceed if a real PS/2 mouse / PS/2 touchpad emulation replies 0xFA ACK!
-            if mouse_cmd(0xF6) == Some(0xFA) {
+            // Probe Port 2 presence:
+            // 1) Set Defaults (0xF6)
+            // 2) Fallback: Full PS/2 Reset (0xFF -> wait 0xFA + BAT 0xAA 0x00) to recover
+            //    Synaptics/ELAN PS/2 touchpads left in 6-byte mode by firmware!
+            // 3) Direct Enable Streaming (0xF4)
+            let ack = mouse_cmd(0xF6) == Some(0xFA)
+                || {
+                    if mouse_cmd(0xFF) == Some(0xFA) {
+                        // Wait up to 350 ms for BAT OK (0xAA) + Device ID (0x00)
+                        let bat_dl = Timeout::from_ms(350);
+                        while !bat_dl.expired() {
+                            if wait_aux_read() == Some(0xAA) {
+                                let _ = wait_aux_read(); // Device ID 0x00
+                                break;
+                            }
+                        }
+                        mouse_cmd(0xF6) == Some(0xFA)
+                    } else {
+                        false
+                    }
+                }
+                || mouse_cmd(0xF4) == Some(0xFA);
+            if ack {
                 ps2_mouse_ok = true;
                 // Magic IntelliMouse scroll-wheel activation sequence: 200, 100, 80 -> Get ID (0xF2)
                 set_sample_rate(200);
@@ -307,6 +346,12 @@ pub fn init(screen_w: u32, screen_h: u32) -> bool {
         m.has_wheel = has_wheel;
         m.packet_len = if has_wheel { 4 } else { 3 };
     }
+
+    crate::kprintln!(
+        "[ps2]  AUX Port 2 mouse/touchpad={} (wheel={})",
+        ps2_mouse_ok,
+        has_wheel
+    );
 
     drivers::register(DriverInfo {
         name: if has_wheel { "ps2-intellimouse" } else { "ps2-mouse" },

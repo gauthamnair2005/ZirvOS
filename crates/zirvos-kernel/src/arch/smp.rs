@@ -7,9 +7,8 @@
 use alloc::boxed::Box;
 use alloc::vec;
 use alloc::vec::Vec;
-use crate::arch::{apic, enable_cpu_controls, gdt, idt, write_cr3, CpuFeatures};
+use crate::arch::{self, apic, enable_cpu_controls, gdt, idt, write_cr3, CpuFeatures, Timeout};
 use crate::mm::{frame, kernel_pml4_phys, phys_to_virt};
-use core::arch::global_asm;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use zirvos_abi::PAGE_SIZE;
 
@@ -35,90 +34,11 @@ static AP_FEATURES_READY: AtomicBool = AtomicBool::new(false);
 static mut AP_FEATURES: (bool, bool, bool, bool, bool, bool, bool) =
     (false, false, false, false, false, false, false);
 
-// 16-bit Real Mode -> 32-bit Protected Mode -> 64-bit Long Mode AP trampoline.
-// Copied verbatim to physical 0x8000; uses AT&T syntax locally for exact 16/32-bit far jumps.
-global_asm!(
-    r#"
-.section .rodata
-.balign 16
-.global ap_trampoline_start
-.global ap_trampoline_end
-ap_trampoline_start:
-.code16
-    cli
-    cld
-    xorw %ax, %ax
-    movw %ax, %ds
-    movw %ax, %es
-    movw %ax, %ss
-    lgdt (0x8000 + (ap_gdt_desc - ap_trampoline_start))
-    movl %cr0, %eax
-    orl $1, %eax
-    movl %eax, %cr0
-    ljmp $0x08, $(0x8000 + (ap_pm32 - ap_trampoline_start))
-
-.code32
-ap_pm32:
-    movw $0x10, %ax
-    movw %ax, %ds
-    movw %ax, %es
-    movw %ax, %ss
-    movw %ax, %fs
-    movw %ax, %gs
-    movl %cr4, %eax
-    orl $(1 << 5), %eax
-    movl %eax, %cr4
-    movl 0x8F00, %eax
-    movl %eax, %cr3
-    movl $0xC0000080, %ecx
-    rdmsr
-    orl $((1 << 8) | (1 << 11)), %eax
-    wrmsr
-    movl %cr0, %eax
-    orl $((1 << 31) | (1 << 16)), %eax
-    movl %eax, %cr0
-    ljmp $0x18, $(0x8000 + (ap_lm64 - ap_trampoline_start))
-
-.code64
-ap_lm64:
-    movw $0x10, %ax
-    movw %ax, %ds
-    movw %ax, %es
-    movw %ax, %ss
-    xorw %ax, %ax
-    movw %ax, %fs
-    movw %ax, %gs
-    movq 0x8F08, %rsp
-    xorq %rbp, %rbp
-    movq 0x8F18, %rdi
-    movq 0x8F10, %rax
-    jmp *%rax
-
-.balign 8
-ap_gdt:
-    .quad 0x0000000000000000
-    .quad 0x00CF9A000000FFFF
-    .quad 0x00CF92000000FFFF
-    .quad 0x00AF9A000000FFFF
-ap_gdt_desc:
-    .word (ap_gdt_desc - ap_gdt - 1)
-    .long (0x8000 + (ap_gdt - ap_trampoline_start))
-ap_trampoline_end:
-.text
-.code64
-"#,
-    options(att_syntax)
-);
-
+// 16-bit Real Mode -> 32-bit Protected Mode -> 64-bit Long Mode AP trampoline
+// assembled via NASM from `asm/ap_trampoline.asm`.
 extern "C" {
     static ap_trampoline_start: u8;
     static ap_trampoline_end: u8;
-}
-
-fn busy_delay_loops(iters: u32) {
-    for _ in 0..iters {
-        core::hint::spin_loop();
-    }
 }
 
 /// 64-bit Rust entry point executed by every waking Application Processor (AP).
@@ -231,17 +151,18 @@ pub fn init(bsp_lapic_id: u32, cpu_lapic_ids: &[u32], features: &CpuFeatures) ->
             mailbox.started.store(0, Ordering::SeqCst);
         }
 
-        // Standard Intel MP INIT -> SIPI -> SIPI sequence
+        // Standard Intel MP Spec §8.4.4 INIT -> 10 ms -> SIPI -> 200 us -> SIPI sequence
         apic::send_init_ipi(lapic_id);
-        busy_delay_loops(500_000);
+        arch::busy_wait_ms(10);
         apic::send_sipi(lapic_id, TRAMPOLINE_VECTOR_PAGE);
-        busy_delay_loops(200_000);
+        arch::busy_wait_us(200);
 
         let started = unsafe {
             let mailbox = &*(phys_to_virt(MAILBOX_PHYS) as *const ApMailbox);
             if mailbox.started.load(Ordering::Acquire) == 0 {
                 apic::send_sipi(lapic_id, TRAMPOLINE_VECTOR_PAGE);
-                for _ in 0..2_000_000 {
+                let dl = Timeout::from_ms(100);
+                while !dl.expired() {
                     if mailbox.started.load(Ordering::Acquire) != 0 {
                         break;
                     }

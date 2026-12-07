@@ -52,8 +52,36 @@ pub fn phys_addr_bits() -> u32 {
 
 struct KernelLogWriter;
 
+const DMESG_CAP: usize = 12 * 1024;
+static DMESG_BUF: sync::IrqSpinLock<([u8; DMESG_CAP], usize)> =
+    sync::IrqSpinLock::new(([0u8; DMESG_CAP], 0));
+
+fn append_dmesg(s: &str) {
+    if let Some(mut guard) = DMESG_BUF.try_lock() {
+        let (ref mut buf, ref mut len) = *guard;
+        for &b in s.as_bytes() {
+            if *len < DMESG_CAP {
+                buf[*len] = b;
+                *len += 1;
+            }
+        }
+    }
+}
+
+pub fn flush_dmesg_to_run() {
+    let mut snap = [0u8; DMESG_CAP];
+    let len = {
+        let guard = DMESG_BUF.lock();
+        let n = guard.1.min(DMESG_CAP);
+        snap[..n].copy_from_slice(&guard.0[..n]);
+        n
+    };
+    let _ = zirvfs::write_file("/run/boot.log", &snap[..len]);
+}
+
 impl Write for KernelLogWriter {
     fn write_str(&mut self, s: &str) -> fmt::Result {
+        append_dmesg(s);
         drivers::serial::write_str(s);
         drivers::console::write_str(s);
         Ok(())
@@ -178,6 +206,8 @@ pub extern "sysv64" fn _start(boot_info: &'static BootInfo) -> ! {
 
     // 7. Bring up Generic Driver Set (PCI Bus first so GPU & AHCI Storage can bind!)
     drivers::splash::update(40, 4, "Probing PCI, GPU & exFAT/ZirvFS drives...", None);
+    let tsc_mhz = arch::calibrate_tsc();
+    kprintln!("[  OK  ] Timing: TSC calibrated at {} MHz", tsc_mhz);
     drivers::register(DriverInfo {
         name: "uart16550",
         category: "serial",
@@ -486,6 +516,7 @@ pub extern "sysv64" fn _start(boot_info: &'static BootInfo) -> ! {
     }
 
     kprintln!("[boot] Zirvium enabling interrupts & handing control to scheduler...");
+    flush_dmesg_to_run();
     // Final drain of any boot-time 8042 bytes so edge-triggered IRQ1/IRQ12 are never wedged!
     drivers::keyboard::drain_ps2();
     arch::enable_interrupts();

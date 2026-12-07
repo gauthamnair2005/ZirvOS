@@ -41,12 +41,12 @@
   <g transform="translate(304, 48)">
     <rect width="246" height="68" rx="9" fill="#F8FAFC" stroke="#E2E8F0"/>
     <text x="16" y="22" class="lbl">COMPLETE OS FOOTPRINT</text>
-    <text x="16" y="52" class="val">2.08 MiB</text>
+    <text x="16" y="52" class="val">2.17 MiB</text>
   </g>
   <g transform="translate(568, 48)">
     <rect width="246" height="68" rx="9" fill="#F8FAFC" stroke="#E2E8F0"/>
     <text x="16" y="22" class="lbl">PURE RUST CODEBASE</text>
-    <text x="16" y="52" class="val">56,365 <tspan font-size="13" fill="#64748B">LOC</tspan></text>
+    <text x="16" y="52" class="val">59,935 <tspan font-size="13" fill="#64748B">LOC</tspan></text>
   </g>
   <g transform="translate(832, 48)">
     <rect width="248" height="68" rx="9" fill="#F8FAFC" stroke="#E2E8F0"/>
@@ -56,23 +56,23 @@
 
   <!-- Proportional Binary Footprint Bar -->
   <g clip-path="url(#barClip)">
-    <rect x="40.0" y="136" width="566.7" height="14" fill="#1D4ED8"/>
-    <rect x="606.7" y="136" width="333.6" height="14" fill="#334155"/>
-    <rect x="940.3" y="136" width="119.7" height="14" fill="#047857"/>
-    <rect x="1060.0" y="136" width="14.4" height="14" fill="#0F766E"/>
-    <rect x="1074.4" y="136" width="8.0" height="14" fill="#B45309"/>
+    <rect x="40.0" y="136" width="561.0" height="14" fill="#1D4ED8"/>
+    <rect x="601.0" y="136" width="345.1" height="14" fill="#334155"/>
+    <rect x="946.0" y="136" width="114.8" height="14" fill="#047857"/>
+    <rect x="1060.8" y="136" width="13.8" height="14" fill="#0F766E"/>
+    <rect x="1074.6" y="136" width="8.0" height="14" fill="#B45309"/>
   </g>
 
   <!-- Legend -->
   <g transform="translate(40, 174)">
     <rect x="0" y="-9" width="10" height="10" rx="2" fill="#1D4ED8"/>
-    <text x="16" y="0" class="leg">ZIRVUI.ELF 1158.8 KiB</text>
+    <text x="16" y="0" class="leg">ZIRVUI.ELF 1,196.2 KiB</text>
 
     <rect x="216" y="-9" width="10" height="10" rx="2" fill="#334155"/>
-    <text x="232" y="0" class="leg">ZIRVIUM.ELF 682.1 KiB</text>
+    <text x="232" y="0" class="leg">ZIRVIUM.ELF 735.8 KiB</text>
 
     <rect x="444" y="-9" width="10" height="10" rx="2" fill="#047857"/>
-    <text x="460" y="0" class="leg">ZIRVSHELL.ELF 244.8 KiB</text>
+    <text x="460" y="0" class="leg">ZIRVSHELL.ELF 244.7 KiB</text>
 
     <rect x="688" y="-9" width="10" height="10" rx="2" fill="#0F766E"/>
     <text x="704" y="0" class="leg">INIT.ELF 29.4 KiB</text>
@@ -81,5 +81,5 @@
     <text x="882" y="0" class="leg">BOOTX64.EFI 11.5 KiB</text>
   </g>
 
-  <text x="40" y="198" class="sub">Auto-updated on every code push and release build via GitHub Actions · 114 Rust files · 15 vector icons</text>
+  <text x="40" y="198" class="sub">Auto-updated on every code push and release build via GitHub Actions · 119 Rust files · 15 vector icons</text>
 </svg>

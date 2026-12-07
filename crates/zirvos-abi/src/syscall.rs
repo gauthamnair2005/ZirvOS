@@ -311,6 +311,7 @@ pub enum KeyCode {
     Delete = 9,
     Home = 10,
     End = 11,
+    Super = 12,
 }
 
 /// Structured keyboard / console input event.

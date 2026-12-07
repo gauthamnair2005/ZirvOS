@@ -22,6 +22,7 @@ const NOTES_LOAD: WidgetId = WidgetId(2);
 pub struct NotesApp {
     buf: [u8; NOTES_CAP],
     len: usize,
+    sel_all: bool,
     status: &'static str,
 }
 
@@ -30,21 +31,78 @@ impl NotesApp {
         Self {
             buf: [0; NOTES_CAP],
             len: 0,
+            sel_all: false,
             status: "Ready",
         }
     }
 
     pub fn init_welcome(&mut self) {
-        let welcome = b"Welcome to ZirvOS!\n\nClick anywhere in this note and start typing.\nUse Save to keep your notes in Files.\n\nOpen Settings to switch between Dark Mode,\nLight Mode, Accent Colors, Display & Sound.";
+        let welcome = b"Welcome to ZirvOS!\n\nClick anywhere in this note and start typing.\nUse Ctrl+C / Ctrl+X / Ctrl+V / Ctrl+A and Alt+V for Clipboard.\n\nOpen Settings to switch between Dark Mode,\nLight Mode, Accent Colors, Display & Sound.";
         let n = welcome.len().min(NOTES_CAP);
         self.buf[..n].copy_from_slice(&welcome[..n]);
         self.len = n;
+        self.sel_all = false;
         self.status = "Ready";
+    }
+
+    pub fn select_all(&mut self) -> bool {
+        if self.len > 0 {
+            self.sel_all = true;
+            self.status = "All text selected";
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn copy_text(&self) -> &str {
+        core::str::from_utf8(&self.buf[..self.len]).unwrap_or("")
+    }
+
+    pub fn cut_text(&mut self, out: &mut [u8]) -> usize {
+        if self.len == 0 {
+            return 0;
+        }
+        let n = self.len.min(out.len());
+        out[..n].copy_from_slice(&self.buf[..n]);
+        self.len = 0;
+        self.sel_all = false;
+        self.status = "Cut to clipboard";
+        n
+    }
+
+    pub fn paste_text(&mut self, text: &str) -> bool {
+        if text.is_empty() {
+            return false;
+        }
+        if self.sel_all {
+            self.len = 0;
+            self.sel_all = false;
+        }
+        let mut added = false;
+        for &b in text.as_bytes() {
+            if self.len >= NOTES_CAP {
+                break;
+            }
+            if b == b'\n' || (0x20..=0x7E).contains(&b) {
+                self.buf[self.len] = b;
+                self.len += 1;
+                added = true;
+            }
+        }
+        if added {
+            self.status = "Pasted from clipboard";
+        }
+        added
     }
 
     pub fn handle_key(&mut self, ev: KeyEvent) -> bool {
         match ev.code {
             KeyCode::Enter => {
+                if self.sel_all {
+                    self.len = 0;
+                    self.sel_all = false;
+                }
                 if self.len < NOTES_CAP {
                     self.buf[self.len] = b'\n';
                     self.len += 1;
@@ -53,6 +111,12 @@ impl NotesApp {
                 }
             }
             KeyCode::Backspace => {
+                if self.sel_all {
+                    self.len = 0;
+                    self.sel_all = false;
+                    self.status = "Unsaved changes";
+                    return true;
+                }
                 if self.len > 0 {
                     self.len -= 1;
                     self.status = "Unsaved changes";
@@ -60,6 +124,13 @@ impl NotesApp {
                 }
             }
             KeyCode::Char => {
+                if (ev.modifiers & KeyEvent::MOD_CTRL) != 0 {
+                    return false;
+                }
+                if self.sel_all {
+                    self.len = 0;
+                    self.sel_all = false;
+                }
                 if self.len < NOTES_CAP && (0x20..=0x7E).contains(&ev.ascii) {
                     self.buf[self.len] = ev.ascii;
                     self.len += 1;
@@ -130,6 +201,9 @@ impl NotesApp {
                 let mut cx = r.x;
                 let mut cy = r.y;
 
+                if self.sel_all && self.len > 0 {
+                    comp.fill_rounded_rect_r(r.x - 2, r.y - 2, r.w + 4, r.h + 4, 6, pal.accent, 36);
+                }
                 for b in text.bytes() {
                     if b == b'\n' {
                         cx = r.x;
@@ -293,6 +367,42 @@ impl CalcApp {
             self.acc = self.cur;
         }
         self.op = next;
+    }
+
+    pub fn copy_value(&self, out: &mut [u8]) -> usize {
+        let mut bw = BufWriter::new(out);
+        let _ = write!(bw, "{}", self.cur);
+        bw.as_bytes().len()
+    }
+
+    pub fn cut_value(&mut self, out: &mut [u8]) -> usize {
+        let n = self.copy_value(out);
+        self.press_key(0); // Clear
+        n
+    }
+
+    pub fn paste_text(&mut self, text: &str) -> bool {
+        let mut any = false;
+        let mut neg = false;
+        let mut val = 0i64;
+        for (i, b) in text.trim().bytes().enumerate() {
+            if i == 0 && b == b'-' {
+                neg = true;
+            } else if b.is_ascii_digit() {
+                if val < 100_000_000_000 {
+                    val = val.saturating_mul(10).saturating_add((b - b'0') as i64);
+                }
+                any = true;
+            } else {
+                break;
+            }
+        }
+        if any {
+            self.error = false;
+            self.cur = if neg { -val } else { val };
+            self.entering = true;
+        }
+        any
     }
 
     pub fn handle_key(&mut self, ev: KeyEvent) -> bool {

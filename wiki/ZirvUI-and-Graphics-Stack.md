@@ -20,6 +20,8 @@ Both the early kernel splash (`crates/zirvos-kernel/src/drivers/splash.rs`) and 
   - **4 Native-HD Scenic Natural Landscapes (`scenic.rs`):** **Pine Forest**, **River Valley**, **Lush Meadow**, and **Alpine Lake** (with true pixel-mirrored mountain/sky reflections).
   - **5 Atmospheric &amp; Crystal Themes:** **Crystal Prism**, **Aurora Veil**, **Sunset Horizon**, **Amethyst Silk**, and **Obsidian Wave**.
 - **Live 8-Way Window Resizing &amp; Maximize / Restore:** Grab any window edge, corner, or the bottom-right resize grip to resize live with dynamic hardware-style resize cursors (`↔`, `↕`, `⤡`, `⤢`); toggle edge-to-edge maximize/restore via the titlebar pill, titlebar double-click, drag-to-unmaximize, or `Alt + X`.
+- **Universal Keyboard `Tab` Navigation &amp; Clipboard Manager (`crates/zirv-ui/src/clipboard.rs`):** Press **`Windows`/`Super`** to toggle the Start Menu, **`Tab` / `Shift + Tab` + `Enter`** to drive any Desktop icon, Start Menu tile, or **ZirvSDK** widget with luminous 2px focus rings, **`Ctrl+C` / `Ctrl+X` / `Ctrl+V` / `Ctrl+A`** across Notes, Terminal, Calculator, and Converter, and **`Alt + V`** (or `Ctrl+Shift+V`) to open the floating 8-slot Crystal Glass **Clipboard Manager** popup.
+- **Native Bare-Metal Intel 10th-Gen+ iGPU Acceleration (`intel_gpu.rs`):** Reads PCI `GGC (0x50)` stolen VRAM + UMA floor on Intel Gen9.5 / Gen11 / Gen12 / Xe GPUs (including Comet Lake-U UHD 610 GT1) to unlock full Crystal Glass transparency on real laptops alongside PAT-WC `movnti` blitting, `PIPE_FRMCOUNT` hardware VBlank sync, and eDP PWM backlight control.
 
 ---
 

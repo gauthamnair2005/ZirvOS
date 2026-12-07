@@ -9,12 +9,13 @@
 pub mod apic;
 pub mod context;
 pub mod gdt;
+pub mod hw;
 pub mod idt;
 pub mod percpu;
 pub mod smp;
 
 use core::arch::asm;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 pub const MSR_EFER: u32 = 0xC000_0080;
 pub const MSR_STAR: u32 = 0xC000_0081;
@@ -33,6 +34,7 @@ static HAS_PAT_WC: AtomicBool = AtomicBool::new(false);
 static SMAP_ACTIVE: AtomicBool = AtomicBool::new(false);
 static HAS_RDRAND: AtomicBool = AtomicBool::new(false);
 static HAS_RDSEED: AtomicBool = AtomicBool::new(false);
+static TSC_PER_US: AtomicU64 = AtomicU64::new(0);
 
 #[inline]
 pub fn has_fxsr() -> bool {
@@ -238,12 +240,7 @@ pub unsafe fn invlpg(vaddr: u64) {
 
 #[inline]
 pub fn rdtsc() -> u64 {
-    let lo: u32;
-    let hi: u32;
-    unsafe {
-        asm!("rdtsc", out("eax") lo, out("edx") hi, options(nomem, nostack, preserves_flags));
-    }
-    ((hi as u64) << 32) | (lo as u64)
+    hw::rdtsc_serialized()
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -426,5 +423,119 @@ pub fn enable_cpu_controls(
             pat = (pat & !(0xFFu64 << 32)) | (0x01u64 << 32);
             wrmsr(MSR_IA32_PAT, pat);
         }
+    }
+}
+
+/// Calibrate TSC ticks per microsecond using PIT Channel 2 (5 ms rising-edge gate)
+/// with CPUID leaf 0x16 fallback. Safe to call early in boot before LAPIC init.
+pub fn calibrate_tsc() -> u64 {
+    let mut per_us: u64 = 0;
+
+    unsafe {
+        // 1. Gate off PIT channel 2 & speaker so output drops cleanly on Intel PCH
+        let port61_init = inb(0x61);
+        outb(0x61, port61_init & !0x03);
+        io_wait();
+
+        // 2. Program PIT Channel 2, lobyte/hibyte, mode 0 (interrupt on terminal count)
+        //    5 ms at 1,193,182 Hz = 5,966 ticks
+        outb(0x43, 0xB0);
+        let pit_count: u16 = 5_966;
+        outb(0x42, (pit_count & 0xFF) as u8);
+        outb(0x42, (pit_count >> 8) as u8);
+
+        // 3. Start countdown via rising edge on port 0x61 bit 0
+        let t0 = rdtsc();
+        outb(0x61, (port61_init & !0x02) | 0x01);
+
+        let mut guard = 0u32;
+        while (inb(0x61) & 0x20) == 0 && guard < 40_000_000 {
+            guard += 1;
+            core::hint::spin_loop();
+        }
+        let t1 = rdtsc();
+
+        // Restore gate off
+        outb(0x61, port61_init & !0x03);
+
+        if guard < 40_000_000 && t1 > t0 {
+            let measured = (t1 - t0) / 5_000;
+            if (50..=10_000).contains(&measured) {
+                per_us = measured;
+            }
+        }
+    }
+
+    if per_us == 0 {
+        // Fallback: CPUID leaf 0x16 Processor Base Frequency (MHz == ticks/us)
+        let (max_leaf, _, _, _) = cpuid(0, 0);
+        if max_leaf >= 0x16 {
+            let (base_mhz, _, _, _) = cpuid(0x16, 0);
+            let mhz = (base_mhz & 0xFFFF) as u64;
+            if (100..=10_000).contains(&mhz) {
+                per_us = mhz;
+            }
+        }
+    }
+
+    if per_us == 0 {
+        per_us = 2_000; // Safe 2.0 GHz default
+    }
+
+    TSC_PER_US.store(per_us, Ordering::Relaxed);
+    per_us
+}
+
+#[inline]
+pub fn tsc_per_us() -> u64 {
+    let v = TSC_PER_US.load(Ordering::Relaxed);
+    if v != 0 { v } else { 2_000 }
+}
+
+#[inline]
+pub fn ticks_for_us(us: u64) -> u64 {
+    us.saturating_mul(tsc_per_us())
+}
+
+/// Real wall-clock calibrated busy wait in microseconds (lock-free, IRQ-safe).
+#[inline]
+pub fn busy_wait_us(us: u64) {
+    let start = rdtsc();
+    let wait = ticks_for_us(us);
+    while rdtsc().wrapping_sub(start) < wait {
+        core::hint::spin_loop();
+    }
+}
+
+/// Real wall-clock calibrated busy wait in milliseconds (lock-free, IRQ-safe).
+#[inline]
+pub fn busy_wait_ms(ms: u64) {
+    busy_wait_us(ms.saturating_mul(1_000));
+}
+
+/// Monotonic wall-clock timeout backed by calibrated TSC (zero I/O port traffic).
+#[derive(Clone, Copy)]
+pub struct Timeout {
+    start: u64,
+    limit: u64,
+}
+
+impl Timeout {
+    #[inline]
+    pub fn from_us(us: u64) -> Self {
+        Self {
+            start: rdtsc(),
+            limit: ticks_for_us(us),
+        }
+    }
+
+    #[inline]
+    pub fn from_ms(ms: u64) -> Self {
+        Self::from_us(ms.saturating_mul(1_000))
+    }
+
+    #[inline]
+    pub fn expired(&self) -> bool {
+        rdtsc().wrapping_sub(self.start) >= self.limit
     }
 }

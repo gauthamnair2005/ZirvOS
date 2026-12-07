@@ -9,6 +9,7 @@
 use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::String;
+use crate::arch::{hw, Timeout};
 use crate::drivers::pci;
 use crate::drivers::storage::{self, BlockDevice, StorageMediaKind, SECTOR_SIZE};
 use crate::drivers::{self, DriverDomain, DriverInfo};
@@ -87,19 +88,20 @@ unsafe impl Send for AhciDisk {}
 impl AhciDisk {
     #[inline]
     unsafe fn reg_read(&self, off: usize) -> u32 {
-        core::ptr::read_volatile((self.port_virt as usize + off) as *const u32)
+        hw::mmio_read32(self.port_virt + off as u64)
     }
 
     #[inline]
     unsafe fn reg_write(&self, off: usize, val: u32) {
-        core::ptr::write_volatile((self.port_virt as usize + off) as *mut u32, val);
+        hw::mmio_write32(self.port_virt + off as u64, val);
     }
 
     unsafe fn stop_port(&self) {
         let mut cmd = self.reg_read(PORT_CMD);
         cmd &= !(PORT_CMD_ST | PORT_CMD_FRE);
         self.reg_write(PORT_CMD, cmd);
-        for _ in 0..500_000 {
+        let dl = Timeout::from_ms(500);
+        while !dl.expired() {
             let c = self.reg_read(PORT_CMD);
             if (c & (PORT_CMD_FR | PORT_CMD_CR)) == 0 {
                 break;
@@ -109,7 +111,8 @@ impl AhciDisk {
     }
 
     unsafe fn start_port(&self) {
-        for _ in 0..500_000 {
+        let dl = Timeout::from_ms(500);
+        while !dl.expired() {
             if (self.reg_read(PORT_CMD) & PORT_CMD_CR) == 0 {
                 break;
             }
@@ -131,11 +134,10 @@ impl AhciDisk {
         self.reg_write(PORT_IS, 0xFFFF_FFFF);
         self.reg_write(PORT_SERR, 0xFFFF_FFFF);
 
-        // Wait for port idle (BSY=0x80, DRQ=0x08 clear)
-        let mut spin = 0u32;
+        // Wait for port idle (BSY=0x80, DRQ=0x08 clear) with calibrated wall-clock timeout
+        let idle_dl = Timeout::from_ms(1_000);
         while (self.reg_read(PORT_TFD) & 0x88) != 0 {
-            spin += 1;
-            if spin > 1_000_000 {
+            if idle_dl.expired() {
                 return Err(Status::TimedOut);
             }
             core::hint::spin_loop();
@@ -180,20 +182,29 @@ impl AhciDisk {
             };
         }
 
+        hw::clflush_range(phys_to_virt(self.clb_phys) as *const u8, core::mem::size_of::<HbaCmdHeader>());
+        hw::clflush_range(phys_to_virt(self.cmd_tbl_phys) as *const u8, core::mem::size_of::<HbaCmdTable>());
+        if has_data && is_write {
+            hw::clflush_range(phys_to_virt(self.dma_buf_phys) as *const u8, SECTOR_SIZE);
+        }
+        hw::dma_mb();
+
         self.reg_write(PORT_CI, 1);
-        let mut wait = 0u32;
+        let cmd_dl = Timeout::from_ms(2_500);
         while (self.reg_read(PORT_CI) & 1) != 0 {
             if (self.reg_read(PORT_IS) & (1 << 30)) != 0 {
                 return Err(Status::Internal);
             }
-            wait += 1;
-            if wait > 5_000_000 {
+            if cmd_dl.expired() {
                 return Err(Status::TimedOut);
             }
             core::hint::spin_loop();
         }
         if (self.reg_read(PORT_IS) & (1 << 30)) != 0 {
             return Err(Status::Internal);
+        }
+        if has_data && !is_write {
+            hw::dma_rmb();
         }
         Ok(())
     }
@@ -353,6 +364,7 @@ pub fn init() -> usize {
 
     for dev in &devices {
         if dev.class_code == 0x01 && dev.subclass == 0x06 {
+            pci::ensure_d0(dev.bus, dev.slot, dev.func);
             pci::enable_bus_master(dev.bus, dev.slot, dev.func);
             let abar_phys = pci::read_bar(dev.bus, dev.slot, dev.func, 5);
             if abar_phys == 0 {
