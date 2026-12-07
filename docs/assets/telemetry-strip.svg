@@ -36,7 +36,7 @@
   <g transform="translate(40, 48)">
     <rect width="246" height="68" rx="9" fill="#F8FAFC" stroke="#E2E8F0"/>
     <text x="16" y="22" class="lbl">LATEST RELEASE</text>
-    <text x="16" y="52" class="val" fill="#1D4ED8">v0.7.0</text>
+    <text x="16" y="52" class="val" fill="#1D4ED8">v0.8.0</text>
   </g>
   <g transform="translate(304, 48)">
     <rect width="246" height="68" rx="9" fill="#F8FAFC" stroke="#E2E8F0"/>
@@ -72,7 +72,7 @@
     <text x="232" y="0" class="leg">ZIRVIUM.ELF 682.1 KiB</text>
 
     <rect x="444" y="-9" width="10" height="10" rx="2" fill="#047857"/>
-    <text x="460" y="0" class="leg">ZIRVSHELL.ELF 244.7 KiB</text>
+    <text x="460" y="0" class="leg">ZIRVSHELL.ELF 244.8 KiB</text>
 
     <rect x="688" y="-9" width="10" height="10" rx="2" fill="#0F766E"/>
     <text x="704" y="0" class="leg">INIT.ELF 29.4 KiB</text>
