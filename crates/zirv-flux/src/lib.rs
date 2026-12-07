@@ -949,16 +949,223 @@ impl FluxCompositor {
         }
     }
 
-    pub fn fill_rounded_rect(&mut self, x: i32, y: i32, w: i32, h: i32, rgb: u32, alpha: u32) {
-        if w < 6 || h < 6 {
+    /// Symmetric half-pixel SDF corner alpha coverage (`0..=255`) for a rounded rectangle
+    /// of dimensions `(w, h)` with corner radius `r`, evaluated at local pixel `(lx, ly)`.
+    #[inline(always)]
+    fn rrect_cov(lx: i32, ly: i32, w: i32, h: i32, r: i32) -> u32 {
+        if r <= 0 {
+            return 255;
+        }
+        let rad = r.min(w / 2).min(h / 2);
+        if rad <= 0 {
+            return 255;
+        }
+        let r2 = rad * 2;
+        let px2 = lx * 2 + 1;
+        let py2 = ly * 2 + 1;
+        let dx = if px2 < r2 {
+            r2 - px2
+        } else if px2 > w * 2 - r2 {
+            px2 - (w * 2 - r2)
+        } else {
+            0
+        };
+        let dy = if py2 < r2 {
+            r2 - py2
+        } else if py2 > h * 2 - r2 {
+            py2 - (h * 2 - r2)
+        } else {
+            0
+        };
+        if dx == 0 || dy == 0 {
+            return 255;
+        }
+        let d2 = dx * dx + dy * dy;
+        let r_in = (r2 - 2).max(0);
+        let r_in_sq = r_in * r_in;
+        let r_out_sq = r2 * r2;
+        if d2 <= r_in_sq {
+            255
+        } else if d2 >= r_out_sq {
+            0
+        } else {
+            (((r_out_sq - d2) * 255) / (r_out_sq - r_in_sq).max(1)) as u32
+        }
+    }
+
+    /// Smooth anti-aliased 1px ring coverage (`0..=255`) along the rounded rectangle perimeter.
+    #[inline(always)]
+    fn rrect_stroke_cov(lx: i32, ly: i32, w: i32, h: i32, r: i32) -> u32 {
+        if r <= 0 {
+            return if lx == 0 || lx == w - 1 || ly == 0 || ly == h - 1 { 255 } else { 0 };
+        }
+        let rad = r.min(w / 2).min(h / 2);
+        if rad <= 0 {
+            return if lx == 0 || lx == w - 1 || ly == 0 || ly == h - 1 { 255 } else { 0 };
+        }
+        let r2 = rad * 2;
+        let px2 = lx * 2 + 1;
+        let py2 = ly * 2 + 1;
+        let dx = if px2 < r2 {
+            r2 - px2
+        } else if px2 > w * 2 - r2 {
+            px2 - (w * 2 - r2)
+        } else {
+            0
+        };
+        let dy = if py2 < r2 {
+            r2 - py2
+        } else if py2 > h * 2 - r2 {
+            py2 - (h * 2 - r2)
+        } else {
+            0
+        };
+        if dx == 0 && dy == 0 {
+            return 0;
+        }
+        if dx == 0 || dy == 0 {
+            return if lx == 0 || lx == w - 1 || ly == 0 || ly == h - 1 { 255 } else { 0 };
+        }
+        let d2 = dx * dx + dy * dy;
+        let eval = |edge: i32| -> u32 {
+            let lo = (edge - 2).max(0);
+            let lo2 = lo * lo;
+            let hi2 = edge * edge;
+            if d2 <= lo2 {
+                255
+            } else if d2 >= hi2 {
+                0
+            } else {
+                (((hi2 - d2) * 255) / (hi2 - lo2).max(1)) as u32
+            }
+        };
+        eval(r2 + 1).saturating_sub(eval((r2 - 1).max(0)))
+    }
+
+    /// Fill a smooth anti-aliased rounded rectangle with explicit corner radius `radius`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn fill_rounded_rect_r(
+        &mut self,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        radius: i32,
+        rgb: u32,
+        alpha: u32,
+    ) {
+        if alpha == 0 || w <= 0 || h <= 0 {
+            return;
+        }
+        let rad = radius.clamp(0, (w.min(h) / 2).max(0));
+        if rad <= 0 {
             self.fill_rect_alpha(x, y, w, h, rgb, alpha);
             return;
         }
-        self.fill_rect_alpha(x + 2, y, w - 4, 1, rgb, alpha);
-        self.fill_rect_alpha(x + 1, y + 1, w - 2, 1, rgb, alpha);
-        self.fill_rect_alpha(x, y + 2, w, h - 4, rgb, alpha);
-        self.fill_rect_alpha(x + 1, y + h - 2, w - 2, 1, rgb, alpha);
-        self.fill_rect_alpha(x + 2, y + h - 1, w - 4, 1, rgb, alpha);
+        let r = DirtyRect::new(x, y, w, h).intersect(self.clip);
+        if r.is_empty() {
+            return;
+        }
+        let mid_y0 = (y + rad).max(r.y0);
+        let mid_y1 = (y + h - rad).min(r.y1);
+        for py in r.y0..r.y1 {
+            let ly = py - y;
+            let row_off = (py * self.width) as usize;
+            if py >= mid_y0 && py < mid_y1 {
+                if alpha >= 255 {
+                    unsafe {
+                        fill_span_u32_fast(
+                            self.scene.ptr.add(row_off + r.x0 as usize),
+                            (r.x1 - r.x0) as usize,
+                            rgb,
+                        );
+                    }
+                } else {
+                    for px in r.x0..r.x1 {
+                        let idx = row_off + px as usize;
+                        let bg = unsafe { *self.scene.ptr.add(idx) };
+                        unsafe { *self.scene.ptr.add(idx) = blend_rgb_fast(bg, rgb, alpha) };
+                    }
+                }
+            } else {
+                for px in r.x0..r.x1 {
+                    let cov = Self::rrect_cov(px - x, ly, w, h, rad);
+                    if cov > 0 {
+                        let a = if cov >= 255 { alpha } else { (alpha * cov) >> 8 };
+                        if a > 0 {
+                            let idx = row_off + px as usize;
+                            let bg = unsafe { *self.scene.ptr.add(idx) };
+                            unsafe { *self.scene.ptr.add(idx) = blend_rgb_fast(bg, rgb, a) };
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Stroke a crisp 1px anti-aliased rounded rectangle perimeter with corner radius `radius`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn stroke_rounded_rect_r(
+        &mut self,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        radius: i32,
+        rgb: u32,
+        alpha: u32,
+    ) {
+        if alpha == 0 || w <= 1 || h <= 1 {
+            return;
+        }
+        let rad = radius.clamp(0, (w.min(h) / 2).max(0));
+        if rad <= 0 {
+            self.stroke_rect_alpha(x, y, w, h, rgb, alpha);
+            return;
+        }
+        let r = DirtyRect::new(x, y, w, h).intersect(self.clip);
+        if r.is_empty() {
+            return;
+        }
+        // Straight segments (fast spans)
+        self.fill_rect_alpha(x + rad, y, (w - rad * 2).max(0), 1, rgb, alpha);
+        self.fill_rect_alpha(x + rad, y + h - 1, (w - rad * 2).max(0), 1, rgb, alpha);
+        self.fill_rect_alpha(x, y + rad, 1, (h - rad * 2).max(0), rgb, alpha);
+        self.fill_rect_alpha(x + w - 1, y + rad, 1, (h - rad * 2).max(0), rgb, alpha);
+
+        // Smooth AA corner arcs (4 small rad x rad corner boxes)
+        let corners = [
+            DirtyRect::new(x, y, rad, rad),
+            DirtyRect::new(x + w - rad, y, rad, rad),
+            DirtyRect::new(x, y + h - rad, rad, rad),
+            DirtyRect::new(x + w - rad, y + h - rad, rad, rad),
+        ];
+        for cb in corners {
+            let cr = cb.intersect(r);
+            if cr.is_empty() {
+                continue;
+            }
+            for py in cr.y0..cr.y1 {
+                let ly = py - y;
+                let row_off = (py * self.width) as usize;
+                for px in cr.x0..cr.x1 {
+                    let cov = Self::rrect_stroke_cov(px - x, ly, w, h, rad);
+                    if cov > 0 {
+                        let a = (alpha * cov) >> 8;
+                        if a > 0 {
+                            let idx = row_off + px as usize;
+                            let bg = unsafe { *self.scene.ptr.add(idx) };
+                            unsafe { *self.scene.ptr.add(idx) = blend_rgb_fast(bg, rgb, a) };
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn fill_rounded_rect(&mut self, x: i32, y: i32, w: i32, h: i32, rgb: u32, alpha: u32) {
+        let rad = if w < 10 || h < 10 { 2 } else { 6 };
+        self.fill_rounded_rect_r(x, y, w, h, rad, rgb, alpha);
     }
 
     pub fn stroke_rect(&mut self, x: i32, y: i32, w: i32, h: i32, rgb: u32) {
@@ -987,16 +1194,124 @@ impl FluxCompositor {
         self.frosted.get_pixel_unchecked(fx, fy)
     }
 
-    /// Render a refined **Crystal Glass panel** (`ZirvGlass`) with O(1) frosted backdrop
-    /// diffusion, delicate diagonal light-refraction streaks, upper specular sheen, and
-    /// a physical double-bevel rim (outer hairline + bright inner highlight).
+    /// Perceived BT.601 luminance (`0..=255`) of a 24-bit RGB color.
+    #[inline(always)]
+    fn rgb_luma(rgb: u32) -> u32 {
+        let r = (rgb >> 16) & 0xFF;
+        let g = (rgb >> 8) & 0xFF;
+        let b = rgb & 0xFF;
+        (r * 77 + g * 150 + b * 29) >> 8
+    }
+
+    /// Sample average perceived luminance (`0..=255`) of the live composited scene behind
+    /// `(x, y, w, h)` in O(1) using 5 distributed points.
+    pub fn sample_scene_luma(&self, x: i32, y: i32, w: i32, h: i32) -> u32 {
+        if self.width <= 0 || self.height <= 0 {
+            return 128;
+        }
+        let mw = w.max(1);
+        let cy = (y + h / 2).clamp(0, self.height - 1);
+        let y0 = (y + h / 4).clamp(0, self.height - 1);
+        let y1 = (y + (h * 3) / 4).clamp(0, self.height - 1);
+        let mut sum = 0u32;
+        for i in 0..5i32 {
+            let sx = (x + (mw * (i * 2 + 1)) / 10).clamp(0, self.width - 1);
+            let sy = match i {
+                1 => y0,
+                3 => y1,
+                _ => cy,
+            };
+            sum += Self::rgb_luma(self.scene.get_pixel_unchecked(sx, sy));
+        }
+        sum / 5
+    }
+
+    /// Render a smooth, feathered, luminance-adaptive white tint glow wrapping tightly
+    /// around a title font.
+    ///
+    /// Uses a capsule distance field matched to the exact rendered text width with smooth
+    /// quadratic edge falloff `(1 - d^2)^2` (zero hard boxy edges), dynamically boosting
+    /// luminance when the glass passes over dark scenery and softening over bright skies.
     #[allow(clippy::too_many_arguments)]
-    pub fn draw_glass_panel_opacity(
+    pub fn draw_title_glow(
+        &mut self,
+        text_x: i32,
+        text_y: i32,
+        text_w: i32,
+        text_h: i32,
+        clip_bounds: DirtyRect,
+        opacity: u32,
+        focused: bool,
+    ) {
+        if opacity == 0 || !self.transparent_theme || text_w <= 0 || text_h <= 0 {
+            return;
+        }
+        let luma = self.sample_scene_luma(text_x, text_y, text_w, text_h);
+        let darkness = 255u32.saturating_sub(luma);
+        let peak = if focused {
+            138u32 + (darkness * 104) / 255 // 138..242
+        } else {
+            86u32 + (darkness * 74) / 255 // 86..160
+        };
+        let eff_peak = (peak * opacity) >> 8;
+        if eff_peak == 0 {
+            return;
+        }
+
+        let inset = 4.min(text_w / 2);
+        let cx0 = text_x + inset;
+        let cx1 = (text_x + text_w - inset).max(cx0);
+        let cy = text_y + text_h / 2;
+
+        let rx = 28i32;
+        let ry = (text_h / 2 + 10).max(16);
+        let rx2 = rx * rx;
+        let ry2 = ry * ry;
+
+        let r = DirtyRect::new(cx0 - rx, cy - ry, (cx1 - cx0) + rx * 2 + 1, ry * 2 + 1)
+            .intersect(clip_bounds)
+            .intersect(self.clip);
+        if r.is_empty() {
+            return;
+        }
+
+        for py in r.y0..r.y1 {
+            let dy = py - cy;
+            let dy_term = (dy * dy * 256) / ry2;
+            if dy_term >= 256 {
+                continue;
+            }
+            let row_off = (py * self.width) as usize;
+            for px in r.x0..r.x1 {
+                let nx = px.clamp(cx0, cx1);
+                let dx = px - nx;
+                let norm2 = ((dx * dx * 256) / rx2) + dy_term;
+                if norm2 < 256 {
+                    let t = (256 - norm2) as u32;
+                    // Silky atmospheric mist feathering: smooth cubic-blended edge falloff
+                    let falloff = (t * t * (t + 96)) / (256 * 352);
+                    let a = (eff_peak * falloff) >> 8;
+                    if a > 0 {
+                        let idx = row_off + px as usize;
+                        let bg = unsafe { *self.scene.ptr.add(idx) };
+                        unsafe { *self.scene.ptr.add(idx) = blend_rgb_fast(bg, 0xFFFFFF, a) };
+                    }
+                }
+            }
+        }
+    }
+
+    /// Render a pure transparent **Crystal Glass panel** (`ZirvGlass`) with smooth anti-aliased
+    /// rounded corners (`radius`), O(1) frosted backdrop refraction, minor crisp white shine
+    /// streaks, and a physical double-bevel crystal rim (zero milky white wash when `tint_alpha == 0`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_glass_panel_rounded(
         &mut self,
         x: i32,
         y: i32,
         w: i32,
         h: i32,
+        radius: i32,
         tint_rgb: u32,
         tint_alpha: u32,
         subtle_rim: bool,
@@ -1010,80 +1325,123 @@ impl FluxCompositor {
         if r.is_empty() {
             return;
         }
+        let rad = radius.clamp(0, (w.min(h) / 2).max(0));
 
         if !self.transparent_theme {
-            self.fill_rect_alpha(x, y, w, h, tint_rgb, opacity);
-            self.stroke_rect_alpha(x, y, w, h, border_rgb, opacity);
+            self.fill_rounded_rect_r(x, y, w, h, rad, tint_rgb, opacity);
+            self.stroke_rounded_rect_r(x, y, w, h, rad, border_rgb, opacity);
             return;
         }
 
         let is_light = self.theme_mode == ThemeMode::Light;
-        let eff_frost = (self.style.glass_strength * opacity) >> 8;
+        // Strong frosted refraction (~94%) keeps wallpaper vivid while suppressing sharp text bleed-through
+        let eff_frost = (self.style.glass_strength.max(240) * opacity) >> 8;
         let eff_tint = (tint_alpha * opacity) >> 8;
-        let sheen_h = (h / 3).clamp(10, 26);
+        let sheen_h = (h / 6).clamp(4, 10);
 
         for py in r.y0..r.y1 {
             let row_off = (py * self.width) as usize;
             let ly = py - y;
-            // Subtle upper-band specular luminance fade
-            let top_gloss = if ly >= 0 && ly < sheen_h {
-                let base = if is_light { 58u32 } else { 32u32 };
+            let in_corner_band = rad > 0 && (ly < rad || ly >= h - rad);
+            // Minor crisp upper-edge white shine tint (never milky)
+            let top_gloss = if ly >= 1 && ly < sheen_h {
+                let base = if is_light { 22u32 } else { 16u32 };
                 ((base * (sheen_h - ly) as u32) / sheen_h.max(1) as u32) * opacity >> 8
             } else {
                 0
             };
 
             for px in r.x0..r.x1 {
-                // Skip 1px outer corners for refined rounded crystal silhouette
-                if (px == x || px == x + w - 1) && (py == y || py == y + h - 1) {
+                let cov = if in_corner_band {
+                    let lx = px - x;
+                    if lx < rad || lx >= w - rad {
+                        Self::rrect_cov(lx, ly, w, h, rad)
+                    } else {
+                        255
+                    }
+                } else {
+                    255
+                };
+                if cov == 0 {
                     continue;
                 }
                 let idx = row_off + px as usize;
                 let under = unsafe { *self.scene.ptr.add(idx) };
                 let blur = self.sample_frosted(px, py);
-                let frosted_bg = blend_rgb_fast(under, blur, eff_frost);
-                let mut col = blend_rgb_fast(frosted_bg, tint_rgb, eff_tint);
+                let mut col = blend_rgb_fast(under, blur, eff_frost);
+                if eff_tint > 0 {
+                    col = blend_rgb_fast(col, tint_rgb, eff_tint);
+                }
 
-                // Dual-band subtle diagonal crystal glass light reflection streaks
+                // Delicate dual-band diagonal crystal glass white shine glints
                 let diag = ((px - x) + (py - y) * 2) & 0xFF;
-                let streak = if (diag >= 24 && diag < 56) || (diag >= 142 && diag < 164) {
-                    let peak = if diag < 56 {
-                        16 - (diag - 40).abs()
+                let streak = if (diag >= 28 && diag < 52) || (diag >= 146 && diag < 164) {
+                    let peak = if diag < 52 {
+                        12 - (diag - 40).abs()
                     } else {
-                        11 - (diag - 153).abs()
+                        9 - (diag - 155).abs()
                     }
                     .max(0) as u32;
-                    let strength = if is_light { peak * 2 } else { peak + (peak >> 1) };
+                    let strength = if is_light { peak + (peak >> 1) } else { peak + (peak >> 2) };
                     (strength * opacity) >> 8
                 } else {
                     0
                 };
 
-                let highlight = (top_gloss + streak).min(78);
+                let highlight = (top_gloss + streak).min(36);
                 if highlight > 0 {
                     col = blend_rgb_fast(col, 0xFFFFFF, highlight);
                 }
-                unsafe { *self.scene.ptr.add(idx) = col };
+                let final_col = if cov >= 255 {
+                    col
+                } else {
+                    blend_rgb_fast(under, col, cov)
+                };
+                unsafe { *self.scene.ptr.add(idx) = final_col };
             }
         }
 
-        // Physical Crystal Glass double-bevel border:
-        // 1. Crisp outer architectural rim
-        let outer_a = (210 * opacity) >> 8;
-        self.fill_rect_alpha(x + 1, y, (w - 2).max(0), 1, border_rgb, outer_a);
-        self.fill_rect_alpha(x + 1, y + h - 1, (w - 2).max(0), 1, border_rgb, outer_a);
-        self.fill_rect_alpha(x, y + 1, 1, (h - 2).max(0), border_rgb, outer_a);
-        self.fill_rect_alpha(x + w - 1, y + 1, 1, (h - 2).max(0), border_rgb, outer_a);
+        // Physical Crystal Glass double-bevel rounded border:
+        // 1. Crisp outer architectural rounded rim
+        let outer_a = (195 * opacity) >> 8;
+        self.stroke_rounded_rect_r(x, y, w, h, rad, border_rgb, outer_a);
 
-        // 2. Luminous bright white inner glass bevel highlight
+        // 2. Razor-crisp 1px bright white concentric inner crystal glass bevel shine
         if subtle_rim && w > 4 && h > 4 {
-            let rim_top = ((if is_light { 195u32 } else { 96u32 }) * opacity) >> 8;
-            let rim_side = ((if is_light { 135u32 } else { 58u32 }) * opacity) >> 8;
-            self.fill_rect_alpha(x + 1, y + 1, w - 2, 1, 0xFFFFFF, rim_top);
-            self.fill_rect_alpha(x + 1, y + 2, 1, h - 3, 0xFFFFFF, rim_side);
-            self.fill_rect_alpha(x + w - 2, y + 2, 1, h - 3, 0xFFFFFF, rim_side);
-            self.fill_rect_alpha(x + 2, y + h - 2, w - 4, 1, 0xFFFFFF, rim_side >> 1);
+            let rim_top = ((if is_light { 165u32 } else { 102u32 }) * opacity) >> 8;
+            let rim_side = ((if is_light { 96u32 } else { 58u32 }) * opacity) >> 8;
+            let inner_r = (rad - 1).max(0);
+            self.stroke_rounded_rect_r(x + 1, y + 1, w - 2, h - 2, inner_r, 0xFFFFFF, rim_side);
+            // Brighter top specular highlight edge
+            let top_inset = inner_r.max(1);
+            self.fill_rect_alpha(
+                x + 1 + top_inset,
+                y + 1,
+                (w - 2 - top_inset * 2).max(0),
+                1,
+                0xFFFFFF,
+                rim_top.saturating_sub(rim_side),
+            );
         }
+    }
+
+    /// Render a pure transparent **Crystal Glass panel** (`ZirvGlass`) with smooth 10px rounded corners.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_glass_panel_opacity(
+        &mut self,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        tint_rgb: u32,
+        tint_alpha: u32,
+        subtle_rim: bool,
+        border_rgb: u32,
+        opacity: u32,
+    ) {
+        self.draw_glass_panel_rounded(
+            x, y, w, h, 10, tint_rgb, tint_alpha, subtle_rim, border_rgb, opacity,
+        );
     }
 
     /// Render a full-opacity **Crystal Glass panel** (`ZirvGlass`).
@@ -1152,82 +1510,103 @@ impl FluxCompositor {
         }
         let pal = self.palette();
 
-        // 1. 3-layer soft floating ambient drop shadow (omitted when edge-to-edge maximized)
+        let win_r = if maximized { 0 } else { 11 };
+
+        // 1. 3-layer soft rounded floating ambient drop shadow (omitted when edge-to-edge maximized)
         if !maximized {
             if self.transparent_theme {
                 let s1 = ((if pal.is_light { if focused { 18u32 } else { 10u32 } } else if focused { 32 } else { 18 }) * opacity) >> 8;
                 let s2 = ((if pal.is_light { if focused { 30u32 } else { 18u32 } } else if focused { 54 } else { 30 }) * opacity) >> 8;
                 let s3 = ((if pal.is_light { if focused { 46u32 } else { 26u32 } } else if focused { 82 } else { 44 }) * opacity) >> 8;
-                self.fill_rounded_rect(x - 8, y + 6, w + 16, h + 12, 0x050A14, s1);
-                self.fill_rounded_rect(x - 4, y + 4, w + 8, h + 7, 0x050A14, s2);
-                self.fill_rounded_rect(x - 1, y + 2, w + 2, h + 3, 0x000000, s3);
+                self.fill_rounded_rect_r(x - 8, y + 6, w + 16, h + 12, 16, 0x050A14, s1);
+                self.fill_rounded_rect_r(x - 4, y + 4, w + 8, h + 7, 13, 0x050A14, s2);
+                self.fill_rounded_rect_r(x - 1, y + 2, w + 2, h + 3, 12, 0x000000, s3);
             } else {
-                self.fill_rect_alpha(
+                self.fill_rounded_rect_r(
                     x + 4,
                     y + 5,
                     w,
                     h,
+                    win_r,
                     if pal.is_light { 0x94A3B8 } else { 0x050810 },
                     opacity,
                 );
             }
         }
 
-        // 2. Translucent Crystal Glass outer frame with tinted depth & diagonal reflections
+        // 2. Pure transparent Crystal Glass outer frame & titlebar (zero white wash, rounded corners)
         let base_tint = if focused {
-            let tinted = blend_rgb_fast(
-                pal.frame_focused,
-                accent,
-                if pal.is_light { 34 } else { 42 },
-            );
-            if hovered_title {
-                blend_rgb_fast(tinted, 0xFFFFFF, if pal.is_light { 26 } else { 18 })
-            } else {
-                tinted
-            }
+            pal.frame_focused
         } else {
             pal.frame_unfocused
         };
-        let frame_alpha = if pal.is_light {
-            if focused { 150 } else { 172 }
-        } else if focused {
-            142
-        } else {
-            168
-        };
+        let frame_alpha = 0u32;
         let outer_border = if focused {
             if pal.is_light {
-                blend_rgb_fast(0x475569, accent, 80)
+                blend_rgb_fast(0x1E293B, accent, 85)
             } else {
                 blend_rgb_fast(0x0B1220, accent, 95)
             }
         } else if pal.is_light {
-            0x94A3B8
+            0x475569
         } else {
             0x1E293B
         };
 
-        self.draw_glass_panel_opacity(x, y, w, h, base_tint, frame_alpha, true, outer_border, opacity);
+        self.draw_glass_panel_rounded(
+            x,
+            y,
+            w,
+            h,
+            win_r,
+            base_tint,
+            frame_alpha,
+            true,
+            outer_border,
+            opacity,
+        );
 
-        // 3. Soft glossy titlebar highlight band & frosted halo behind title caption
+        // 3. Minor top crystal glint + dynamic feathered white glow tightly hugging the title font
         if self.transparent_theme && w > 24 {
-            let title_gloss = ((if pal.is_light { 68u32 } else { 30u32 }) * opacity) >> 8;
-            self.fill_rect_alpha(x + 2, y + 2, w - 4, (titlebar_h / 2).max(12), 0xFFFFFF, title_gloss);
-            if pal.is_light && focused {
-                let tw = (font_ui_15().measure_str(title) + 22).min((w - 160).max(40)).max(40);
-                self.fill_rounded_rect(x + 30, y + 6, tw, 22, 0xFFFFFF, (118 * opacity) >> 8);
-            }
+            let minor_glint = if hovered_title {
+                26u32
+            } else if focused {
+                18u32
+            } else {
+                10u32
+            };
+            let glint_pad = win_r.max(2);
+            self.fill_rect_alpha(
+                x + glint_pad,
+                y + 2,
+                (w - glint_pad * 2).max(0),
+                6,
+                0xFFFFFF,
+                (minor_glint * opacity) >> 8,
+            );
+            let max_tw = (w - 160).max(16);
+            let tw = font_ui_15().measure_str(title).min(max_tw).max(16);
+            let title_clip = DirtyRect::new(x + 2, y + 2, (w - 4).max(0), (titlebar_h - 3).max(0));
+            // Subtle crisp white halo behind the 18x18 titlebar app icon
+            let prev_clip = self.clip;
+            self.clip = self.clip.intersect(title_clip);
+            let icon_glow = ((if focused { 118u32 } else { 72u32 }) * opacity) >> 8;
+            self.draw_radial_glow(x + 21, y + 17, 15, 0xFFFFFF, icon_glow);
+            self.clip = prev_clip;
+            // Dynamic luminance-adaptive feathered white mist wrapping the title font
+            self.draw_title_glow(x + 36, y + 8, tw, 16, title_clip, opacity, focused);
         }
 
-        // 4. Titlebar icon + crisp anti-aliased title text
+        // 4. Titlebar icon + crisp anti-aliased title text inside the dynamic white glow
         self.draw_icon_18(icon, x + 12, y + 8, if focused { pal.accent } else { pal.text_muted });
-        self.draw_ui_clipped(
-            x + 36,
-            y + 8,
-            x + w - 124,
-            title,
-            if focused { pal.text_primary } else { pal.text_muted },
-        );
+        let title_col = if self.transparent_theme {
+            if focused { 0x0B1220 } else { 0x1E293B }
+        } else if focused {
+            pal.text_primary
+        } else {
+            pal.text_muted
+        };
+        self.draw_ui_clipped(x + 36, y + 8, x + w - 124, title, title_col);
 
         // 5. Connected 3-Button Jewel Crystal Caption Pill (Minimize | Maximize/Restore | Close)
         let pill_x = x + w - 114;
@@ -1236,7 +1615,7 @@ impl FluxCompositor {
         let max_w = 31;
         let close_w = 42;
         let bh = 22;
-        let tray_border = if pal.is_light { 0x64748B } else { 0x0F172A };
+        let tray_border = if pal.is_light { 0x334155 } else { 0x0F172A };
 
         // Connected recessed outer bezel around all three caption buttons
         self.fill_rect_alpha(
@@ -1245,89 +1624,95 @@ impl FluxCompositor {
             min_w + max_w + close_w + 4,
             bh + 1,
             tray_border,
-            (150 * opacity) >> 8,
+            (135 * opacity) >> 8,
         );
 
-        // 5a. Minimize button glass jewel
-        let min_base = if hovered_min {
-            if pal.is_light { 0x7DD3FC } else { 0x0284C7 }
-        } else if pal.is_light {
-            0xE2ECF7
+        // Sample live luminance behind Min/Max clear glass buttons for razor-crisp glyph contrast
+        let caption_luma = self.sample_scene_luma(pill_x, pill_y, min_w + max_w, bh);
+        let caption_fg = if caption_luma < 132 {
+            if focused { 0xFFFFFF } else { 0xCBD5E1 }
+        } else if focused {
+            0x0B1220
         } else {
-            0x273449
+            0x334155
         };
-        self.fill_rect_alpha(
-            pill_x,
-            pill_y,
-            min_w,
-            bh,
-            min_base,
-            ((if hovered_min { 225u32 } else { 155u32 }) * opacity) >> 8,
-        );
+
+        // 5a. Minimize button clear crystal glass jewel
+        if hovered_min {
+            self.fill_rect_alpha(
+                pill_x,
+                pill_y,
+                min_w,
+                bh,
+                0x0284C7,
+                (198 * opacity) >> 8,
+            );
+            self.draw_glass_pill_glow(pill_x, pill_y, min_w, bh, 0x38BDF8, (115 * opacity) >> 8);
+        } else if !self.transparent_theme {
+            self.fill_rect_alpha(
+                pill_x,
+                pill_y,
+                min_w,
+                bh,
+                if pal.is_light { 0xE2ECF7 } else { 0x273449 },
+                (180 * opacity) >> 8,
+            );
+        }
         self.fill_rect_alpha(
             pill_x,
             pill_y,
             min_w,
             bh / 2,
             0xFFFFFF,
-            ((if hovered_min { 95u32 } else { 62u32 }) * opacity) >> 8,
+            ((if hovered_min { 72u32 } else { 28u32 }) * opacity) >> 8,
         );
-        if hovered_min {
-            self.draw_glass_pill_glow(pill_x, pill_y, min_w, bh, 0x38BDF8, (115 * opacity) >> 8);
-        }
-        self.fill_rect_alpha(pill_x, pill_y, min_w, 1, 0xFFFFFF, (120 * opacity) >> 8);
+        self.fill_rect_alpha(pill_x, pill_y, min_w, 1, 0xFFFFFF, (115 * opacity) >> 8);
         self.draw_icon_12(
             IconId::Minimize,
             pill_x + 9,
             pill_y + 5,
-            if hovered_min { 0xFFFFFF } else if focused { pal.text_primary } else { pal.text_muted },
+            if hovered_min { 0xFFFFFF } else { caption_fg },
         );
 
-        // 5b. Maximize / Restore toggle button glass jewel
+        // 5b. Maximize / Restore toggle button clear crystal glass jewel
         let max_x = pill_x + min_w + 1;
-        let max_base = if hovered_max {
-            if pal.is_light { 0x7DD3FC } else { 0x0284C7 }
-        } else if pal.is_light {
-            0xE2ECF7
-        } else {
-            0x273449
-        };
-        self.fill_rect_alpha(
-            max_x,
-            pill_y,
-            max_w,
-            bh,
-            max_base,
-            ((if hovered_max { 225u32 } else { 155u32 }) * opacity) >> 8,
-        );
+        if hovered_max {
+            self.fill_rect_alpha(
+                max_x,
+                pill_y,
+                max_w,
+                bh,
+                0x0284C7,
+                (198 * opacity) >> 8,
+            );
+            self.draw_glass_pill_glow(max_x, pill_y, max_w, bh, 0x38BDF8, (115 * opacity) >> 8);
+        } else if !self.transparent_theme {
+            self.fill_rect_alpha(
+                max_x,
+                pill_y,
+                max_w,
+                bh,
+                if pal.is_light { 0xE2ECF7 } else { 0x273449 },
+                (180 * opacity) >> 8,
+            );
+        }
         self.fill_rect_alpha(
             max_x,
             pill_y,
             max_w,
             bh / 2,
             0xFFFFFF,
-            ((if hovered_max { 95u32 } else { 62u32 }) * opacity) >> 8,
+            ((if hovered_max { 72u32 } else { 28u32 }) * opacity) >> 8,
         );
-        if hovered_max {
-            self.draw_glass_pill_glow(max_x, pill_y, max_w, bh, 0x38BDF8, (115 * opacity) >> 8);
-        }
-        self.fill_rect_alpha(max_x, pill_y, max_w, 1, 0xFFFFFF, (120 * opacity) >> 8);
-        let max_fg = if hovered_max {
-            0xFFFFFF
-        } else if focused {
-            pal.text_primary
-        } else {
-            pal.text_muted
-        };
+        self.fill_rect_alpha(max_x, pill_y, max_w, 1, 0xFFFFFF, (115 * opacity) >> 8);
+        let max_fg = if hovered_max { 0xFFFFFF } else { caption_fg };
         if maximized {
             // Restore (overlapping twin-window glyph)
             let gx = max_x + 10;
             let gy = pill_y + 6;
-            // Back window frame (top-right offset)
             self.fill_rect_alpha(gx + 3, gy, 8, 2, max_fg, opacity);
             self.fill_rect_alpha(gx + 10, gy, 1, 7, max_fg, opacity);
             self.fill_rect_alpha(gx + 8, gy + 6, 3, 1, max_fg, opacity);
-            // Front window frame (bottom-left)
             self.fill_rect_alpha(gx, gy + 3, 8, 2, max_fg, opacity);
             self.stroke_rect_alpha(gx, gy + 3, 8, 7, max_fg, opacity);
         } else {
@@ -1338,69 +1723,76 @@ impl FluxCompositor {
             self.stroke_rect_alpha(gx, gy, 10, 9, max_fg, opacity);
         }
 
-        // 5c. Close button ruby crystal jewel
+        // 5c. Close button translucent ruby crystal jewel
         let close_x = max_x + max_w + 1;
-
-        // Close button ruby crystal jewel (subtle tinted at rest when focused, backlit ruby glow on hover!)
         let close_base = if hovered_close {
             0xE11D48
         } else if focused {
-            if pal.is_light { 0xE07A7A } else { 0x991B1B }
-        } else if pal.is_light {
-            0xCBD5E1
+            0xDC2626
         } else {
-            0x334155
+            0x991B1B
         };
         let close_alpha = if hovered_close {
-            242u32
+            232u32
         } else if focused {
-            if pal.is_light { 195u32 } else { 175u32 }
+            142u32
         } else {
-            135u32
+            58u32
         };
         self.fill_rect_alpha(close_x, pill_y, close_w, bh, close_base, (close_alpha * opacity) >> 8);
-        // Upper glossy specular reflection
         self.fill_rect_alpha(
             close_x,
             pill_y,
             close_w,
             bh / 2,
             0xFFFFFF,
-            ((if hovered_close { 112u32 } else { 68u32 }) * opacity) >> 8,
+            ((if hovered_close { 82u32 } else { 42u32 }) * opacity) >> 8,
         );
         if hovered_close {
             self.draw_glass_pill_glow(close_x, pill_y, close_w, bh, 0xFB7185, (145 * opacity) >> 8);
         }
-        self.fill_rect_alpha(close_x, pill_y, close_w, 1, 0xFFFFFF, (135 * opacity) >> 8);
+        self.fill_rect_alpha(close_x, pill_y, close_w, 1, 0xFFFFFF, (125 * opacity) >> 8);
         self.draw_icon_12(
             IconId::Close,
             close_x + 15,
             pill_y + 5,
-            if hovered_close || focused { 0xFFFFFF } else { pal.text_muted },
+            if hovered_close || focused { 0xFFFFFF } else { caption_fg },
         );
 
-        // 6. Recessed inner content well framed inside the 7px crystal glass border!
+        // 6. Recessed rounded inner app content space (calibrated less-transparent frosted
+        //    surface so app text and controls stay calm and crisp while the surrounding
+        //    titlebar, outer bezel, taskbar, and menus remain pure clear crystal glass!)
         let bezel = 7;
         let wx = x + bezel;
         let wy = y + titlebar_h;
         let ww = w - bezel * 2;
         let wh = h - titlebar_h - bezel;
+        let well_r = if maximized { 0 } else { 7 };
         if ww > 8 && wh > 8 {
-            // Outer white glass inner-rim + dark recessed inner frame
-            self.stroke_rect_alpha(wx - 1, wy - 1, ww + 2, wh + 2, 0xFFFFFF, ((if pal.is_light { 165u32 } else { 65u32 }) * opacity) >> 8);
-            let well_alpha = if self.transparent_theme {
-                ((if pal.is_light { 244u32 } else { 236u32 }) * opacity) >> 8
+            if self.transparent_theme {
+                self.stroke_rounded_rect_r(
+                    wx - 1,
+                    wy - 1,
+                    ww + 2,
+                    wh + 2,
+                    if well_r > 0 { well_r + 1 } else { 0 },
+                    0xFFFFFF,
+                    ((if pal.is_light { 135u32 } else { 62u32 }) * opacity) >> 8,
+                );
+                // Calibrated frosted app content well (~77% crisp readability + ~23% live frosted backdrop)
+                let well_alpha = ((if pal.is_light { 196u32 } else { 202u32 }) * opacity) >> 8;
+                self.fill_rounded_rect_r(wx, wy, ww, wh, well_r, pal.well_bg, well_alpha);
+                self.stroke_rounded_rect_r(wx, wy, ww, wh, well_r, outer_border, (150 * opacity) >> 8);
             } else {
-                opacity
-            };
-            self.fill_rect_alpha(wx, wy, ww, wh, pal.well_bg, well_alpha);
-            self.stroke_rect_alpha(wx, wy, ww, wh, outer_border, (155 * opacity) >> 8);
+                self.fill_rounded_rect_r(wx, wy, ww, wh, well_r, pal.well_bg, opacity);
+                self.stroke_rounded_rect_r(wx, wy, ww, wh, well_r, outer_border, (165 * opacity) >> 8);
+            }
         }
 
         // 7. Subtle diagonal bottom-right Crystal Glass resize grip cue (when windowed)
         if !maximized && w > 80 && h > 60 {
-            let gx = x + w - 4;
-            let gy = y + h - 4;
+            let gx = x + w - 7;
+            let gy = y + h - 7;
             let grip_col = if pal.is_light { 0x475569 } else { 0x94A3B8 };
             let ga = (165 * opacity) >> 8;
             for i in 0..3 {
@@ -1452,21 +1844,37 @@ impl FluxCompositor {
         );
     }
 
-    /// Render a refined beveled crystal section card inside an application window.
+    /// Render a smooth rounded beveled crystal section card inside an application window.
     pub fn draw_glass_card(&mut self, x: i32, y: i32, w: i32, h: i32, tint_rgb: u32, border_rgb: u32) {
         if !self.clip.intersects(x, y, w, h) {
             return;
         }
         let is_light = self.theme_mode == ThemeMode::Light;
-        let alpha = if self.transparent_theme {
-            if is_light { 235 } else { 212 }
+        let rad = 8;
+        if self.transparent_theme {
+            let fill = if is_light { tint_rgb } else { 0x172030 };
+            let alpha = if is_light { 158u32 } else { 174u32 };
+            self.fill_rounded_rect_r(x, y, w, h, rad, fill, alpha);
+            if h >= 10 && w >= 16 {
+                self.fill_rect_alpha(
+                    x + rad,
+                    y + 1,
+                    (w - rad * 2).max(0),
+                    1,
+                    0xFFFFFF,
+                    if is_light { 165 } else { 52 },
+                );
+            }
+            let rim = if border_rgb == 0xE2E8F0 || border_rgb == 0x263142 {
+                if is_light { 0xCBD5E1 } else { 0x334155 }
+            } else {
+                border_rgb
+            };
+            self.stroke_rounded_rect_r(x, y, w, h, rad, rim, 175);
         } else {
-            255
-        };
-        self.fill_rounded_rect(x, y, w, h, tint_rgb, alpha);
-        // Subtle top bevel sheen
-        self.fill_rect_alpha(x + 2, y + 1, (w - 4).max(0), 1, 0xFFFFFF, if is_light { 165 } else { 42 });
-        self.stroke_rect_alpha(x, y, w, h, border_rgb, 175);
+            self.fill_rounded_rect_r(x, y, w, h, rad, tint_rgb, 255);
+            self.stroke_rounded_rect_r(x, y, w, h, rad, border_rgb, 195);
+        }
     }
 
     /// Render a real-time executive telemetry area/line sparkline chart (`samples` in `0..=100`).
@@ -1483,39 +1891,45 @@ impl FluxCompositor {
             return;
         }
         let pal = self.palette();
-        let bg = if pal.is_light { 0xF3F4F6 } else { 0x0E1015 };
-        self.fill_rect_alpha(x, y, w, h, bg, 225);
+        let rad = 6;
+        if self.transparent_theme {
+            let bg = if pal.is_light { 0xE2E8F0 } else { 0x0B1220 };
+            self.fill_rounded_rect_r(x, y, w, h, rad, bg, if pal.is_light { 145 } else { 178 });
+        } else {
+            let bg = if pal.is_light { 0xF3F4F6 } else { 0x0E1015 };
+            self.fill_rounded_rect_r(x, y, w, h, rad, bg, 255);
+        }
         for q in 1..4 {
             let gy = y + (h * q) / 4;
-            self.fill_rect_alpha(x + 1, gy, w - 2, 1, pal.divider, 95);
+            self.fill_rect_alpha(x + 2, gy, w - 4, 1, pal.divider, 90);
         }
         for q in 1..5 {
             let gx = x + (w * q) / 5;
-            self.fill_rect_alpha(gx, y + 1, 1, h - 2, pal.divider, 65);
+            self.fill_rect_alpha(gx, y + 2, 1, h - 4, pal.divider, 65);
         }
         if samples.len() >= 2 {
             let n = samples.len();
-            let mut prev_x = x + 2;
-            let mut prev_y = y + h - 2 - (((samples[0].min(100) as i32) * (h - 6)) / 100);
+            let mut prev_x = x + 3;
+            let mut prev_y = y + h - 3 - (((samples[0].min(100) as i32) * (h - 8)) / 100);
             for i in 1..n {
-                let sx = x + 2 + ((i as i32) * (w - 4)) / ((n - 1) as i32);
-                let sy = y + h - 2 - (((samples[i].min(100) as i32) * (h - 6)) / 100);
+                let sx = x + 3 + ((i as i32) * (w - 6)) / ((n - 1) as i32);
+                let sy = y + h - 3 - (((samples[i].min(100) as i32) * (h - 8)) / 100);
                 let span_w = (sx - prev_x).max(1);
                 let mid_y = (prev_y + sy) / 2;
-                let fill_h = (y + h - 1 - mid_y).max(0);
+                let fill_h = (y + h - 2 - mid_y).max(0);
                 if fill_h > 0 {
-                    self.fill_rect_alpha(prev_x, mid_y, span_w, fill_h, line_rgb, if pal.is_light { 42 } else { 52 });
+                    self.fill_rect_alpha(prev_x, mid_y, span_w, fill_h, line_rgb, if pal.is_light { 54 } else { 62 });
                 }
                 self.draw_line_aa(prev_x, prev_y, sx, sy, line_rgb);
                 prev_x = sx;
                 prev_y = sy;
             }
         }
-        self.stroke_rect_alpha(x, y, w, h, pal.card_border, 190);
+        self.stroke_rounded_rect_r(x, y, w, h, rad, if pal.is_light { 0x94A3B8 } else { pal.card_border }, 175);
     }
 
-    /// Render a glossy beveled **Crystal Glass button** with upper-half specular reflection,
-    /// inner white bevel edge, and luminous backlit hover/active glow.
+    /// Render a smooth rounded beveled **Crystal Glass button** for application content spaces
+    /// with calibrated semi-frosted legibility, specular top shine, and backlit hover/active glow.
     #[allow(clippy::too_many_arguments)]
     pub fn draw_glass_button(
         &mut self,
@@ -1532,87 +1946,210 @@ impl FluxCompositor {
             return;
         }
         let is_light = self.theme_mode == ThemeMode::Light;
+        let rad = 6;
 
-        let fill = if active {
-            if hovered {
-                blend_rgb_fast(accent_rgb, 0xFFFFFF, if is_light { 26 } else { 36 })
+        if self.transparent_theme {
+            if active {
+                let fill = if hovered {
+                    blend_rgb_fast(accent_rgb, 0xFFFFFF, 24)
+                } else {
+                    accent_rgb
+                };
+                self.fill_rounded_rect_r(x, y, w, h, rad, fill, 228);
+                if h >= 10 && w >= 12 {
+                    let half_h = ((h - 2) * 42) / 100;
+                    self.fill_rounded_rect_r(x + 2, y + 1, w - 4, half_h.max(2), 4, 0xFFFFFF, 46);
+                    self.fill_rect_alpha(x + rad, y + 1, (w - rad * 2).max(0), 1, 0xFFFFFF, 155);
+                    self.draw_glass_pill_glow(x + 1, y + 1, w - 2, h - 2, accent_rgb, 72);
+                }
             } else {
+                let fill = if hovered {
+                    blend_rgb_fast(if is_light { 0xFFFFFF } else { base_rgb }, accent_rgb, if is_light { 34 } else { 46 })
+                } else if is_light {
+                    0xFFFFFF
+                } else {
+                    base_rgb
+                };
+                let alpha = if hovered {
+                    if is_light { 188u32 } else { 182u32 }
+                } else if is_light {
+                    152u32
+                } else {
+                    162u32
+                };
+                self.fill_rounded_rect_r(x, y, w, h, rad, fill, alpha);
+                if h >= 10 && w >= 12 {
+                    let half_h = ((h - 2) * 42) / 100;
+                    self.fill_rounded_rect_r(
+                        x + 2,
+                        y + 1,
+                        w - 4,
+                        half_h.max(2),
+                        4,
+                        0xFFFFFF,
+                        if hovered { if is_light { 58 } else { 28 } } else if is_light { 36 } else { 16 },
+                    );
+                    self.fill_rect_alpha(
+                        x + rad,
+                        y + 1,
+                        (w - rad * 2).max(0),
+                        1,
+                        0xFFFFFF,
+                        if is_light { 165 } else { 68 },
+                    );
+                    if hovered {
+                        self.draw_glass_pill_glow(x + 1, y + 1, w - 2, h - 2, accent_rgb, 62);
+                    }
+                }
+            }
+        } else {
+            let fill = if active {
                 accent_rgb
-            }
-        } else if hovered {
-            blend_rgb_fast(base_rgb, accent_rgb, if is_light { 36 } else { 44 })
-        } else {
-            base_rgb
-        };
-
-        let alpha = if self.transparent_theme {
-            if active { 238 } else if hovered { 218 } else { 188 }
-        } else {
-            255
-        };
-
-        self.fill_rounded_rect(x, y, w, h, fill, alpha);
-
-        // Signature Crystal Glass upper-half glossy specular band + inner top bevel
-        if self.transparent_theme && h >= 10 && w >= 10 {
-            let half_h = ((h - 2) * 46) / 100;
-            let gloss_a = if active {
-                68
             } else if hovered {
-                if is_light { 86 } else { 48 }
-            } else if is_light {
-                64
+                blend_rgb_fast(base_rgb, accent_rgb, 36)
             } else {
-                28
+                base_rgb
             };
-            self.fill_rect_alpha(x + 2, y + 1, w - 4, half_h.max(2), 0xFFFFFF, gloss_a);
-            self.fill_rect_alpha(x + 2, y + 1, w - 4, 1, 0xFFFFFF, if is_light { 165 } else { 78 });
-            if hovered || active {
-                self.draw_glass_pill_glow(x + 1, y + 1, w - 2, h - 2, accent_rgb, if active { 75 } else { 62 });
-            }
+            self.fill_rounded_rect_r(x, y, w, h, rad, fill, 255);
         }
 
         let border = if active {
             blend_rgb_fast(accent_rgb, 0x0F172A, if is_light { 35 } else { 0 })
         } else if hovered {
-            blend_rgb_fast(if is_light { 0x64748B } else { 0x475569 }, accent_rgb, 130)
+            blend_rgb_fast(if is_light { 0x64748B } else { 0x64748B }, accent_rgb, 145)
         } else if is_light {
-            0xB6C4D6
+            0x94A3B8
         } else {
-            0x364359
+            0x475569
         };
-        self.stroke_rect_alpha(x, y, w, h, border, if active || hovered { 225 } else { 165 });
+        self.stroke_rounded_rect_r(x, y, w, h, rad, border, if active || hovered { 215 } else { 155 });
     }
 
-    /// Render a luminous frosted **Crystal Glass taskbar** across the bottom of the desktop
-    /// with diagonal glass reflections, upper-half glossy sheen, and double top specular rim.
+    /// Render a pure transparent rounded crystal button for clear-glass shell surfaces
+    /// (Start Menu, Audio Flyout, Taskbar tray) with zero milky white tint wash.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_clear_glass_button(
+        &mut self,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        base_rgb: u32,
+        accent_rgb: u32,
+        active: bool,
+        hovered: bool,
+    ) {
+        if !self.clip.intersects(x - 1, y - 1, w + 2, h + 2) {
+            return;
+        }
+        let is_light = self.theme_mode == ThemeMode::Light;
+        let rad = 6;
+
+        if self.transparent_theme {
+            if active {
+                let fill = if hovered {
+                    blend_rgb_fast(accent_rgb, 0xFFFFFF, 24)
+                } else {
+                    accent_rgb
+                };
+                self.fill_rounded_rect_r(x, y, w, h, rad, fill, 212);
+                if h >= 10 && w >= 12 {
+                    let half_h = ((h - 2) * 42) / 100;
+                    self.fill_rounded_rect_r(x + 2, y + 1, w - 4, half_h.max(2), 4, 0xFFFFFF, 44);
+                    self.fill_rect_alpha(x + rad, y + 1, (w - rad * 2).max(0), 1, 0xFFFFFF, 145);
+                    self.draw_glass_pill_glow(x + 1, y + 1, w - 2, h - 2, accent_rgb, 72);
+                }
+            } else {
+                let depth_a = if hovered {
+                    if is_light { 16u32 } else { 44u32 }
+                } else if is_light {
+                    8u32
+                } else {
+                    30u32
+                };
+                self.fill_rounded_rect_r(x, y, w, h, rad, 0x050A14, depth_a);
+                if h >= 10 && w >= 12 {
+                    let half_h = ((h - 2) * 42) / 100;
+                    let gloss_a = if hovered {
+                        if is_light { 40u32 } else { 26u32 }
+                    } else if is_light {
+                        24u32
+                    } else {
+                        14u32
+                    };
+                    self.fill_rounded_rect_r(x + 2, y + 1, w - 4, half_h.max(2), 4, 0xFFFFFF, gloss_a);
+                    self.fill_rect_alpha(
+                        x + rad,
+                        y + 1,
+                        (w - rad * 2).max(0),
+                        1,
+                        0xFFFFFF,
+                        if hovered { 155 } else if is_light { 120 } else { 64 },
+                    );
+                    if hovered {
+                        self.draw_glass_pill_glow(x + 1, y + 1, w - 2, h - 2, accent_rgb, 68);
+                    }
+                }
+            }
+        } else {
+            let fill = if active {
+                accent_rgb
+            } else if hovered {
+                blend_rgb_fast(base_rgb, accent_rgb, 36)
+            } else {
+                base_rgb
+            };
+            self.fill_rounded_rect_r(x, y, w, h, rad, fill, 255);
+        }
+
+        let border = if active {
+            blend_rgb_fast(accent_rgb, 0x0F172A, if is_light { 35 } else { 0 })
+        } else if hovered {
+            blend_rgb_fast(if is_light { 0x334155 } else { 0x64748B }, accent_rgb, 145)
+        } else if is_light {
+            0x334155
+        } else {
+            0x475569
+        };
+        self.stroke_rounded_rect_r(x, y, w, h, rad, border, if active || hovered { 215 } else { 145 });
+    }
+
+    /// Render a pure transparent **Crystal Glass taskbar** across the bottom of the desktop
+    /// (zero milky white wash — crisp frosted refraction, subtle diagonal shine, and 1px
+    /// bright white crystal top bevel).
     pub fn draw_glass_taskbar(&mut self, y: i32, h: i32) {
         let pal = self.palette();
-        let alpha = if pal.is_light { 164 } else { 154 };
-        let outer = if pal.is_light { 0x64748B } else { 0x060A14 };
-        self.draw_glass_panel_opacity(0, y, self.width, h, pal.taskbar_tint, alpha, false, outer, 255);
+        let outer = if pal.is_light { 0x1E293B } else { 0x060A14 };
+        self.draw_glass_panel_rounded(0, y, self.width, h, 0, pal.taskbar_tint, 0, false, outer, 255);
         if self.transparent_theme {
-            // Double specular top bezel (crisp dark outer edge + luminous bright white crystal bevel)
-            self.fill_rect_alpha(0, y, self.width, 1, outer, 190);
-            self.fill_rect_alpha(0, y + 1, self.width, 1, 0xFFFFFF, if pal.is_light { 205 } else { 96 });
-            // Upper-half translucent glass sheen across the entire taskbar
-            self.fill_rect_alpha(0, y + 2, self.width, (h / 2) - 3, 0xFFFFFF, if pal.is_light { 58 } else { 26 });
+            // Double specular top bezel (crisp outer edge + bright white 1px crystal bevel)
+            self.fill_rect_alpha(0, y, self.width, 1, outer, 175);
+            self.fill_rect_alpha(0, y + 1, self.width, 1, 0xFFFFFF, if pal.is_light { 165 } else { 96 });
+            // Minor whisper-thin upper shine line (never milky)
+            self.fill_rect_alpha(0, y + 2, self.width, 10, 0xFFFFFF, if pal.is_light { 20 } else { 12 });
             // Subtle bottom depth anchor
-            self.fill_rect_alpha(0, y + h - 3, self.width, 3, 0x050A14, if pal.is_light { 24 } else { 52 });
+            self.fill_rect_alpha(0, y + h - 2, self.width, 2, 0x050A14, if pal.is_light { 28 } else { 52 });
         }
     }
 
-    /// Render a glossy crystal progress bar with specular highlight strip.
+    /// Render a translucent rounded crystal progress bar with crisp specular highlight strip.
     pub fn draw_progress_bar(&mut self, x: i32, y: i32, w: i32, h: i32, pct: u32, fill_rgb: u32) {
         let pal = self.palette();
-        let track = if pal.is_light { 0xD2DCE8 } else { 0x1E2636 };
-        self.fill_rounded_rect(x, y, w, h, track, 235);
-        self.stroke_rect_alpha(x, y, w, h, pal.card_border, 170);
+        let rad = (h / 2).clamp(2, 5);
+        if self.transparent_theme {
+            self.fill_rounded_rect_r(x, y, w, h, rad, 0x050A14, if pal.is_light { 46 } else { 105 });
+            self.fill_rect_alpha(x + rad, y + 1, (w - rad * 2).max(0), 1, 0xFFFFFF, 48);
+            self.stroke_rounded_rect_r(x, y, w, h, rad, if pal.is_light { 0x64748B } else { pal.card_border }, 155);
+        } else {
+            let track = if pal.is_light { 0xD2DCE8 } else { 0x1E2636 };
+            self.fill_rounded_rect_r(x, y, w, h, rad, track, 255);
+            self.stroke_rounded_rect_r(x, y, w, h, rad, pal.card_border, 175);
+        }
         let fw = ((w as u64) * (pct.min(100) as u64) / 100) as i32;
         if fw > 0 {
-            self.fill_rounded_rect(x, y, fw, h, fill_rgb, 245);
-            if h >= 6 && fw >= 4 {
-                self.fill_rect_alpha(x + 1, y + 1, fw - 2, (h / 2).max(2), 0xFFFFFF, 78);
+            self.fill_rounded_rect_r(x, y, fw, h, rad, fill_rgb, 238);
+            if h >= 6 && fw >= 6 {
+                self.fill_rect_alpha(x + rad, y + 1, (fw - rad * 2).max(1), (h / 2 - 1).max(1), 0xFFFFFF, 62);
             }
         }
     }
@@ -1631,10 +2168,53 @@ impl FluxCompositor {
         rgb: u32,
     ) {
         let ch = atlas.cell_h as i32;
-        if y + ch <= self.clip.y0 || y >= self.clip.y1 || x >= self.clip.x1 {
+        if y + ch <= self.clip.y0 || y >= self.clip.y1 || x >= self.clip.x1 || text.is_empty() {
             return;
         }
         let cw = atlas.cell_w;
+
+        // Adaptive luminance contrast for pure clear transparent glass surfaces:
+        // preserves exact requested color when contrast is already strong, and cleanly
+        // lifts/anchors text + micro-shadow whenever transparent glass passes over dark scenery.
+        let mut eff_rgb = rgb;
+        let mut drop_shadow = false;
+        if self.transparent_theme {
+            let mut tw = 0i32;
+            for b in text.bytes() {
+                let adv = atlas.advance(b);
+                if x + tw + adv > max_x {
+                    break;
+                }
+                tw += adv;
+            }
+            if tw > 0 {
+                let bg_luma = self.sample_scene_luma(x, y, tw, ch);
+                let fg_luma = Self::rgb_luma(rgb);
+                let r = (rgb >> 16) & 0xFF;
+                let g = (rgb >> 8) & 0xFF;
+                let b = rgb & 0xFF;
+                let sat = r.max(g).max(b) - r.min(g).min(b);
+                if fg_luma.abs_diff(bg_luma) < 126 {
+                    if bg_luma < 146 {
+                        eff_rgb = if sat < 34 {
+                            if fg_luma > 88 { 0xE2E8F0 } else { 0xF8FAFC }
+                        } else {
+                            blend_rgb_fast(rgb, 0xFFFFFF, 140)
+                        };
+                        drop_shadow = true;
+                    } else {
+                        eff_rgb = if sat < 34 {
+                            if fg_luma > 88 { 0x1E293B } else { 0x09111F }
+                        } else {
+                            blend_rgb_fast(rgb, 0x09111F, 125)
+                        };
+                    }
+                } else if fg_luma >= 195 && (42..=178).contains(&bg_luma) {
+                    drop_shadow = true;
+                }
+            }
+        }
+
         let mut cx = x;
         for b in text.bytes() {
             let adv = atlas.advance(b);
@@ -1643,6 +2223,26 @@ impl FluxCompositor {
             }
             if cx + (cw as i32) > self.clip.x0 && cx < self.clip.x1 {
                 if let Some(alpha_map) = atlas.glyph_alpha(b) {
+                    if drop_shadow {
+                        for gy in 0..atlas.cell_h {
+                            let sy = y + gy as i32 + 1;
+                            if sy < self.clip.y0 || sy >= self.clip.y1 {
+                                continue;
+                            }
+                            let row_off = gy * cw;
+                            for gx in 0..cw {
+                                let sx = cx + gx as i32 + 1;
+                                if sx < self.clip.x0 || sx >= self.clip.x1 {
+                                    continue;
+                                }
+                                let a = (alpha_map[row_off + gx] as u32 * 145) >> 8;
+                                if a > 0 {
+                                    let bg = self.scene.get_pixel_unchecked(sx, sy);
+                                    self.scene.put_pixel_unchecked(sx, sy, blend_rgb_fast(bg, 0x040812, a));
+                                }
+                            }
+                        }
+                    }
                     for gy in 0..atlas.cell_h {
                         let py = y + gy as i32;
                         if py < self.clip.y0 || py >= self.clip.y1 {
@@ -1657,7 +2257,7 @@ impl FluxCompositor {
                             let a = alpha_map[row_off + gx] as u32;
                             if a > 0 {
                                 let bg = self.scene.get_pixel_unchecked(px, py);
-                                self.scene.put_pixel_unchecked(px, py, blend_rgb_fast(bg, rgb, a));
+                                self.scene.put_pixel_unchecked(px, py, blend_rgb_fast(bg, eff_rgb, a));
                             }
                         }
                     }
@@ -1695,6 +2295,30 @@ impl FluxCompositor {
         let Some(alpha_map) = atlas.alpha_slice(id) else {
             return;
         };
+        let mut eff_rgb = rgb;
+        if self.transparent_theme {
+            let bg_luma = self.sample_scene_luma(x, y, sz, sz);
+            let fg_luma = Self::rgb_luma(rgb);
+            if fg_luma.abs_diff(bg_luma) < 88 {
+                let r = (rgb >> 16) & 0xFF;
+                let g = (rgb >> 8) & 0xFF;
+                let b = rgb & 0xFF;
+                let sat = r.max(g).max(b) - r.min(g).min(b);
+                if bg_luma < 132 {
+                    eff_rgb = if sat < 34 {
+                        0xF1F5F9
+                    } else {
+                        blend_rgb_fast(rgb, 0xFFFFFF, 118)
+                    };
+                } else {
+                    eff_rgb = if sat < 34 {
+                        0x0F172A
+                    } else {
+                        blend_rgb_fast(rgb, 0x0B1220, 118)
+                    };
+                }
+            }
+        }
         let sz_u = atlas.size;
         for iy in 0..sz_u {
             let py = y + iy as i32;
@@ -1710,7 +2334,7 @@ impl FluxCompositor {
                 let a = alpha_map[row_off + ix] as u32;
                 if a > 0 {
                     let bg = self.scene.get_pixel_unchecked(px, py);
-                    self.scene.put_pixel_unchecked(px, py, blend_rgb_fast(bg, rgb, a));
+                    self.scene.put_pixel_unchecked(px, py, blend_rgb_fast(bg, eff_rgb, a));
                 }
             }
         }

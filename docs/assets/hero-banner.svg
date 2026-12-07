@@ -10,13 +10,33 @@
       <stop offset="55%" stop-color="#1D4ED8"/>
       <stop offset="100%" stop-color="#3B82F6"/>
     </linearGradient>
-    <linearGradient id="logoNavy" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#0F294A"/>
-      <stop offset="100%" stop-color="#1A3F6E"/>
+    <radialGradient id="logoNavy" cx="50%" cy="22%" r="82%">
+      <stop offset="0%" stop-color="#13335E"/>
+      <stop offset="54%" stop-color="#091D38"/>
+      <stop offset="100%" stop-color="#050F20"/>
+    </radialGradient>
+    <radialGradient id="logoCaustic" cx="50%" cy="88%" r="52%">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.34"/>
+      <stop offset="100%" stop-color="#38BDF8" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="logoRim" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#7DD3FC" stop-opacity="0.72"/>
+      <stop offset="50%" stop-color="#38BDF8" stop-opacity="0.34"/>
+      <stop offset="100%" stop-color="#1D4ED8" stop-opacity="0.62"/>
+    </linearGradient>
+    <linearGradient id="logoSlashHi" x1="100%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#F0F9FF"/>
+      <stop offset="55%" stop-color="#BAE6FD"/>
+      <stop offset="100%" stop-color="#38BDF8"/>
+    </linearGradient>
+    <linearGradient id="logoSlashLo" x1="100%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="55%" stop-color="#0EA5E9"/>
+      <stop offset="100%" stop-color="#1D4ED8"/>
     </linearGradient>
     <linearGradient id="logoCobalt" x1="0%" y1="0%" x2="100%" y2="0%">
       <stop offset="0%" stop-color="#2563EB"/>
-      <stop offset="100%" stop-color="#3B82F6"/>
+      <stop offset="100%" stop-color="#38BDF8"/>
     </linearGradient>
     <pattern id="dotGrid" width="24" height="24" patternUnits="userSpaceOnUse">
       <circle cx="1.5" cy="1.5" r="1" fill="#CBD5E1" fill-opacity="0.55"/>
@@ -92,18 +112,23 @@
     <!-- Subtle Vertical Architectural Divider -->
     <line x1="252" y1="48" x2="252" y2="262" stroke="#E2E8F0" stroke-width="1.5"/>
 
-    <!-- Revamped ZirvOS Architectural Monogram -->
+    <!-- Purely Geometric ZirvOS Tri-Facet Crystal Core Emblem -->
     <g transform="translate(72, 91)" filter="url(#logoShadow)">
-      <rect x="0" y="0" width="128" height="128" rx="28" fill="url(#logoNavy)"/>
-      <rect x="1.5" y="1.5" width="125" height="125" rx="26.5" fill="none" stroke="#3B6EA8" stroke-opacity="0.35" stroke-width="1.5"/>
-      <!-- Upper Horizontal Beam -->
-      <rect x="30" y="30" width="68" height="14" rx="4" fill="#FFFFFF"/>
-      <!-- Structural Diagonal Ribbon -->
-      <polygon points="82,42 98,42 46,86 30,86" fill="#E2E8F0"/>
-      <!-- Lower Foundation Bar -->
-      <rect x="30" y="84" width="68" height="14" rx="4" fill="url(#logoCobalt)"/>
-      <!-- Atomic Capability Keystone Node -->
-      <rect x="86" y="63" width="12" height="12" rx="3" fill="#60A5FA"/>
+      <rect x="0" y="0" width="128" height="128" rx="30" fill="url(#logoNavy)"/>
+      <rect x="0" y="0" width="128" height="128" rx="30" fill="url(#logoCaustic)"/>
+      <path d="M 30 2 H 98 A 28 28 0 0 1 126 30 V 54 Q 64 72 2 54 V 30 A 28 28 0 0 1 30 2 Z" fill="#FFFFFF" fill-opacity="0.06"/>
+      <rect x="1.5" y="1.5" width="125" height="125" rx="28.5" fill="none" stroke="url(#logoRim)" stroke-width="2"/>
+      <g transform="translate(10.24, 10.24) scale(1.0752)" stroke-linejoin="round">
+        <polygon points="50,10 17.56,28.73 33.49,37.93 50,28.4" fill="#FFFFFF" stroke="#FFFFFF" stroke-width="0.35"/>
+        <polygon points="50,10 82.44,28.73 66.51,37.93 50,28.4" fill="#D8F3FF" stroke="#D8F3FF" stroke-width="0.35"/>
+        <polygon points="84.64,70 84.64,32.54 68.71,41.74 68.71,60.8" fill="#7DD3FC" stroke="#7DD3FC" stroke-width="0.35"/>
+        <polygon points="84.64,70 52.20,88.73 52.20,70.33 68.71,60.8" fill="#0EA5E9" stroke="#0EA5E9" stroke-width="0.35"/>
+        <polygon points="15.36,70 15.36,32.54 31.29,41.74 31.29,60.8" fill="#38BDF8" stroke="#38BDF8" stroke-width="0.35"/>
+        <polygon points="15.36,70 47.80,88.73 47.80,70.33 31.29,60.8" fill="#2563EB" stroke="#2563EB" stroke-width="0.35"/>
+        <polygon points="50,39.2 59.35,44.6 50,50 40.65,44.6" fill="#FFFFFF" stroke="#FFFFFF" stroke-width="0.3"/>
+        <polygon points="59.35,44.6 59.35,55.4 50,60.8 50,50" fill="#BAE6FD" stroke="#BAE6FD" stroke-width="0.3"/>
+        <polygon points="40.65,44.6 50,50 50,60.8 40.65,55.4" fill="#38BDF8" stroke="#38BDF8" stroke-width="0.3"/>
+      </g>
     </g>
 
     <!-- Main Executive Typography -->
@@ -115,7 +140,7 @@
 
       <text x="0" y="62" class="title">ZirvOS</text>
       <text x="0" y="96" class="subtitle">
-        100% Pure-Rust Non-POSIX OS — Zirvium Kernel · ZirvFS v1.0 · ZirvNet v1.0 · ZirvFlux · Zirv3D v2.0
+        100% Pure-Rust Non-POSIX OS — Zirvium Kernel · ZirvFS v2.0 · ZirvNet v1.0 · Crystal Glass &amp; ZirvSDK
       </text>
 
       <!-- Subtle Architectural Rule -->
@@ -147,7 +172,7 @@
         <g transform="translate(622, 0)">
           <rect x="0" y="0" width="166" height="32" rx="8" fill="#EFF6FF" stroke="#BFDBFE"/>
           <circle cx="15" cy="16" r="3.5" fill="#1D4ED8"/>
-          <text x="27" y="20" class="chip-text" fill="#1E3A8A">1.82 MiB Footprint</text>
+          <text x="27" y="20" class="chip-text" fill="#1E3A8A">2.08 MiB Footprint</text>
         </g>
       </g>
     </g>

@@ -132,16 +132,31 @@ impl<'a> Canvas<'a> {
         }
     }
 
-    fn fill_rounded_rect(&mut self, x: i32, y: i32, w: i32, h: i32, rgb: u32, alpha: u32) {
-        if w < 6 || h < 6 {
-            self.fill_rect_alpha(x, y, w, h, rgb, alpha);
+    /// Smooth clipped radial glow halo for the pure-black bootsplash emblem.
+    fn draw_radial_glow(&mut self, cx: i32, cy: i32, radius: i32, rgb: u32, max_alpha: u32) {
+        if radius <= 2 || max_alpha == 0 {
             return;
         }
-        self.fill_rect_alpha(x + 2, y, w - 4, 1, rgb, alpha);
-        self.fill_rect_alpha(x + 1, y + 1, w - 2, 1, rgb, alpha);
-        self.fill_rect_alpha(x, y + 2, w, h - 4, rgb, alpha);
-        self.fill_rect_alpha(x + 1, y + h - 2, w - 2, 1, rgb, alpha);
-        self.fill_rect_alpha(x + 2, y + h - 1, w - 4, 1, rgb, alpha);
+        let x0 = (cx - radius).max(0);
+        let y0 = (cy - radius).max(0);
+        let x1 = (cx + radius).min(self.w);
+        let y1 = (cy + radius).min(self.h);
+        let r2 = (radius as i64) * (radius as i64);
+        for py in y0..y1 {
+            let dy = (py - cy) as i64;
+            let dy2 = dy * dy;
+            for px in x0..x1 {
+                let dx = (px - cx) as i64;
+                let d2 = dx * dx + dy2;
+                if d2 < r2 {
+                    let f = ((r2 - d2) * 255 / r2) as u32;
+                    let a = (((f * f) >> 8) * max_alpha) >> 8;
+                    if a > 0 {
+                        self.blend_px(px, py, rgb, a);
+                    }
+                }
+            }
+        }
     }
 
     /// Draw an anti-aliased filled disc centered at `(cx, cy)` with radius `r`.
@@ -219,84 +234,100 @@ impl<'a> Canvas<'a> {
         self.fill_rect_alpha(rx0, ry0, rx1 - rx0, ry1 - ry0, 0x000000, 255);
     }
 
-    /// Draw a clean anti-aliased squircle for the ZirvOS Monogram.
-    fn fill_squircle(&mut self, x: i32, y: i32, s: i32, r: i32, rgb: u32, alpha: u32) {
-        let rad = r.clamp(0, s / 2);
-        let r2 = (rad as i64) * (rad as i64);
-        let x0 = x.max(0);
-        let y0 = y.max(0);
-        let x1 = (x + s).min(self.w);
-        let y1 = (y + s).min(self.h);
-        let span = ((rad as i64) * 2).max(1);
-        for py in y0..y1 {
-            let ly = py - y;
-            let dy = if ly < rad {
-                rad - ly
-            } else if ly >= s - rad {
-                ly - (s - 1 - rad)
-            } else {
-                0
-            };
-            let dy2 = (dy as i64) * (dy as i64);
-            for px in x0..x1 {
-                let lx = px - x;
-                let dx = if lx < rad {
-                    rad - lx
-                } else if lx >= s - rad {
-                    lx - (s - 1 - rad)
-                } else {
-                    0
-                };
-                if dx == 0 && dy == 0 {
-                    self.blend_px(px, py, rgb, alpha);
-                } else {
-                    let d2 = (dx as i64) * (dx as i64) + dy2;
-                    if d2 <= r2 {
-                        self.blend_px(px, py, rgb, alpha);
-                    } else if d2 <= r2 + span {
-                        let cov = (((r2 + span - d2) * 255) / span) as u32;
-                        self.blend_px(px, py, rgb, (cov * alpha) >> 8);
+    /// Render the purely non-alphabetic **ZirvOS Tri-Facet Crystal Core Emblem** (`112x112`)
+    /// with 4×4 sub-pixel supersampled anti-aliasing floating cleanly on pure `#000000`
+    /// (matches the Ring-3 ZirvFlux splash pixel-for-pixel).
+    fn draw_emblem(&mut self, cx: i32, cy: i32, is_reboot: bool) {
+        let glow_col = if is_reboot { 0xF59E0B } else { 0x0EA5E9 };
+        let cols: [u32; 9] = if is_reboot {
+            [0xFFFFFF, 0xFEF3C7, 0xFDE68A, 0xF59E0B, 0xFBBF24, 0xD97706, 0xFFFFFF, 0xFDE68A, 0xF59E0B]
+        } else {
+            [0xFFFFFF, 0xD8F3FF, 0x7DD3FC, 0x0EA5E9, 0x38BDF8, 0x2563EB, 0xFFFFFF, 0xBAE6FD, 0x38BDF8]
+        };
+
+        self.draw_radial_glow(cx, cy, 72, glow_col, 36);
+
+        let size = 112i32;
+        let x0 = cx - size / 2;
+        let y0 = cy - size / 2;
+        let bx0 = x0.max(0);
+        let by0 = y0.max(0);
+        let bx1 = (x0 + size).min(self.w);
+        let by1 = (y0 + size).min(self.h);
+        let denom = size * 8;
+
+        for py in by0..by1 {
+            let ly8 = (py - y0) * 8;
+            for px in bx0..bx1 {
+                let lx8 = (px - x0) * 8;
+                let mut r_sum = 0u32;
+                let mut g_sum = 0u32;
+                let mut b_sum = 0u32;
+                let mut hits = 0u32;
+
+                for sy in [1i32, 3, 5, 7] {
+                    let v = ((ly8 + sy) * 1000) / denom;
+                    let dy = v - 500;
+                    if dy.abs() > 405 {
+                        continue;
                     }
+                    for sx in [1i32, 3, 5, 7] {
+                        let u = ((lx8 + sx) * 1000) / denom;
+                        let dx = u - 500;
+                        let ax = dx.abs() * 1000;
+                        if ax > 348_000 {
+                            continue;
+                        }
+                        let d_tr = 500 * dx + 866 * dy;
+                        let d_tl = 500 * dx - 866 * dy;
+                        let hex_d = ax.max(d_tr.abs()).max(d_tl.abs());
+
+                        let idx = if hex_d <= 93_500 {
+                            if d_tr < 0 && d_tl > 0 {
+                                6
+                            } else if dx >= 0 {
+                                7
+                            } else {
+                                8
+                            }
+                        } else if (187_000..=346_400).contains(&hex_d) {
+                            if (dy > 0 && ax < 22_000)
+                                || ((866 * dx - 500 * dy) > 0 && d_tr.abs() < 22_000)
+                                || ((-866 * dx - 500 * dy) > 0 && d_tl.abs() < 22_000)
+                            {
+                                continue;
+                            }
+                            if d_tr < 0 && d_tl > 0 {
+                                if dx < 0 { 0 } else { 1 }
+                            } else if dx > 0 && d_tr > 0 {
+                                if 866 * dy < 500 * dx { 2 } else { 3 }
+                            } else if 866 * dy < -500 * dx {
+                                4
+                            } else {
+                                5
+                            }
+                        } else {
+                            continue;
+                        };
+
+                        let c = cols[idx];
+                        r_sum += (c >> 16) & 0xFF;
+                        g_sum += (c >> 8) & 0xFF;
+                        b_sum += c & 0xFF;
+                        hits += 1;
+                    }
+                }
+
+                if hits == 0 {
+                    continue;
+                }
+                let col = ((r_sum / hits) << 16) | ((g_sum / hits) << 8) | (b_sum / hits);
+                let cov = (hits * 255) / 16;
+                if cov > 0 {
+                    self.blend_px(px, py, col, cov);
                 }
             }
         }
-    }
-
-    /// Render the crisp **ZirvOS Architectural Monogram** (`92x92`) floating cleanly on pure black.
-    fn draw_emblem(&mut self, cx: i32, cy: i32, is_reboot: bool) {
-        let size = 92;
-        let x = cx - size / 2;
-        let y = cy - size / 2;
-        let rad = 22;
-
-        let rim_col = if is_reboot { 0xF59E0B } else { 0x38BDF8 };
-        let base_col = if is_reboot { 0xF59E0B } else { 0x3B82F6 };
-        let key_col = if is_reboot { 0xFCD34D } else { 0x7DD3FC };
-
-        // Crisp subtle luminous rim framing the obsidian-navy emblem on pitch black
-        self.fill_squircle(x - 1, y - 1, size + 2, rad + 1, rim_col, 72);
-        // Deep Midnight Sapphire body (#0B1E38)
-        self.fill_squircle(x, y, size, rad, 0x0B1E38, 255);
-        // Subtle top glass edge highlight
-        self.fill_rect_alpha(x + rad, y + 1, size - rad * 2, 1, rim_col, 145);
-        self.fill_rect_alpha(x + rad, y + size - 2, size - rad * 2, 1, 0x050E1C, 200);
-
-        // 1. Upper horizontal bar (pure white)
-        self.fill_rounded_rect(cx - 24, cy - 24, 48, 9, 0xFFFFFF, 255);
-
-        // 2. Diagonal structural beam (top-right -> bottom-left)
-        let steps = 31i32;
-        for step in 0..steps {
-            let py = cy - 16 + step;
-            let px = cx + 12 - (step * 36) / steps;
-            self.fill_rect_alpha(px, py, 11, 2, 0xE2E8F0, 252);
-        }
-
-        // 3. Lower foundation bar
-        self.fill_rounded_rect(cx - 24, cy + 15, 48, 9, base_col, 255);
-
-        // 4. Precision keystone dot
-        self.fill_rounded_rect(cx + 16, cy + 2, 8, 8, key_col, 255);
     }
 
     /// Interpolate smoothly along the 36-point circle (`step72` in `0..72`, `5 deg` resolution).

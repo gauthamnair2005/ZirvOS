@@ -52,32 +52,20 @@ button, select, input { font-family: inherit; }
 
 .wrap { max-width: 920px; margin: 0 auto; padding: 0 24px; }
 
-/* Pure HTML/CSS ZirvOS Monogram */
-.z-mark {
-  position: relative;
+/* Official ZirvOS Tri-Facet Crystal Core Brand Mark */
+.brand-logo {
   display: inline-block;
-  width: 26px; height: 26px;
-  border-radius: 22%;
-  background: linear-gradient(135deg, #0f294a, #1a3f6e);
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
   flex-shrink: 0;
+  box-shadow: 0 2px 6px rgba(5, 15, 32, 0.16);
 }
-.z-mark.z-sm { width: 18px; height: 18px; }
-.z-mark .z-top {
-  position: absolute; left: 24%; top: 24%; width: 52%; height: 11%;
-  border-radius: 1.5px; background: #ffffff;
-}
-.z-mark .z-diag {
-  position: absolute; left: 24%; top: 32%; width: 52%; height: 36%;
-  background: #e2e8f0;
-  clip-path: polygon(74% 0%, 100% 0%, 26% 100%, 0% 100%);
-}
-.z-mark .z-bot {
-  position: absolute; left: 24%; bottom: 24%; width: 52%; height: 11%;
-  border-radius: 1.5px; background: #3b82f6;
-}
-.z-mark .z-dot {
-  position: absolute; right: 24%; top: 49%; width: 10%; height: 10%;
-  border-radius: 1px; background: #60a5fa;
+.brand-logo.sm {
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
+  box-shadow: none;
 }
 
 /* Header */

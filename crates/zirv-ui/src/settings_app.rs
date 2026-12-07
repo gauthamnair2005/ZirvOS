@@ -324,8 +324,18 @@ fn view_about(data: &SettingsViewData, ui: &mut Ui) {
     ui.page_header("About This Computer", "Simple overview of your ZirvOS system.");
 
     ui.card_fill(|c| {
-        c.section_title("ZirvOS Workstation", Tone::Accent);
-        c.text("Clean, fast, and secure desktop operating system.", Tone::Muted);
+        c.canvas(54, |comp, r| {
+            let pal = comp.palette();
+            comp.draw_zirvos_mark(r.x, r.y + 2, 46, pal.accent, false);
+            comp.draw_ui(r.x + 60, r.y + 8, "ZirvOS Workstation", pal.accent);
+            comp.draw_ui_clipped(
+                r.x + 60,
+                r.y + 28,
+                r.x + r.w,
+                "Clean, fast, and secure pure-Rust desktop operating system.",
+                pal.text_muted,
+            );
+        });
         c.divider();
 
         c.key_value("System:", "ZirvOS 0.7", Tone::Neutral);

@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="https://raw.githubusercontent.com/gauthamnair2005/ZirvOS/main/docs/assets/zirvos-logo.svg" alt="ZirvOS Emblem" width="44" height="44"/>
+</p>
+
 ### ZirvOS Wiki
 
 **Start Here**

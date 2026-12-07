@@ -73,13 +73,13 @@ flowchart LR
 | Binary | Target | Subsystem | Release Size |
 | :--- | :--- | :--- | ---: |
 | `BOOTX64.EFI` | `x86_64-unknown-uefi` | Pure-Rust UEFI Bootloader (64 TiB 1G/2M Paging) | **11.5 KiB** |
-| `ZIRVIUM.ELF` | `x86_64-unknown-none` | Zirvium Hybrid Kernel · ZirvNet v1.0 · Drivers | **682.4 KiB** |
+| `ZIRVIUM.ELF` | `x86_64-unknown-none` | Zirvium Hybrid Kernel · ZirvNet v1.0 · Drivers | **682.1 KiB** |
 | `INIT.ELF` | `x86_64-unknown-none` | Ring-3 Capability & IPC Bootstrap Verifier | **29.4 KiB** |
-| `ZIRVSHELL.ELF` | `x86_64-unknown-none` | Standalone Non-POSIX Structured Pipe Shell | **244.8 KiB** |
-| `ZIRVUI.ELF` | `x86_64-unknown-none` | ZirvUI Desktop · ZirvFlux · Zirv3D v2.0 · Games | **1162.4 KiB** |
-| **Total OS** | **5 Binaries (`v0.7.0`)** | **`114` `.rs` files · `55,308` LOC · `0` external crates** | **2.08 MiB** |
+| `ZIRVSHELL.ELF` | `x86_64-unknown-none` | Standalone Non-POSIX Structured Pipe Shell | **244.7 KiB** |
+| `ZIRVUI.ELF` | `x86_64-unknown-none` | ZirvUI Desktop · ZirvFlux · Zirv3D v2.0 · Games | **1,158.8 KiB** |
+| **Total OS** | **5 Binaries (`v0.7.0`)** | **`114` `.rs` files · `56,365` LOC · `0` external crates** | **2.08 MiB** |
 
-> ⚡ **Latest Automated Build:** [`v0.7.0`](https://github.com/gauthamnair2005/ZirvOS/releases/tag/v0.7.0) · Commit `f334222` · Synced `2026-12-06` · [Download UEFI Disk Image & ESP Zip](https://github.com/gauthamnair2005/ZirvOS/releases/latest)
+> ⚡ **Latest Automated Build:** [`v0.7.0`](https://github.com/gauthamnair2005/ZirvOS/releases/tag/v0.7.0) · Commit `f334222` · Synced `2026-12-07` · [Download UEFI Disk Image & ESP Zip](https://github.com/gauthamnair2005/ZirvOS/releases/latest)
 <!-- ZIRVOS:LIVE_TELEMETRY_END -->
 
 ---
@@ -92,8 +92,8 @@ Select any subsystem below to inspect its technical specifications.
 <summary><b>ZirvFlux Crystal Glass, ZirvSDK &amp; ZirvUI Workstation (`v0.7.0`)</b> — Centralized UI Engine, Live Resize, Scenic Landscapes &amp; 12 Apps</summary>
 
 - **Centralized File-Governed UI (`/etc/ui/theme.conf` + `crates/zirv-sdk`):** Every core app and third-party **ZirvSDK** app declares only content and semantic intent (`Tone`, `ButtonKind`) using single-source `Ui::hit_test` + `Ui::render`. ZirvOS centrally governs spacing, button sizes, glass strength, animations, and theme colors — press `Alt+R` to hot-reload live overrides from `/tmp/ui-theme.conf`.
-- **Crystal Glass (`ZirvGlass`) Compositor &amp; Live Windowing:** 2-pass pre-blurred `1/4`-res frosted glass, diagonal crystal reflections, double-bevel rims, 60 FPS integer cubic ease-out popup/window/toast animations, **live 8-way edge &amp; corner window resizing** with dynamic resize cursors, and a connected 3-button **Minimize | Maximize/Restore | Close** titlebar pill (plus double-click titlebar, drag-to-unmaximize, and `Alt+X`).
-- **Pure-Black Boot Splash &amp; Dual-Orbital Buffer Progress Circle:** Seamless pitch-black `#000000` early-kernel and Ring-3 handoff featuring only the centered **ZirvOS** monogram and signature dual-orbital buffer circle.
+- **Crystal Glass (`ZirvGlass`) Compositor &amp; Live Windowing:** Smooth anti-aliased rounded corners, pure transparent frosted glass on titlebars, outer window frames, taskbar, Start menu, and popups with minor white shine streaks and dynamic feathered white title glows, paired with calmer semi-frosted app content surfaces, a circular **Crystal Start Orb** on the taskbar, 60 FPS integer cubic ease-out animations, **live 8-way edge &amp; corner window resizing** with dynamic resize cursors, and a connected 3-button **Minimize | Maximize/Restore | Close** titlebar pill (plus double-click titlebar, drag-to-unmaximize, and `Alt+X`).
+- **Pure-Black Boot Splash &amp; Dual-Orbital Buffer Progress Circle:** Seamless pitch-black `#000000` early-kernel and Ring-3 handoff featuring the sculpted geometric **ZirvOS Tri-Facet Crystal Core** emblem and signature dual-orbital buffer circle.
 - **9 Curated Procedural Wallpapers (Light &amp; Dark Adaptive):** Includes 4 crisp **native-HD scenic natural landscapes** (**Pine Forest**, **River Valley**, **Lush Meadow**, **Alpine Lake** with true mirrored reflections) alongside **Crystal Prism**, **Aurora Veil**, **Sunset Horizon**, **Amethyst Silk**, and **Obsidian Wave** — switchable live via **Settings → Personalize** or `Alt+W`.
 - **12 Everyday Apps &amp; 8-Title Game Library:** **Files**, **Security**, **Settings**, **Task Manager**, **Notes**, **Calculator**, **Clock &amp; Stopwatch**, **Calendar**, **Unit Converter**, **Paint Studio**, **Terminal**, and **Games** (*Neon Velocity 3D*, *Theft Run 3D*, *Neon Snake*, *Brick Breaker*, *Prism Blocks*, *Crystal 2048*, *Cyber Pong*, *Mine Sweeper*).
 

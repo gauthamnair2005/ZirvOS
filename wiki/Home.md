@@ -1,8 +1,12 @@
+<p align="center">
+  <img src="https://raw.githubusercontent.com/gauthamnair2005/ZirvOS/main/docs/assets/hero-banner.svg" alt="ZirvOS — Pure-Rust Non-POSIX Capability Operating System" width="100%"/>
+</p>
+
 # ZirvOS Wiki
 
 Welcome to the official **ZirvOS** documentation wiki — synchronized directly from the canonical manuals in `/docs` and `SECURITY.md`.
 
-**ZirvOS `v0.7.0`** is a non-POSIX, capability-based hybrid x86_64 operating system written from scratch in **100% pure Rust** (`0` external crates · `0` C code) featuring the **Crystal Glass (`ZirvGlass`)** UI engine, centralized `/etc/ui/theme.conf` &amp; **ZirvSDK** declarative app framework, live 8-way window resizing &amp; maximize/restore toggling, 9 procedural &amp; native-HD scenic wallpapers, pure-black boot splash with dual-orbital buffer circle, 12 everyday apps &amp; 8 games, Merkle-sealed Read-Only **ZirvFS v2.0** ISO root + RAM `tmpfs` + `exFAT` + ChaCha20-Poly1305 AEAD, and bare-metal USB xHCI + Intel I2C-HID drivers.
+**ZirvOS `v0.7.0`** is a non-POSIX, capability-based hybrid x86_64 operating system written from scratch in **100% pure Rust** (`0` external crates · `0` C code) featuring the rounded **Crystal Glass (`ZirvGlass`)** UI engine, circular **Crystal Start Orb**, centralized `/etc/ui/theme.conf` &amp; **ZirvSDK** declarative app framework, live 8-way window resizing &amp; maximize/restore toggling, 9 procedural &amp; native-HD scenic wallpapers, pure-black boot splash with the geometric **ZirvOS Tri-Facet Crystal Core** emblem and dual-orbital buffer circle, 12 everyday apps &amp; 8 games, Merkle-sealed Read-Only **ZirvFS v2.0** ISO root + RAM `tmpfs` + `exFAT` + ChaCha20-Poly1305 AEAD, and bare-metal USB xHCI + Intel I2C-HID drivers.
 
 ---
 

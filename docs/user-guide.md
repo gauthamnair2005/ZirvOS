@@ -115,7 +115,7 @@ When ZirvOS powers on, it executes a 4-stage verified boot flow (mirrored on COM
 
 1. **UEFI Bootloader (`BOOTX64.EFI`):** Queries UEFI GOP framebuffer &amp; memory map, sets up a 64 TiB Higher-Half Direct Map (`1 GiB`/`2 MiB` huge pages), loads `ZIRVIUM.ELF`, `INIT.ELF`, `ZIRVUI.ELF`, and `ZIRVSHELL.ELF`, and exits UEFI Boot Services.
 2. **Zirvium Kernel Bring-up (`ZIRVIUM.ELF`):** Initializes physical/virtual memory, GDT/TSS/IDT, `SYSCALL`/`SYSRET`, 250 Hz LAPIC timer, SMP Application Processors (`INIT-SIPI-SIPI`), PCIe bus, GPU/VBE/VirtIO-GPU, Intel HDA Audio, AHCI storage, and **ZirvNet v1.0** (acquiring a DHCPv4 lease automatically on boot).
-3. **Pure-Black Boot Splash:** Displays a clean pitch-black screen with only the centered **ZirvOS** monogram logo and the animated dual-orbital buffer progress circle, transitioning seamlessly into Ring-3 with zero flicker.
+3. **Pure-Black Boot Splash:** Displays a clean pitch-black screen with only the centered geometric **ZirvOS Tri-Facet Crystal Core** emblem and the animated dual-orbital buffer progress circle, transitioning seamlessly into Ring-3 with zero flicker.
 4. **Ring-3 Handoff (`INIT.ELF` → `ZIRVUI.ELF`):** Verifies Ring-3 capability handles, channels, and pipes, loads `/etc/ui/theme.conf`, and launches the **ZirvUI Crystal Glass** desktop environment. If `ZIRVUI.ELF` is absent, ZirvOS falls back to standalone `ZIRVSHELL.ELF`.
 
 ---
@@ -128,7 +128,7 @@ When ZirvOS powers on, it executes a 4-stage verified boot flow (mirrored on COM
 - **Desktop Context Menu:** Right-click empty desktop space to refresh icons, sort A–Z, reset layout, show desktop, switch **Light / Dark Mode**, jump to **Next wallpaper**, or open **Personalize**.
 
 ### Crystal Glass Start Menu & System Tray
-- **Start Menu (`ZirvOS` button or `Esc`):** Filter apps by *All apps*, *Work*, *System*, or *Create &amp; Play*; jump to *Personalize*, *Sound*, or *Display*; or trigger clean **Restart** / **Shut down** power transitions.
+- **Circular Crystal Start Orb (bottom-left orb or `Esc`):** Opens the rounded transparent Start Menu — filter apps by *All apps*, *Work*, *System*, or *Create &amp; Play*; jump to *Personalize*, *Sound*, or *Display*; or trigger clean **Restart** / **Shut down** power transitions.
 - **Interactive Taskbar:** Click running tabs to focus/minimize; right-click any tab to **Maximize / Restore**, **Minimize**, **Pin / Unpin**, or **Close**; drag taskbar tabs left or right to reorder them.
 - **System Tray:** Quick **Audio Flyout** slider, live **Network** indicator, live **Clock &amp; Date** (with seconds heartbeat), and **Power** shortcut.
 

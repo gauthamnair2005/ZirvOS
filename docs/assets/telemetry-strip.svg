@@ -30,7 +30,7 @@
 
   <!-- Header row -->
   <circle class="live-dot" cx="46" cy="28" r="4" fill="#047857"/>
-  <text x="58" y="32" class="lbl">AUTOMATED BUILD TELEMETRY  ·  SYNCED 2026-12-06 UTC</text>
+  <text x="58" y="32" class="lbl">AUTOMATED BUILD TELEMETRY  ·  SYNCED 2026-12-07 UTC</text>
 
   <!-- 4 Executive Metric Cards -->
   <g transform="translate(40, 48)">
@@ -46,7 +46,7 @@
   <g transform="translate(568, 48)">
     <rect width="246" height="68" rx="9" fill="#F8FAFC" stroke="#E2E8F0"/>
     <text x="16" y="22" class="lbl">PURE RUST CODEBASE</text>
-    <text x="16" y="52" class="val">55,308 <tspan font-size="13" fill="#64748B">LOC</tspan></text>
+    <text x="16" y="52" class="val">56,365 <tspan font-size="13" fill="#64748B">LOC</tspan></text>
   </g>
   <g transform="translate(832, 48)">
     <rect width="248" height="68" rx="9" fill="#F8FAFC" stroke="#E2E8F0"/>
@@ -56,9 +56,9 @@
 
   <!-- Proportional Binary Footprint Bar -->
   <g clip-path="url(#barClip)">
-    <rect x="40.0" y="136" width="567.4" height="14" fill="#1D4ED8"/>
-    <rect x="607.4" y="136" width="333.1" height="14" fill="#334155"/>
-    <rect x="940.5" y="136" width="119.5" height="14" fill="#047857"/>
+    <rect x="40.0" y="136" width="566.7" height="14" fill="#1D4ED8"/>
+    <rect x="606.7" y="136" width="333.6" height="14" fill="#334155"/>
+    <rect x="940.3" y="136" width="119.7" height="14" fill="#047857"/>
     <rect x="1060.0" y="136" width="14.4" height="14" fill="#0F766E"/>
     <rect x="1074.4" y="136" width="8.0" height="14" fill="#B45309"/>
   </g>
@@ -66,10 +66,10 @@
   <!-- Legend -->
   <g transform="translate(40, 174)">
     <rect x="0" y="-9" width="10" height="10" rx="2" fill="#1D4ED8"/>
-    <text x="16" y="0" class="leg">ZIRVUI.ELF 1162.4 KiB</text>
+    <text x="16" y="0" class="leg">ZIRVUI.ELF 1,158.8 KiB</text>
 
     <rect x="216" y="-9" width="10" height="10" rx="2" fill="#334155"/>
-    <text x="232" y="0" class="leg">ZIRVIUM.ELF 682.4 KiB</text>
+    <text x="232" y="0" class="leg">ZIRVIUM.ELF 682.1 KiB</text>
 
     <rect x="444" y="-9" width="10" height="10" rx="2" fill="#047857"/>
     <text x="460" y="0" class="leg">ZIRVSHELL.ELF 244.8 KiB</text>

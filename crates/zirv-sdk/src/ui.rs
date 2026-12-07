@@ -506,8 +506,8 @@ impl<'a> Ui<'a> {
             let pal = comp.palette();
             let col = Self::resolve_tone(&pal, tone);
             comp.draw_glass_card(rect.x, rect.y, rect.w, rect.h, pal.card_bg, col);
-            comp.fill_rounded_rect(rect.x + 14, rect.y + 16, 34, 34, col, if pal.is_light { 34 } else { 60 });
-            comp.stroke_rect_alpha(rect.x + 14, rect.y + 16, 34, 34, col, 185);
+            comp.fill_rounded_rect_r(rect.x + 14, rect.y + 16, 34, 34, 8, col, if pal.is_light { 34 } else { 60 });
+            comp.stroke_rounded_rect_r(rect.x + 14, rect.y + 16, 34, 34, 8, col, 185);
             comp.fill_circle_aa(rect.x + 31, rect.y + 33, 7, col, 255);
             comp.fill_circle_aa(rect.x + 31, rect.y + 33, 3, 0xFFFFFF, 235);
             comp.draw_ui_clipped(rect.x + 60, rect.y + 14, rect.x + rect.w - 12, title, pal.text_primary);
@@ -546,8 +546,8 @@ impl<'a> Ui<'a> {
                 let px = self.x + c * (pill_w + gap);
                 let py = self.y + r * (pill_h + gap);
                 let col = if ok { pal.positive } else { pal.caution };
-                comp.fill_rounded_rect(px, py, pill_w, pill_h, col, if pal.is_light { 30 } else { 52 });
-                comp.stroke_rect_alpha(px, py, pill_w, pill_h, col, 168);
+                comp.fill_rounded_rect_r(px, py, pill_w, pill_h, 6, col, if pal.is_light { 30 } else { 52 });
+                comp.stroke_rounded_rect_r(px, py, pill_w, pill_h, 6, col, 168);
                 comp.fill_circle_aa(px + 13, py + pill_h / 2, 4, col, 255);
                 comp.draw_ui_clipped(px + 24, py + 7, px + pill_w - 6, label, pal.text_primary);
             }
@@ -802,22 +802,22 @@ impl<'a> Ui<'a> {
                 }
                 comp.fill_rect_alpha(inner_x, inner_y, inner_w, art_h / 2, 0xFFFFFF, if pal.is_light { 28 } else { 14 });
 
-                // Frosted bottom caption strip for guaranteed crisp legibility
+                // Sleek translucent dark glass bottom caption strip (zero opaque white block)
                 let strip_y = rect.y + rect.h - strip_h - 1;
                 comp.fill_rect_alpha(
                     rect.x + 1,
                     strip_y,
                     rect.w - 2,
                     strip_h,
-                    if active { pal.accent } else if pal.is_light { 0xFFFFFF } else { 0x0B1220 },
-                    if active { 232 } else { 212 },
+                    if active { pal.accent } else { 0x070D1A },
+                    if active { 225 } else { 165 },
                 );
                 comp.draw_ui_clipped(
                     rect.x + 8,
                     strip_y + 1,
                     rect.x + rect.w - 8,
                     wp.name,
-                    if active { 0xFFFFFF } else { pal.text_primary },
+                    0xFFFFFF,
                 );
 
                 // Selection indicator dot in top-right corner when active
@@ -845,10 +845,22 @@ impl<'a> Ui<'a> {
             let pal = comp.palette();
             let hov = hovered == Some(id);
             if selected || hov {
-                let bg = if selected { pal.accent } else { pal.btn_base };
-                comp.fill_rounded_rect(rect.x, rect.y, rect.w, rect.h, bg, if selected { 235 } else { 195 });
                 if selected {
-                    comp.fill_rect_alpha(rect.x + 2, rect.y + 1, (rect.w - 4).max(0), rect.h / 2, 0xFFFFFF, 46);
+                    comp.fill_rounded_rect_r(rect.x, rect.y, rect.w, rect.h, 6, pal.accent, 222);
+                    comp.fill_rounded_rect_r(rect.x + 2, rect.y + 1, (rect.w - 4).max(0), rect.h / 2, 4, 0xFFFFFF, 42);
+                } else if comp.is_transparent() {
+                    comp.fill_rounded_rect_r(
+                        rect.x,
+                        rect.y,
+                        rect.w,
+                        rect.h,
+                        6,
+                        if pal.is_light { 0xFFFFFF } else { 0x1E293B },
+                        145,
+                    );
+                    comp.stroke_rounded_rect_r(rect.x, rect.y, rect.w, rect.h, 6, pal.accent, 145);
+                } else {
+                    comp.fill_rounded_rect_r(rect.x, rect.y, rect.w, rect.h, 6, pal.btn_base, 225);
                 }
             }
             let badge_w = if right_badge.is_empty() {

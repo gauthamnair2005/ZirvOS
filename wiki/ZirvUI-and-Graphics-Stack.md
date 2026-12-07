@@ -7,7 +7,7 @@ ZirvOS `v0.7.0` features a zero-dependency, pure-Rust Ring-3 graphical stack bui
 ## 1. Pure-Black Boot Splash &amp; Dual-Orbital Buffer Progress Circle
 
 Both the early kernel splash (`crates/zirvos-kernel/src/drivers/splash.rs`) and Ring-3 handoff splash (`crates/zirv-flux/src/splash.rs`) share identical geometry on a pure `#000000` full-screen canvas:
-- Centered `92×92` **ZirvOS** architectural monogram logo with a subtle luminous rim.
+- Centered `112×112` purely geometric **ZirvOS Tri-Facet Crystal Core** emblem with a subtle ambient optical aura (matching the emblem centered inside the circular **Crystal Start Orb** on the taskbar).
 - Signature **Dual-Orbital Buffer Progress Circle** underneath: precision track ring, progress-filling outer sapphire arc, 72-step smooth tapered luminous outer comet, counter-rotating inner micro-orbital trail, and breathing central diamond core — updated via compact `80×80` partial dirty-rect VRAM blits.
 
 ---
@@ -15,7 +15,7 @@ Both the early kernel splash (`crates/zirvos-kernel/src/drivers/splash.rs`) and 
 ## 2. ZirvFlux Crystal Glass Compositor &amp; 9 Wallpapers (`crates/zirv-flux`)
 
 - **File-Governed Design Language (`/etc/ui/theme.conf`):** Spacing, control heights, animation durations, Crystal Glass diffusion strength, default wallpaper, and semantic status colors are governed centrally and hot-reloadable via `Alt + R` (supporting live `/tmp/ui-theme.conf` overrides). See [[ZirvSDK and UI Architecture]].
-- **Crystal Glass (`ZirvGlass`) Refraction:** Pre-computes a 2-pass blurred 1/4-resolution `frosted` backdrop VMO for O(1) per-pixel frosted glass, diagonal crystal reflections, double-bevel rims, 3-layer floating shadows, connected 3-button **Minimize | Maximize/Restore | Close** caption pills, and 60 FPS integer cubic ease-out animations.
+- **Rounded Crystal Glass (`ZirvGlass`) Refraction:** Pre-computes a 2-pass blurred 1/4-resolution `frosted` backdrop VMO for O(1) per-pixel pure-transparent frosted glass on titlebars, outer window frames, taskbar, Start menu, and popups (with minor diagonal white shine tints, smooth anti-aliased rounded corners, dynamic feathered white title glows, and a circular **Crystal Start Orb**), paired with calmer less-transparent frosted app content surfaces, connected 3-button **Minimize | Maximize/Restore | Close** caption pills, and 60 FPS integer cubic ease-out animations.
 - **9 Procedural Wallpapers (Light &amp; Dark Adaptive):**
   - **4 Native-HD Scenic Natural Landscapes (`scenic.rs`):** **Pine Forest**, **River Valley**, **Lush Meadow**, and **Alpine Lake** (with true pixel-mirrored mountain/sky reflections).
   - **5 Atmospheric &amp; Crystal Themes:** **Crystal Prism**, **Aurora Veil**, **Sunset Horizon**, **Amethyst Silk**, and **Obsidian Wave**.

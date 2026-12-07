@@ -1201,7 +1201,9 @@ struct Desktop {
 }
 
 // ---- Shell layout metrics ----
-const TB_TAB_X0: i32 = 122;
+const START_ORB_CX: i32 = 31;
+const START_ORB_R: i32 = 22;
+const TB_TAB_X0: i32 = 66;
 const TB_TAB_W: i32 = 136;
 const TB_TAB_STRIDE: i32 = 142;
 const TB_TRAY_W: i32 = 298;
@@ -1295,24 +1297,35 @@ fn audio_test_chime(tel: &mut CachedTelemetry) {
 
 /// Minimal 20x18 speaker glyph (no dedicated icon in the atlas).
 fn draw_speaker_glyph(comp: &mut FluxCompositor, x: i32, y: i32, rgb: u32, muted: bool, level: u8) {
-    comp.fill_rect(x + 1, y + 6, 4, 6, rgb);
+    let mut col = rgb;
+    if comp.is_transparent() {
+        let bg_luma = comp.sample_scene_luma(x, y, 20, 18);
+        let r = (rgb >> 16) & 0xFF;
+        let g = (rgb >> 8) & 0xFF;
+        let b = rgb & 0xFF;
+        let fg_luma = (r * 77 + g * 150 + b * 29) >> 8;
+        if fg_luma.abs_diff(bg_luma) < 88 {
+            col = if bg_luma < 132 { 0xF1F5F9 } else { 0x0F172A };
+        }
+    }
+    comp.fill_rect(x + 1, y + 6, 4, 6, col);
     for i in 0..5 {
-        comp.fill_rect(x + 5 + i, y + 6 - i, 1, 6 + i * 2, rgb);
+        comp.fill_rect(x + 5 + i, y + 6 - i, 1, 6 + i * 2, col);
     }
     if muted {
         for i in 0..6 {
-            comp.fill_rect(x + 12 + i, y + 6 + i, 1, 1, rgb);
-            comp.fill_rect(x + 17 - i, y + 6 + i, 1, 1, rgb);
+            comp.fill_rect(x + 12 + i, y + 6 + i, 1, 1, col);
+            comp.fill_rect(x + 17 - i, y + 6 + i, 1, 1, col);
         }
     } else {
         if level > 0 {
-            comp.fill_rect(x + 12, y + 7, 2, 4, rgb);
+            comp.fill_rect(x + 12, y + 7, 2, 4, col);
         }
         if level > 33 {
-            comp.fill_rect(x + 15, y + 5, 2, 8, rgb);
+            comp.fill_rect(x + 15, y + 5, 2, 8, col);
         }
         if level > 66 {
-            comp.fill_rect(x + 18, y + 3, 2, 12, rgb);
+            comp.fill_rect(x + 18, y + 3, 2, 12, col);
         }
     }
 }
@@ -1333,19 +1346,47 @@ fn draw_desktop_icon(
         comp.fill_rounded_rect(ix + 3, iy + 6, ICON_W, ICON_H, 0x000000, 60);
     }
     if hovered || lifted {
-        comp.fill_rounded_rect(ix, iy, ICON_W, ICON_H, pal.tile_base, if pal.is_light { 200 } else { 170 });
-        comp.stroke_rect_alpha(ix, iy, ICON_W, ICON_H, if lifted { pal.accent } else { pal.divider }, 190);
+        if comp.is_transparent() {
+            comp.fill_rounded_rect_r(ix, iy, ICON_W, ICON_H, 8, 0x050A14, 26);
+            comp.fill_rounded_rect_r(ix + 2, iy + 1, ICON_W - 4, 16, 6, 0xFFFFFF, 28);
+            comp.fill_rect_alpha(ix + 8, iy + 1, ICON_W - 16, 1, 0xFFFFFF, 145);
+            comp.stroke_rounded_rect_r(ix, iy, ICON_W, ICON_H, 8, if lifted { pal.accent } else { 0xFFFFFF }, 175);
+        } else {
+            comp.fill_rounded_rect_r(ix, iy, ICON_W, ICON_H, 8, pal.tile_base, 220);
+            comp.stroke_rounded_rect_r(ix, iy, ICON_W, ICON_H, 8, if lifted { pal.accent } else { pal.divider }, 190);
+        }
     }
-    let badge_bg = if pal.is_light { 0xFFFFFF } else { 0x1A2130 };
     let icon_col = if pal.is_light { col } else { zirv_flux::blend_rgb_fast(col, 0xE2E8F0, 100) };
-    comp.fill_rounded_rect(ix + 25, iy + 8, 44, 42, badge_bg, if hovered || lifted { 235 } else { 195 });
-    comp.stroke_rect_alpha(ix + 25, iy + 8, 44, 42, if hovered || lifted { icon_col } else { pal.divider }, 165);
+    if comp.is_transparent() {
+        // Pure clear crystal jewel icon badge (smooth rounded corners, zero opaque white square!)
+        comp.fill_rounded_rect_r(
+            ix + 25,
+            iy + 8,
+            44,
+            42,
+            10,
+            0x050A14,
+            if pal.is_light { 34 } else { 68 },
+        );
+        comp.fill_rounded_rect_r(ix + 27, iy + 9, 40, 15, 7, 0xFFFFFF, if hovered || lifted { 42 } else { 26 });
+        comp.fill_rect_alpha(ix + 34, iy + 9, 26, 1, 0xFFFFFF, if hovered || lifted { 165 } else { 118 });
+        comp.stroke_rounded_rect_r(
+            ix + 25,
+            iy + 8,
+            44,
+            42,
+            10,
+            if hovered || lifted { icon_col } else { 0xFFFFFF },
+            if hovered || lifted { 205 } else { 115 },
+        );
+    } else {
+        let badge_bg = if pal.is_light { 0xFFFFFF } else { 0x1A2130 };
+        comp.fill_rounded_rect_r(ix + 25, iy + 8, 44, 42, 10, badge_bg, 235);
+        comp.stroke_rounded_rect_r(ix + 25, iy + 8, 44, 42, 10, if hovered || lifted { icon_col } else { pal.divider }, 165);
+    }
     comp.draw_icon_28(icon, ix + 33, iy + 15, icon_col);
     let lw = font_ui_15().measure_str(label);
     let tx = ix + (ICON_W - lw) / 2;
-    if !pal.is_light {
-        comp.draw_ui(tx + 1, iy + 56, label, 0x05080F);
-    }
     comp.draw_ui(tx, iy + 55, label, pal.text_primary);
 }
 
@@ -2045,14 +2086,19 @@ impl Desktop {
             }
         }
 
-        // 3. Taskbar
-        if py >= tb_y {
+        // 3. Taskbar (circular Start Orb hit-tested across full orb disc)
+        if py >= tb_y - 2 {
+            let orb_dx = px - START_ORB_CX;
+            let orb_dy = py - (tb_y + 24);
+            if orb_dx * orb_dx + orb_dy * orb_dy <= (START_ORB_R + 2) * (START_ORB_R + 2) {
+                return HoverTarget::TaskbarStart;
+            }
+            if py < tb_y {
+                return HoverTarget::None;
+            }
             let in_row = py >= tb_y + 7 && py < tb_y + 43;
             if !in_row {
                 return HoverTarget::None;
-            }
-            if px >= 12 && px < 114 {
-                return HoverTarget::TaskbarStart;
             }
             let (_, n) = self.taskbar_items(sw);
             for i in 0..n {
@@ -2209,7 +2255,7 @@ impl Desktop {
             | HoverTarget::TaskbarAudio
             | HoverTarget::TaskbarNet
             | HoverTarget::TaskbarClock
-            | HoverTarget::TaskbarPower => DirtyRect::new(0, tb_y, sw, TASKBAR_H),
+            | HoverTarget::TaskbarPower => DirtyRect::new(0, tb_y - 8, sw, TASKBAR_H + 8),
             HoverTarget::StartCat(_)
             | HoverTarget::StartApp(_)
             | HoverTarget::StartQuick(_)
@@ -3290,62 +3336,65 @@ impl Desktop {
             comp.fill_rounded_rect(bx + 2, tb_y + 10, TB_TAB_W, 36, 0x000000, 75);
         }
         if active || hovered || lifted || win.open {
-            let base_a = if active || lifted {
-                if pal.is_light { 218 } else { 198 }
-            } else if hovered {
-                if pal.is_light { 188 } else { 158 }
-            } else if pal.is_light {
-                122
-            } else {
-                92
-            };
-            comp.fill_rounded_rect(bx, tb_y + 7, TB_TAB_W, 36, pal.btn_base, base_a);
-            if active || hovered || lifted {
-                comp.draw_glass_pill_glow(
-                    bx,
-                    tb_y + 7,
-                    TB_TAB_W,
-                    36,
-                    tab_acc,
-                    if active || lifted { 92 } else { 62 },
-                );
-            }
-            // Glossy Crystal Glass upper specular reflection
-            comp.fill_rect_alpha(
-                bx + 2,
-                tb_y + 8,
-                TB_TAB_W - 4,
-                16,
-                0xFFFFFF,
-                if active || hovered {
-                    if pal.is_light { 92 } else { 44 }
+            if comp.is_transparent() {
+                // Pure clear crystal glass taskbar pill (zero milky white fill!)
+                let depth_a = if active || lifted {
+                    if pal.is_light { 14u32 } else { 44u32 }
+                } else if hovered {
+                    if pal.is_light { 10u32 } else { 32u32 }
                 } else if pal.is_light {
-                    52
+                    6u32
                 } else {
-                    22
-                },
-            );
-            comp.fill_rect_alpha(
-                bx + 2,
-                tb_y + 8,
-                TB_TAB_W - 4,
-                1,
-                0xFFFFFF,
-                if pal.is_light { 185 } else { 88 },
-            );
-            comp.stroke_rect_alpha(
+                    20u32
+                };
+                comp.fill_rounded_rect_r(bx, tb_y + 7, TB_TAB_W, 36, 7, 0x050A14, depth_a);
+                if active || hovered || lifted {
+                    comp.draw_glass_pill_glow(
+                        bx,
+                        tb_y + 7,
+                        TB_TAB_W,
+                        36,
+                        tab_acc,
+                        if active || lifted { 96 } else { 64 },
+                    );
+                }
+                // Minor Crystal Glass upper white shine + 1px bright specular bevel
+                comp.fill_rounded_rect_r(
+                    bx + 2,
+                    tb_y + 8,
+                    TB_TAB_W - 4,
+                    12,
+                    5,
+                    0xFFFFFF,
+                    if active || hovered { 34 } else { 18 },
+                );
+                comp.fill_rect_alpha(
+                    bx + 7,
+                    tb_y + 8,
+                    TB_TAB_W - 14,
+                    1,
+                    0xFFFFFF,
+                    if active || hovered { 155 } else { 98 },
+                );
+            } else {
+                comp.fill_rounded_rect_r(bx, tb_y + 7, TB_TAB_W, 36, 7, pal.btn_base, 235);
+            }
+            comp.stroke_rounded_rect_r(
                 bx,
                 tb_y + 7,
                 TB_TAB_W,
                 36,
+                7,
                 if lifted || active {
                     tab_acc
                 } else if hovered {
-                    pal.btn_border
+                    0xFFFFFF
+                } else if pal.is_light {
+                    0x334155
                 } else {
-                    pal.divider
+                    0x475569
                 },
-                if active || lifted || hovered { 195 } else { 125 },
+                if active || lifted || hovered { 205 } else { 125 },
             );
         }
         let icol = if active {
@@ -3620,8 +3669,8 @@ impl Desktop {
             self.render_toast(comp, clip, sw, sh);
         }
 
-        // 7. Taskbar
-        if clip.intersects(0, tb_y, sw, TASKBAR_H) {
+        // 7. Taskbar (include 8px above tb_y for the circular Crystal Start Orb aura)
+        if clip.intersects(0, tb_y - 8, sw, TASKBAR_H + 8) {
             self.render_taskbar(comp, sw, tb_y, tel);
         }
 
@@ -3632,18 +3681,30 @@ impl Desktop {
             let anim_h = ((m.h * (165 + ((p * 90) / 255) as i32)) / 255).max(16);
             if clip.intersects(m.x - 8, m.y - 6, m.w + 18, m.h + 18) {
                 let sa = ((if pal.is_light { 34u32 } else { 78u32 }) * p) >> 8;
-                comp.fill_rounded_rect(m.x - 4, m.y + 4, m.w + 8, anim_h + 7, 0x040812, sa);
+                comp.fill_rounded_rect_r(m.x - 4, m.y + 4, m.w + 8, anim_h + 7, 13, 0x040812, sa);
+                let ctx_border = if pal.is_light { 0x334155 } else { pal.divider };
                 comp.draw_glass_panel_opacity(
                     m.x,
                     m.y,
                     m.w,
                     anim_h,
                     pal.menu_tint,
-                    if pal.is_light { 212 } else { 196 },
+                    0,
                     true,
-                    pal.divider,
+                    ctx_border,
                     p,
                 );
+                if comp.is_transparent() {
+                    comp.fill_rounded_rect_r(
+                        m.x + 2,
+                        m.y + 2,
+                        (m.w - 4).max(0),
+                        (anim_h - 4).max(0),
+                        8,
+                        0x050A14,
+                        ((if pal.is_light { 6u32 } else { 30u32 }) * p) >> 8,
+                    );
+                }
                 if p >= 96 {
                     for i in 0..m.count {
                         let it = m.items[i];
@@ -3688,27 +3749,49 @@ impl Desktop {
         }
         let s1 = ((if pal.is_light { 20u32 } else { 42u32 }) * p) >> 8;
         let s2 = ((if pal.is_light { 38u32 } else { 82u32 }) * p) >> 8;
-        comp.fill_rounded_rect(sm.x0 - 7, sm.y0 + 6, sm.width() + 14, sm.height() + 12, 0x040812, s1);
-        comp.fill_rounded_rect(sm.x0 - 3, sm.y0 + 3, sm.width() + 6, sm.height() + 6, 0x000000, s2);
+        comp.fill_rounded_rect_r(sm.x0 - 7, sm.y0 + 6, sm.width() + 14, sm.height() + 12, 15, 0x040812, s1);
+        comp.fill_rounded_rect_r(sm.x0 - 3, sm.y0 + 3, sm.width() + 6, sm.height() + 6, 13, 0x000000, s2);
+        let sm_border = if pal.is_light { 0x334155 } else { pal.divider };
         comp.draw_glass_panel_opacity(
             sm.x0,
             sm.y0,
             sm.width(),
             sm.height(),
             pal.menu_tint,
-            if pal.is_light { 196 } else { 184 },
+            0,
             true,
-            pal.divider,
+            sm_border,
             p,
         );
+        if comp.is_transparent() {
+            comp.fill_rounded_rect_r(
+                sm.x0 + 2,
+                sm.y0 + 2,
+                (sm.width() - 4).max(0),
+                (sm.height() - 4).max(0),
+                8,
+                0x050A14,
+                ((if pal.is_light { 6u32 } else { 30u32 }) * p) >> 8,
+            );
+        }
 
         if p < 92 {
             return;
         }
 
-        // Header (ZirvOS Architectural Monogram + live running counter)
-        comp.draw_zirvos_mark(sm.x0 + 16, sm.y0 + 13, 22, pal.accent, false);
-        comp.draw_ui(sm.x0 + 46, sm.y0 + 16, "ZirvOS", pal.text_primary);
+        // Header (ZirvOS Faceted Prism Emblem + dynamic white title glow + live counter)
+        if comp.is_transparent() {
+            let hdr_clip = DirtyRect::new(sm.x0 + 2, sm.y0 + 2, sm.width() - 4, 44);
+            let zw = font_ui_15().measure_str("ZirvOS");
+            comp.draw_title_glow(sm.x0 + 48, sm.y0 + 16, zw, 16, hdr_clip, p, true);
+        }
+        comp.draw_zirvos_mark(sm.x0 + 16, sm.y0 + 12, 24, pal.accent, false);
+        comp.draw_ui(
+            sm.x0 + 48,
+            sm.y0 + 16,
+            "ZirvOS",
+            if comp.is_transparent() { 0x0B1220 } else { pal.text_primary },
+        );
         let open_n = self.windows.iter().filter(|w| w.open).count();
         let mut hb = [0u8; 40];
         let mut hw = BufWriter::new(&mut hb);
@@ -3717,18 +3800,29 @@ impl Desktop {
             let tw = font_ui_15().measure_str(s);
             comp.draw_ui(sm.x1 - 18 - tw, sm.y0 + 16, s, pal.text_muted);
         }
-        comp.fill_rect_alpha(sm.x0 + 1, sm.y0 + 48, sm.width() - 2, 1, pal.divider, 150);
+        comp.fill_rect_alpha(sm.x0 + 1, sm.y0 + 48, sm.width() - 2, 1, 0xFFFFFF, 62);
 
-        // Sidebar
+        // Sidebar (pure transparent glass depth — zero opaque white strip)
         let side_h = sm.height() - 49 - 58;
-        comp.fill_rect_alpha(sm.x0 + 1, sm.y0 + 49, START_SIDEBAR_W, side_h, pal.sidebar_bg, 108);
-        comp.fill_rect_alpha(sm.x0 + START_SIDEBAR_W, sm.y0 + 49, 1, side_h, pal.divider, 140);
+        if comp.is_transparent() {
+            comp.fill_rect_alpha(
+                sm.x0 + 1,
+                sm.y0 + 49,
+                START_SIDEBAR_W,
+                side_h,
+                0x050A14,
+                if pal.is_light { 16 } else { 42 },
+            );
+        } else {
+            comp.fill_rect_alpha(sm.x0 + 1, sm.y0 + 49, START_SIDEBAR_W, side_h, pal.sidebar_bg, 108);
+        }
+        comp.fill_rect_alpha(sm.x0 + START_SIDEBAR_W, sm.y0 + 49, 1, side_h, 0xFFFFFF, 58);
         for (i, &label) in START_CATS.iter().enumerate() {
             let (x, y, w) = (sm.x0 + 12, sm.y0 + 60 + (i as i32) * 40, START_SIDEBAR_W - 24);
             let active = self.start_cat == i;
             let hov = self.start_open && self.hover == HoverTarget::StartCat(i);
             if active || hov {
-                comp.draw_glass_button(x, y, w, 34, pal.btn_base, pal.accent, active, hov);
+                comp.draw_clear_glass_button(x, y, w, 34, pal.btn_base, pal.accent, active, hov);
             }
             comp.draw_ui_clipped(x + 12, y + 8, x + w - 4, label, if active { 0xFFFFFF } else { pal.text_primary });
         }
@@ -3737,9 +3831,15 @@ impl Desktop {
             let (x, y, w) = (sm.x0 + 12, sm.y0 + 258 + (i as i32) * 36, START_SIDEBAR_W - 24);
             let hov = self.start_open && self.hover == HoverTarget::StartQuick(i);
             if hov {
-                comp.fill_rounded_rect(x, y, w, 30, pal.btn_base, 205);
-                comp.fill_rect_alpha(x + 2, y + 1, w - 4, 13, 0xFFFFFF, 48);
-                comp.stroke_rect_alpha(x, y, w, 30, pal.btn_border, 150);
+                if comp.is_transparent() {
+                    comp.fill_rounded_rect_r(x, y, w, 30, 6, 0x050A14, 24);
+                    comp.fill_rounded_rect_r(x + 2, y + 1, w - 4, 12, 4, 0xFFFFFF, 28);
+                    comp.fill_rect_alpha(x + 6, y + 1, w - 12, 1, 0xFFFFFF, 130);
+                    comp.stroke_rounded_rect_r(x, y, w, 30, 6, pal.accent, 155);
+                } else {
+                    comp.fill_rounded_rect_r(x, y, w, 30, 6, pal.btn_base, 225);
+                    comp.stroke_rounded_rect_r(x, y, w, 30, 6, pal.btn_border, 150);
+                }
             }
             comp.draw_ui(x + 14, y + 6, label, if hov { pal.text_primary } else { pal.text_secondary });
         }
@@ -3759,32 +3859,45 @@ impl Desktop {
             let hov = self.start_open && self.hover == HoverTarget::StartApp(r);
             let running = self.windows[w_idx].open;
             if hov || running {
-                comp.fill_rounded_rect(
-                    rx,
-                    ry,
-                    col_w,
-                    START_ROW_H - 6,
-                    pal.btn_base,
-                    if hov { 222 } else { 118 },
-                );
-                if hov {
-                    comp.draw_glass_pill_glow(rx, ry, col_w, START_ROW_H - 6, col, 65);
-                    comp.fill_rect_alpha(rx + 2, ry + 1, col_w - 4, 19, 0xFFFFFF, if pal.is_light { 78 } else { 36 });
+                if comp.is_transparent() {
+                    comp.fill_rounded_rect_r(
+                        rx,
+                        ry,
+                        col_w,
+                        START_ROW_H - 6,
+                        8,
+                        0x050A14,
+                        if hov { 26 } else { 14 },
+                    );
+                    if hov {
+                        comp.draw_glass_pill_glow(rx, ry, col_w, START_ROW_H - 6, col, 65);
+                        comp.fill_rounded_rect_r(rx + 2, ry + 1, col_w - 4, 14, 5, 0xFFFFFF, 32);
+                    }
+                    comp.fill_rect_alpha(rx + 8, ry + 1, col_w - 16, 1, 0xFFFFFF, if hov { 145 } else { 80 });
+                } else {
+                    comp.fill_rounded_rect_r(rx, ry, col_w, START_ROW_H - 6, 8, pal.btn_base, if hov { 225 } else { 150 });
                 }
-                comp.stroke_rect_alpha(
+                comp.stroke_rounded_rect_r(
                     rx,
                     ry,
                     col_w,
                     START_ROW_H - 6,
-                    if hov { col } else { pal.divider },
-                    if hov { 195 } else { 120 },
+                    8,
+                    if hov { col } else { 0xFFFFFF },
+                    if hov { 195 } else { 90 },
                 );
             }
-            let ibg = if pal.is_light { 0xFFFFFF } else { 0x1E2534 };
             let icol = if pal.is_light { col } else { zirv_flux::blend_rgb_fast(col, 0xE2E8F0, 100) };
-            comp.fill_rounded_rect(rx + 8, ry + 8, 32, 32, ibg, 235);
-            comp.fill_rect_alpha(rx + 10, ry + 9, 28, 12, 0xFFFFFF, 72);
-            comp.stroke_rect_alpha(rx + 8, ry + 8, 32, 32, if hov { icol } else { pal.divider }, 165);
+            if comp.is_transparent() {
+                comp.fill_rounded_rect_r(rx + 8, ry + 8, 32, 32, 8, 0x050A14, if pal.is_light { 34 } else { 76 });
+                comp.fill_rounded_rect_r(rx + 10, ry + 9, 28, 11, 5, 0xFFFFFF, 32);
+                comp.fill_rect_alpha(rx + 14, ry + 9, 20, 1, 0xFFFFFF, 120);
+                comp.stroke_rounded_rect_r(rx + 8, ry + 8, 32, 32, 8, if hov { icol } else { 0xFFFFFF }, if hov { 185 } else { 95 });
+            } else {
+                let ibg = if pal.is_light { 0xFFFFFF } else { 0x1E2534 };
+                comp.fill_rounded_rect_r(rx + 8, ry + 8, 32, 32, 8, ibg, 235);
+                comp.stroke_rounded_rect_r(rx + 8, ry + 8, 32, 32, 8, if hov { icol } else { pal.divider }, 165);
+            }
             comp.draw_icon_18(icon, rx + 15, ry + 15, icol);
             comp.draw_ui_clipped(rx + 48, ry + 6, rx + col_w - 18, label, pal.text_primary);
             comp.draw_ui_clipped(rx + 48, ry + 24, rx + col_w - 10, sub, pal.text_muted);
@@ -3797,14 +3910,14 @@ impl Desktop {
 
         // Footer
         let fy = sm.y1 - 50;
-        comp.fill_rect_alpha(sm.x0 + 1, sm.y1 - 58, sm.width() - 2, 1, pal.divider, 150);
+        comp.fill_rect_alpha(sm.x0 + 1, sm.y1 - 58, sm.width() - 2, 1, 0xFFFFFF, 62);
         comp.draw_ui_clipped(sm.x0 + 18, fy + 8, sm.x1 - 292, "Right-click app to pin  |  Alt+L theme", pal.text_muted);
         let r_hov = self.start_open && self.hover == HoverTarget::StartReboot;
-        comp.draw_glass_button(sm.x1 - 280, fy, 128, 34, pal.btn_base, pal.accent, false, r_hov);
+        comp.draw_clear_glass_button(sm.x1 - 280, fy, 128, 34, pal.btn_base, pal.accent, false, r_hov);
         comp.draw_icon_18(IconId::Reboot, sm.x1 - 268, fy + 8, pal.text_secondary);
         comp.draw_ui(sm.x1 - 242, fy + 8, "Restart", pal.text_primary);
         let s_hov = self.start_open && self.hover == HoverTarget::StartShutdown;
-        comp.draw_glass_button(sm.x1 - 142, fy, 128, 34, pal.btn_base, 0xB91C1C, s_hov, s_hov);
+        comp.draw_clear_glass_button(sm.x1 - 142, fy, 128, 34, pal.btn_base, 0xB91C1C, s_hov, s_hov);
         comp.draw_icon_18(IconId::Power, sm.x1 - 130, fy + 8, if s_hov { 0xFFFFFF } else { 0xB91C1C });
         comp.draw_ui(sm.x1 - 104, fy + 8, "Shut down", if s_hov { 0xFFFFFF } else { pal.text_primary });
     }
@@ -3824,25 +3937,47 @@ impl Desktop {
         let a = &tel.audio;
         let muted = a.muted != 0;
         let sa = ((if pal.is_light { 34u32 } else { 78u32 }) * p) >> 8;
-        comp.fill_rounded_rect(fr.x0 - 5, fr.y0 + 4, fr.width() + 10, fr.height() + 8, 0x040812, sa);
+        comp.fill_rounded_rect_r(fr.x0 - 5, fr.y0 + 4, fr.width() + 10, fr.height() + 8, 13, 0x040812, sa);
+        let fr_border = if pal.is_light { 0x334155 } else { pal.divider };
         comp.draw_glass_panel_opacity(
             fr.x0,
             fr.y0,
             fr.width(),
             fr.height(),
             pal.menu_tint,
-            if pal.is_light { 202 } else { 190 },
+            0,
             true,
-            pal.divider,
+            fr_border,
             p,
         );
+        if comp.is_transparent() {
+            comp.fill_rounded_rect_r(
+                fr.x0 + 2,
+                fr.y0 + 2,
+                (fr.width() - 4).max(0),
+                (fr.height() - 4).max(0),
+                8,
+                0x050A14,
+                ((if pal.is_light { 6u32 } else { 30u32 }) * p) >> 8,
+            );
+        }
 
         if p < 96 {
             return;
         }
 
+        if comp.is_transparent() {
+            let hdr_clip = DirtyRect::new(fr.x0 + 2, fr.y0 + 2, fr.width() - 4, 36);
+            let sw_t = font_ui_15().measure_str("Sound");
+            comp.draw_title_glow(fr.x0 + 44, fr.y0 + 14, sw_t, 16, hdr_clip, p, true);
+        }
         draw_speaker_glyph(comp, fr.x0 + 16, fr.y0 + 14, pal.accent, muted, a.volume_pct);
-        comp.draw_ui(fr.x0 + 44, fr.y0 + 14, "Sound", pal.text_primary);
+        comp.draw_ui(
+            fr.x0 + 44,
+            fr.y0 + 14,
+            "Sound",
+            if comp.is_transparent() { 0x0B1220 } else { pal.text_primary },
+        );
         let dev = if a.present != 0 { cstr_trim(&a.device_name) } else { "No audio device" };
         comp.draw_ui_clipped(fr.x0 + 16, fr.y0 + 38, fr.x1 - 14, dev, pal.text_muted);
 
@@ -3870,12 +4005,12 @@ impl Desktop {
             let by = fr.y0 + 92;
             let active = i == 2 && muted;
             let hov = self.audio_flyout && self.hover == HoverTarget::AudioFlyoutBtn(i);
-            comp.draw_glass_button(bx, by, bw4, 32, pal.btn_base, pal.accent, active, hov);
+            comp.draw_clear_glass_button(bx, by, bw4, 32, pal.btn_base, pal.accent, active, hov);
             let lw = font_ui_15().measure_str(lbl);
             comp.draw_ui(bx + (bw4 - lw) / 2, by + 7, lbl, if active { 0xFFFFFF } else { pal.text_primary });
         }
         let hov4 = self.audio_flyout && self.hover == HoverTarget::AudioFlyoutBtn(4);
-        comp.draw_glass_button(fr.x0 + 16, fr.y0 + 134, FLYOUT_W - 32, 28, pal.btn_base, pal.accent, false, hov4);
+        comp.draw_clear_glass_button(fr.x0 + 16, fr.y0 + 134, FLYOUT_W - 32, 28, pal.btn_base, pal.accent, false, hov4);
         let sl = "Sound settings";
         let slw = font_ui_15().measure_str(sl);
         comp.draw_ui(fr.x0 + 16 + (FLYOUT_W - 32 - slw) / 2, fr.y0 + 139, sl, pal.text_primary);
@@ -3894,21 +4029,32 @@ impl Desktop {
             return;
         }
         let sa = ((if pal.is_light { 30u32 } else { 76u32 }) * p) >> 8;
-        comp.fill_rounded_rect(tr.x0 - 4, tr.y0 + 4, tr.width() + 8, tr.height() + 6, 0x040812, sa);
+        comp.fill_rounded_rect_r(tr.x0 - 4, tr.y0 + 4, tr.width() + 8, tr.height() + 6, 13, 0x040812, sa);
         comp.draw_glass_panel_opacity(
             tr.x0,
             tr.y0,
             tr.width(),
             tr.height(),
             pal.menu_tint,
-            if pal.is_light { 216 } else { 202 },
+            0,
             true,
             self.toast.accent,
             p,
         );
-        comp.fill_rounded_rect(tr.x0 + 6, tr.y0 + 8, 4, tr.height() - 16, self.toast.accent, p);
+        if comp.is_transparent() {
+            comp.fill_rounded_rect_r(
+                tr.x0 + 2,
+                tr.y0 + 2,
+                (tr.width() - 4).max(0),
+                (tr.height() - 4).max(0),
+                8,
+                0x050A14,
+                ((if pal.is_light { 8u32 } else { 32u32 }) * p) >> 8,
+            );
+        }
+        comp.fill_rounded_rect_r(tr.x0 + 8, tr.y0 + 8, 4, tr.height() - 16, 2, self.toast.accent, p);
         if p >= 90 {
-            comp.draw_ui_clipped(tr.x0 + 20, tr.y0 + 13, tr.x1 - 12, self.toast.text, pal.text_primary);
+            comp.draw_ui_clipped(tr.x0 + 22, tr.y0 + 13, tr.x1 - 12, self.toast.text, pal.text_primary);
         }
     }
 
@@ -3916,14 +4062,16 @@ impl Desktop {
         let pal = comp.palette();
         comp.draw_glass_taskbar(tb_y, TASKBAR_H);
 
-        // Luminous Crystal Glass Start button (ZirvOS Architectural Monogram)
+        // Round Circular Crystal Start Orb (centered geometric Tri-Facet Crystal Core emblem)
         let start_hover = self.hover == HoverTarget::TaskbarStart;
-        comp.draw_glass_button(12, tb_y + 8, 102, 34, pal.btn_base, pal.accent, self.start_open, start_hover);
-        if self.start_open || start_hover {
-            comp.draw_glass_pill_glow(12, tb_y + 8, 102, 34, pal.accent, if self.start_open { 105 } else { 72 });
-        }
-        comp.draw_zirvos_mark(19, tb_y + 15, 20, pal.accent, self.start_open);
-        comp.draw_ui(46, tb_y + 16, "ZirvOS", if self.start_open { 0xFFFFFF } else { pal.text_primary });
+        comp.draw_start_orb(
+            START_ORB_CX,
+            tb_y + 24,
+            START_ORB_R,
+            pal.accent,
+            start_hover,
+            self.start_open,
+        );
 
         // Open / pinned app tabs (drag to reorder)
         let (vis, n) = self.taskbar_items(sw);
@@ -3937,7 +4085,7 @@ impl Desktop {
         for (i, &w) in vis.iter().take(n).enumerate() {
             let bx = Self::taskbar_tab_x(i);
             if w == drag_win {
-                comp.stroke_rect_alpha(bx, tb_y + 7, TB_TAB_W, 36, pal.divider, 150);
+                comp.stroke_rounded_rect_r(bx, tb_y + 7, TB_TAB_W, 36, 7, pal.divider, 150);
                 continue;
             }
             self.draw_taskbar_tab(comp, w, bx, tb_y, self.hover == HoverTarget::TaskbarTab(i), false);
@@ -3953,7 +4101,7 @@ impl Desktop {
         // System tray: Audio + Network + Live Clock (with seconds heartbeat) + Power
         let au_hov = self.hover == HoverTarget::TaskbarAudio;
         if au_hov || self.audio_flyout {
-            comp.draw_glass_button(sw - 294, tb_y + 8, 40, 34, pal.btn_base, pal.accent, self.audio_flyout, au_hov);
+            comp.draw_clear_glass_button(sw - 294, tb_y + 8, 40, 34, pal.btn_base, pal.accent, self.audio_flyout, au_hov);
         }
         let muted = tel.audio.muted != 0 || tel.audio.present == 0;
         draw_speaker_glyph(
@@ -3969,7 +4117,7 @@ impl Desktop {
         let net_hov = self.hover == HoverTarget::TaskbarNet;
         let net_act = self.windows[3].is_visible() && self.settings_tab == SettingsTab::Network;
         if net_hov || net_act {
-            comp.draw_glass_button(sw - 248, tb_y + 8, 40, 34, pal.btn_base, pal.accent, net_act, net_hov);
+            comp.draw_clear_glass_button(sw - 248, tb_y + 8, 40, 34, pal.btn_base, pal.accent, net_act, net_hov);
         }
         comp.draw_icon_18(
             IconId::Network,
@@ -3981,7 +4129,7 @@ impl Desktop {
         let clk_hov = self.hover == HoverTarget::TaskbarClock;
         let clk_act = self.windows[6].is_visible();
         if clk_hov || clk_act {
-            comp.draw_glass_button(sw - 202, tb_y + 8, 152, 34, pal.btn_base, pal.accent, clk_act, clk_hov);
+            comp.draw_clear_glass_button(sw - 202, tb_y + 8, 152, 34, pal.btn_base, pal.accent, clk_act, clk_hov);
         }
         let mut tray = [0u8; 32];
         let mut tw = BufWriter::new(&mut tray);
@@ -4002,7 +4150,7 @@ impl Desktop {
 
         let pwr_hover = self.hover == HoverTarget::TaskbarPower;
         if pwr_hover {
-            comp.draw_glass_button(sw - 44, tb_y + 8, 34, 34, pal.btn_base, 0xDC2626, true, true);
+            comp.draw_clear_glass_button(sw - 44, tb_y + 8, 34, 34, pal.btn_base, 0xDC2626, true, true);
         }
         comp.draw_icon_18(IconId::Power, sw - 36, tb_y + 16, if pwr_hover { 0xFFFFFF } else { pal.text_secondary });
     }
@@ -4021,8 +4169,8 @@ fn render_terminal(
     h: i32,
     focused: bool,
 ) {
-    comp.fill_rect_alpha(x, y, w, h, 0x0F172A, if comp.is_transparent() { 244 } else { 255 });
-    comp.stroke_rect_alpha(x, y, w, h, 0x334155, 190);
+    comp.fill_rounded_rect_r(x, y, w, h, 6, 0x09101D, if comp.is_transparent() { 206 } else { 255 });
+    comp.stroke_rounded_rect_r(x, y, w, h, 6, 0x334155, 190);
 
     let mono = font_mono_14();
     let char_w = mono.advance(b'M').max(7);
