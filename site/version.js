@@ -1,32 +1,45 @@
 /*
- * ZirvOS website — SINGLE SOURCE OF TRUTH for the release version.
+ * ============================================================================
+ * ZirvOS Website — SINGLE-FILE GLOBAL VERSION CONFIG (GitHub Pages Compatible)
+ * ============================================================================
+ * Edit ONLY the values in `ZIRVOS_SITE_CONFIG` below to bump the version
+ * across EVERY HTML page, JavaScript view, QEMU command, metadata tag, and
+ * rendered documentation manual on the ZirvOS website.
  *
- * To ship a new version, edit ONLY this file (and nothing else on the site).
- * Every page loads this file; any `{{TOKEN}}` written in HTML text, attributes
- * (alt, content, title, data-*) or JS strings is replaced at load time.
+ * Supported tokens (usable in any HTML text, attribute, doc, or JS string):
+ *   {{VER}}    -> short version       (e.g. "v1.0")
+ *   {{STAGE}}  -> orange badge label  (e.g. "Beta", or "" for final stable GA)
+ *   {{FULL}}   -> version + stage     (e.g. "v1.0 Beta")
+ *   {{TAG}}    -> Git / Release tag   (e.g. "v1.0-beta")
+ *   {{KERNEL}} -> kernel version tag  (e.g. "v1.0-beta")
+ *   {{ISO}}    -> bootable ISO name   (e.g. "zirvos-v1.0-beta.iso")
+ *   {{IMG}}    -> UEFI disk img name  (e.g. "zirvos-v1.0-beta-uefi.img")
+ *   {{LEGACY}} -> previous line range (e.g. "v0.7.x – v0.9.x")
  *
- *   {{VER}}     -> "v1.0"            short version
- *   {{STAGE}}   -> "Beta"            release stage (shown in the orange badge; set "" for GA)
- *   {{FULL}}    -> "v1.0 Beta"       version + stage
- *   {{TAG}}     -> "v1.0-beta"       git tag / release tag
- *   {{KERNEL}}  -> "v1.0-beta"       kernel version string
- *   {{ISO}}     -> "zirvos-v1.0-beta.iso"
- *   {{LEGACY}}  -> "v0.7.x – v0.8.x" older, maintenance-only lines
- *
- * Works on GitHub Pages: plain static JS, no build step required.
+ * Also supports declarative elements: <span data-ver="full"></span>
+ * Pure static JS — zero build step, works directly on GitHub Pages & offline.
  */
 (function () {
   "use strict";
 
-  var V = {
+  var ZIRVOS_SITE_CONFIG = {
     ver: "v1.0",
     stage: "Beta",
     tag: "v1.0-beta",
     kernel: "v1.0-beta",
-    legacy: "v0.7.x \u2013 v0.8.x",
+    legacy: "v0.7.x \u2013 v0.9.x",
+  };
+
+  var V = {
+    ver: ZIRVOS_SITE_CONFIG.ver,
+    stage: ZIRVOS_SITE_CONFIG.stage,
+    tag: ZIRVOS_SITE_CONFIG.tag,
+    kernel: ZIRVOS_SITE_CONFIG.kernel,
+    legacy: ZIRVOS_SITE_CONFIG.legacy,
   };
   V.full = V.stage ? V.ver + " " + V.stage : V.ver;
   V.iso = "zirvos-" + V.tag + ".iso";
+  V.img = "zirvos-" + V.tag + "-uefi.img";
 
   var MAP = {
     VER: V.ver,
@@ -35,6 +48,7 @@
     TAG: V.tag,
     KERNEL: V.kernel,
     ISO: V.iso,
+    IMG: V.img,
     LEGACY: V.legacy,
   };
 
@@ -54,14 +68,18 @@
     }
     var els = root.querySelectorAll ? root.querySelectorAll("*") : [];
     for (var i = 0; i < els.length; i++) {
-      var attrs = els[i].attributes;
+      var el = els[i];
+      var attrs = el.attributes;
       for (var j = 0; j < attrs.length; j++) {
         var a = attrs[j];
         if (a.value.indexOf("{{") !== -1) a.value = fill(a.value);
       }
-      // Hide empty stage badges (e.g. when STAGE is "" for a GA release)
-      if (els[i].classList && els[i].classList.contains("beta-badge") && !els[i].textContent.trim()) {
-        els[i].style.display = "none";
+      var dv = el.getAttribute && el.getAttribute("data-ver");
+      if (dv && Object.prototype.hasOwnProperty.call(V, dv)) {
+        el.textContent = V[dv];
+      }
+      if (el.classList && el.classList.contains("beta-badge") && !el.textContent.trim()) {
+        el.style.display = "none";
       }
     }
   }

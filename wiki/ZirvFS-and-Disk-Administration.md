@@ -107,7 +107,7 @@ All tools accept either numeric disk indices (`0`, `1`, `2`) or device names (`r
 | Command | Aliases | Description |
 | :--- | :--- | :--- |
 | `lsblk` | — | Lists all block devices, sizes, media profile, RO/RW state, detected FS, mountpoint, label, and GPT/MBR child partitions |
-| `blkid [disk]` | — | Probes on-disk signatures (`ZirvFS v1.0` + Uberblock count/TXG, `UEFI-ESP`, `FAT32`, `FAT16`, `GPT`, `MBR`, `Raw`) |
+| `blkid [disk]` | — | Probes on-disk signatures (`ZirvFS v2.0` + Uberblock count/TXG, `UEFI-ESP`, `FAT32`, `exFAT`, `ext4`, `NTFS`, `Btrfs`, `GPT`, `MBR`, `Raw`) |
 | `df` | — | Displays mounted `zirvfs://` capacity, used/avail KiB, CoW shared blocks, redundancy, and wear health |
 | `mkfs.zirvfs <disk> [label] [none\|mirror\|parity] [auto\|ssd\|hdd] [--no-mount] [--force]` | `format <disk> zirvfs ...` | Writes 4 mirrored CRC32C Uberblocks, initializes ZirvFS with chosen policy, and optionally live-mounts at `zirvfs://` |
 | `mkfs.fat32 <disk> [label] [--force]` | `mkfs.vfat`, `format <disk> fat32 ...` | Writes spec-compliant FAT32 VBR (LBA 0), FSInfo (LBA 1), Backup VBR (LBA 6), FAT1/FAT2 with EOCs, and Root Cluster 2 label |

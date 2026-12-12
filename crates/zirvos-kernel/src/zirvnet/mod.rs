@@ -1575,9 +1575,9 @@ pub fn https_get(
                                 req.extend_from_slice(req_path.as_bytes());
                                 req.extend_from_slice(b" HTTP/1.1\r\nHost: ");
                                 req.extend_from_slice(host_hdr.as_bytes());
-                                req.extend_from_slice(
-                                    b"\r\nUser-Agent: ZirvOS/1.0-Beta\r\nAccept: */*\r\nConnection: close\r\n\r\n",
-                                );
+                                req.extend_from_slice(b"\r\nUser-Agent: ZirvOS/");
+                                req.extend_from_slice(zirvos_abi::ZIRVOS_VERSION_TAG.as_bytes());
+                                req.extend_from_slice(b"\r\nAccept: */*\r\nConnection: close\r\n\r\n");
                                 let enc_req = tls.encrypt_record(23, &req);
                                 send_tcp_bytes(&enc_req, &mut my_seq, peer_seq);
                                 sent_http = true;

@@ -250,7 +250,7 @@ Located in `crates/zirvos-kernel/src/zirvnet/`:
 
 ---
 
-## 8. ZirvFS v1.0 Kernel Filesystem Internals
+## 8. ZirvFS v2.0 Kernel Filesystem Internals
 
 Located in `crates/zirvos-kernel/src/zirvfs/` and exposed via `Syscall::FsOp` (`crates/zirvos-abi/src/fs.rs`):
 

@@ -932,10 +932,10 @@ impl StoreApp {
             comp.stroke_rounded_rect_r(r.x + 14, r.y + 15 + bob, 46, 46, 12, hero_app.glow_rgb, 235);
             comp.draw_icon_28(hero_app.icon, r.x + 23, r.y + 24 + bob, hero_app.glow_rgb);
 
-            // Spotlight badge & v1.0 orange BETA pill
+            // Spotlight badge & global version + orange BETA pill
             comp.fill_rounded_rect_r(r.x + 72, r.y + 10, 140, 19, 5, vibe.3, 220);
             comp.draw_ui(r.x + 80, r.y + 12, "SPOTLIGHT DROP", 0xFFFFFF);
-            comp.draw_ui(r.x + 220, r.y + 12, "v1.0", 0xFFFFFF);
+            comp.draw_ui(r.x + 220, r.y + 12, zirvos_abi::ZIRVOS_VERSION_SHORT, 0xFFFFFF);
             comp.draw_beta_badge(r.x + 252, r.y + 10);
 
             let mut hb = [0u8; 72];
@@ -1414,9 +1414,9 @@ pub struct UpdaterApp {
 impl UpdaterApp {
     pub const fn new() -> Self {
         let mut latest_ver = [0u8; 24];
-        let tag = b"v1.0-beta";
+        let tag = zirvos_abi::ZIRVOS_VERSION_TAG.as_bytes();
         let mut i = 0;
-        while i < tag.len() {
+        while i < tag.len() && i < 24 {
             latest_ver[i] = tag[i];
             i += 1;
         }
@@ -1598,7 +1598,8 @@ impl UpdaterApp {
             mode_str,
         );
 
-        let latest = core::str::from_utf8(&self.latest_ver[..self.latest_len]).unwrap_or("v1.0-beta");
+        let latest = core::str::from_utf8(&self.latest_ver[..self.latest_len])
+            .unwrap_or(zirvos_abi::ZIRVOS_VERSION_TAG);
         let shot = UPDATE_SCREENSHOTS[(self.channel as usize) % 3];
         let no_conf = [Confetti::EMPTY; 24];
         ui.canvas(112, |comp, r| {
@@ -1623,7 +1624,8 @@ impl UpdaterApp {
             let mut sw = BufWriter::new(&mut sub);
             let _ = write!(
                 sw,
-                "Current v1.0 Beta  |  GitHub Latest: {}  |  RAM Overlay: {}",
+                "Current {}  |  GitHub Latest: {}  |  RAM Overlay: {}",
+                zirvos_abi::ZIRVOS_VERSION_FULL,
                 latest,
                 if self.ram_patched { "Active" } else { "Base" }
             );

@@ -4,7 +4,7 @@
 
   const REPO = "gauthamnair2005/ZirvOS";
   const page = document.body.dataset.page || "home";
-  const V = window.ZIRVOS_VERSION || { fill: (s) => s, tag: "v1.0-beta", iso: "zirvos-v1.0-beta.iso" };
+  const V = window.ZIRVOS_VERSION || { fill: (s) => s, apply: () => {}, tag: "", iso: "" };
 
   initTheme();
   initCopy();
@@ -483,15 +483,15 @@
 
       const latest = releases[0];
       const pill = document.getElementById("hero-release-pill");
-      if (pill && latest.tag_name) {
-        pill.textContent = `${latest.tag_name} · x86_64 UEFI · Pure Rust & NASM · 0 external crates`;
+      if (pill && V.tag) {
+        pill.textContent = `${V.tag} · x86_64 UEFI · Pure Rust & NASM · 0 external crates`;
       }
 
       const iso = (latest.assets || []).find((a) => a.name.endsWith(".iso")) || (latest.assets || []).find((a) => a.name.endsWith(".img.gz"));
       const dlBtn = document.getElementById("hero-download-btn");
       if (dlBtn && iso && /^https:\/\/github\.com\//.test(iso.browser_download_url)) {
         dlBtn.href = iso.browser_download_url;
-        dlBtn.textContent = `Download ${latest.tag_name} ISO`;
+        dlBtn.textContent = `Download ${V.full || latest.tag_name} ISO`;
       }
 
       if (listEl) {

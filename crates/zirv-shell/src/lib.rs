@@ -306,7 +306,7 @@ fn execute_stage(
 
     match args[0] {
         "help" | "?" => {
-            let _ = writeln!(out, "ZirvShell v1.0 Beta — Non-POSIX Terminal App (Native Zirvium Pipes)");
+            let _ = writeln!(out, "ZirvShell {} — Non-POSIX Terminal App (Native Zirvium Pipes)", zirvos_abi::ZIRVOS_VERSION_FULL);
             let _ = writeln!(out, "System & Hardware:");
             let _ = writeln!(out, "  sys info                 Zirvium kernel, CPU, RAM (64 TiB arch), heap");
             let _ = writeln!(out, "  sys clock                CMOS RTC UTC wall-clock + monotonic ns");

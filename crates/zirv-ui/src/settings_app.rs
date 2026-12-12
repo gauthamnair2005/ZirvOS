@@ -1351,7 +1351,10 @@ fn view_about(data: &SettingsViewData, ui: &mut Ui) {
         c.canvas(50, |comp, r| {
             let pal = comp.palette();
             comp.draw_zirvos_mark(r.x, r.y + 2, 44, pal.accent, false);
-            let title = "ZirvOS v1.0";
+            let mut tb = [0u8; 28];
+            let mut twb = BufWriter::new(&mut tb);
+            let _ = write!(twb, "ZirvOS {}", zirvos_abi::ZIRVOS_VERSION_SHORT);
+            let title = core::str::from_utf8(twb.as_bytes()).unwrap_or("ZirvOS");
             let tw = font_ui_15().measure_str(title);
             comp.draw_ui(r.x + 56, r.y + 6, title, pal.accent);
             comp.draw_beta_badge(r.x + 56 + tw + 8, r.y + 4);
@@ -1359,7 +1362,7 @@ fn view_about(data: &SettingsViewData, ui: &mut Ui) {
                 r.x + 56,
                 r.y + 26,
                 r.x + r.w,
-                "Crystal Glass Workstation  |  Runtime CPU/GPU Prober (AVX2 non-mandatory)",
+                "Crystal Glass Workstation  |  Runtime CPU/GPU Prober",
                 pal.text_muted,
             );
         });

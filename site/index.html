@@ -34,25 +34,33 @@
   </header>
 
   <main>
-    <!-- Welcoming Novice-Friendly Hero -->
+    <!-- Full-Width Asymmetric Split Hero -->
     <section class="hero-home">
-      <div class="wrap">
-        <div class="hero-pill">
-          <span class="live-dot" aria-hidden="true"></span>
-          <span>Now available: ZirvOS {{VER}}</span>
-          <span class="beta-badge">{{STAGE}}</span>
-          <span>· Free &amp; Open Source</span>
-        </div>
+      <div class="wrap hero-split">
+        <div>
+          <div class="hero-pill">
+            <span class="live-dot" aria-hidden="true"></span>
+            <span>Now available: ZirvOS {{VER}}</span>
+            <span class="beta-badge">{{STAGE}}</span>
+            <span>· Free &amp; Open Source</span>
+          </div>
 
-        <h1>A fast, calm desktop made for everyday computing.<span class="beta-badge sup">{{STAGE}}</span></h1>
-        <p class="hero-lead">
-          ZirvOS brings a clean <strong>Crystal Glass</strong> desktop with everything ready from the first boot — web browsing, office documents, files with automatic saved copies, an animated App Store, Wi-Fi &amp; Bluetooth settings, and 8 built-in games.
-        </p>
+          <h1>A fast, calm desktop made for everyday computing.<span class="beta-badge sup">{{STAGE}}</span></h1>
+          <p class="hero-lead">
+            ZirvOS brings a clean <strong>Crystal Glass</strong> desktop with everything ready from the first boot — web browsing, office documents, files with automatic saved copies, an animated App Store, Wi-Fi &amp; Bluetooth settings, and 8 built-in games.
+          </p>
 
-        <div class="btn-row">
-          <a class="btn btn-primary" id="home-download-btn" href="https://github.com/gauthamnair2005/ZirvOS/releases/latest">Download ZirvOS {{FULL}}</a>
-          <a class="btn btn-outline" href="#screenshots">Explore {{VER}} Screenshots</a>
-          <a class="btn btn-outline" href="docs.html?doc=user-guide">Read User Guide</a>
+          <div class="btn-row">
+            <a class="btn btn-primary" id="home-download-btn" href="https://github.com/gauthamnair2005/ZirvOS/releases/latest">Download ZirvOS {{FULL}}</a>
+            <a class="btn btn-outline" href="#screenshots">Explore {{VER}} Screenshots</a>
+            <a class="btn btn-outline" href="docs.html?doc=user-guide">Read User Guide</a>
+          </div>
+
+          <div class="hero-highlights">
+            <span>17 Built-in Apps &amp; 8 Games</span>
+            <span>Wi-Fi &amp; Bluetooth Ready</span>
+            <span>Try Live or Guided Install</span>
+          </div>
         </div>
 
         <div class="hero-shot-wrap">
@@ -62,65 +70,76 @@
             data-lightbox-src="screenshots/desktop.png"
             data-lightbox-cap="ZirvOS {{FULL}} — Crystal Glass Desktop, Start Menu &amp; Instant Search"
           />
+          <div class="hero-shot-meta">
+            <span>ZirvOS {{FULL}} · Crystal Glass Desktop</span>
+            <span>Click preview to enlarge</span>
+          </div>
         </div>
       </div>
     </section>
 
-    <!-- Interactive {{FULL}} Screenshot Showcase -->
-    <section class="sec" id="screenshots">
+    <!-- Asymmetric Split Screenshot Showcase (Left Vertical Rail + Large Stage) -->
+    <section class="sec alt" id="screenshots">
       <div class="wrap">
+        <span class="sec-kicker">Visual Tour</span>
         <h2>See ZirvOS {{VER}}<span class="beta-badge inline-sup">{{STAGE}}</span> in Action</h2>
-        <p class="sec-sub">Real captures from the latest ZirvOS {{FULL}} release. Click any preview below or click the large image to zoom in full screen.</p>
+        <p class="sec-sub">Real captures from the latest ZirvOS {{FULL}} release. Pick any view on the left or click the stage to open full screen.</p>
 
-        <div class="gallery-stage">
-          <div class="gallery-frame">
-            <img id="gallery-main-img" src="screenshots/desktop.png" alt="ZirvOS {{FULL}} Desktop"/>
-            <button class="gallery-nav-btn prev" id="gallery-prev" type="button" aria-label="Previous screenshot">&#8249;</button>
-            <button class="gallery-nav-btn next" id="gallery-next" type="button" aria-label="Next screenshot">&#8250;</button>
+        <div class="gallery-split">
+          <div class="gallery-rail" id="gallery-thumbs" role="tablist" aria-label="ZirvOS {{FULL}} Screenshots">
+            <button class="gallery-thumb active" type="button" data-shot="0" role="tab" aria-selected="true">
+              <img src="screenshots/desktop.png" alt="Desktop and Start Menu"/>
+              <div><strong>Desktop &amp; Menu</strong><small>Crystal Glass &amp; instant search</small></div>
+            </button>
+            <button class="gallery-thumb" type="button" data-shot="1" role="tab" aria-selected="false">
+              <img src="screenshots/app-store.png" alt="ZirvOS App Store"/>
+              <div><strong>App Store</strong><small>Animated catalog &amp; updates</small></div>
+            </button>
+            <button class="gallery-thumb" type="button" data-shot="2" role="tab" aria-selected="false">
+              <img src="screenshots/zirv-office.png" alt="ZirvOffice Suite"/>
+              <div><strong>ZirvOffice</strong><small>Write, Sheets &amp; Slides</small></div>
+            </button>
+            <button class="gallery-thumb" type="button" data-shot="3" role="tab" aria-selected="false">
+              <img src="screenshots/zirv-web.png" alt="ZirvWeb Browser"/>
+              <div><strong>ZirvWeb Browser</strong><small>Fast HTTPS browsing</small></div>
+            </button>
+            <button class="gallery-thumb" type="button" data-shot="4" role="tab" aria-selected="false">
+              <img src="screenshots/settings-wifi.png" alt="Wi-Fi and Wireless Settings"/>
+              <div><strong>Wi-Fi &amp; Wireless</strong><small>Scan, connect &amp; Bluetooth</small></div>
+            </button>
+            <button class="gallery-thumb" type="button" data-shot="5" role="tab" aria-selected="false">
+              <img src="screenshots/settings-about.png" alt="Settings About ZirvOS {{FULL}}"/>
+              <div><strong>System &amp; About</strong><small>Clean device overview</small></div>
+            </button>
           </div>
-          <div class="gallery-bar">
-            <div>
-              <strong id="gallery-title">Crystal Glass Desktop &amp; Start Menu</strong>
-              <span id="gallery-desc">Translucent glass taskbar, instant search across 17 built-in apps, light &amp; dark themes, and 9 scenic wallpapers.</span>
+
+          <div class="gallery-stage">
+            <div class="gallery-frame">
+              <img id="gallery-main-img" src="screenshots/desktop.png" alt="ZirvOS {{FULL}} Desktop"/>
+              <button class="gallery-nav-btn prev" id="gallery-prev" type="button" aria-label="Previous screenshot">&#8249;</button>
+              <button class="gallery-nav-btn next" id="gallery-next" type="button" aria-label="Next screenshot">&#8250;</button>
             </div>
-            <button class="btn-ghost" id="gallery-zoom-btn" type="button">Full Screen</button>
+            <div class="gallery-bar">
+              <div>
+                <strong id="gallery-title">Crystal Glass Desktop &amp; Start Menu</strong>
+                <span id="gallery-desc">Translucent glass taskbar, instant search across 17 built-in apps, light &amp; dark themes, and 9 scenic wallpapers.</span>
+              </div>
+              <button class="btn-ghost" id="gallery-zoom-btn" type="button">Full Screen</button>
+            </div>
           </div>
-        </div>
-
-        <div class="gallery-thumbs" id="gallery-thumbs" role="tablist" aria-label="ZirvOS {{FULL}} Screenshots">
-          <button class="gallery-thumb active" type="button" data-shot="0" role="tab" aria-selected="true">
-            <img src="screenshots/desktop.png" alt="Desktop and Start Menu"/>
-            <span>Desktop &amp; Menu</span>
-          </button>
-          <button class="gallery-thumb" type="button" data-shot="1" role="tab" aria-selected="false">
-            <img src="screenshots/app-store.png" alt="ZirvOS App Store"/>
-            <span>App Store</span>
-          </button>
-          <button class="gallery-thumb" type="button" data-shot="2" role="tab" aria-selected="false">
-            <img src="screenshots/zirv-office.png" alt="ZirvOffice Suite"/>
-            <span>ZirvOffice</span>
-          </button>
-          <button class="gallery-thumb" type="button" data-shot="3" role="tab" aria-selected="false">
-            <img src="screenshots/zirv-web.png" alt="ZirvWeb Browser"/>
-            <span>ZirvWeb Browser</span>
-          </button>
-          <button class="gallery-thumb" type="button" data-shot="4" role="tab" aria-selected="false">
-            <img src="screenshots/settings-wifi.png" alt="Wi-Fi and Wireless Settings"/>
-            <span>Wi-Fi &amp; Wireless</span>
-          </button>
-          <button class="gallery-thumb" type="button" data-shot="5" role="tab" aria-selected="false">
-            <img src="screenshots/settings-about.png" alt="Settings About ZirvOS {{FULL}}"/>
-            <span>System &amp; About</span>
-          </button>
         </div>
       </div>
     </section>
 
-    <!-- Everyday Built-In Features (Zero Jargon) -->
+    <!-- Asymmetric Editorial Features Band -->
     <section class="sec" id="features">
-      <div class="wrap">
-        <h2>Everything You Need, Right Out of the Box</h2>
-        <p class="sec-sub">No clutter, no ads, and no complicated setup — just open an app and start working or playing.</p>
+      <div class="wrap split-section">
+        <div class="split-aside">
+          <span class="sec-kicker">Everyday Desktop</span>
+          <h2>Everything You Need, Right Out of the Box</h2>
+          <p class="sec-sub">No clutter, no ads, and no complicated setup — just open an app and start working, browsing, or playing.</p>
+          <a class="btn btn-outline" href="docs.html?doc=user-guide">Browse All Built-In Apps</a>
+        </div>
 
         <div class="feature-grid">
           <div class="feature-card">
@@ -162,11 +181,18 @@
       </div>
     </section>
 
-    <!-- Simple 3-Step Download & Try It -->
-    <section class="sec" id="download">
-      <div class="wrap">
-        <h2>Try ZirvOS {{VER}}<span class="beta-badge inline-sup">{{STAGE}}</span> in Minutes</h2>
-        <p class="sec-sub">Run ZirvOS safely in Live mode without changing your existing files — and install it to your computer only when you want to.</p>
+    <!-- Asymmetric Download & Easy 3-Step Setup -->
+    <section class="sec alt" id="download">
+      <div class="wrap split-section">
+        <div class="split-aside">
+          <span class="sec-kicker">Get Started</span>
+          <h2>Try ZirvOS {{VER}}<span class="beta-badge inline-sup">{{STAGE}}</span> in Minutes</h2>
+          <p class="sec-sub">Run ZirvOS safely in Live mode without changing your existing files — and install it to your computer only when you want to.</p>
+          <div class="btn-row">
+            <a class="btn btn-primary" href="https://github.com/gauthamnair2005/ZirvOS/releases/latest">Download Latest Release</a>
+            <a class="btn btn-outline" href="docs.html?doc=getting-started">Setup Guide</a>
+          </div>
+        </div>
 
         <div class="steps-grid">
           <div class="step-card">
@@ -184,12 +210,6 @@
             <h3>Explore or Install</h3>
             <p>Everything runs live immediately. Want to keep ZirvOS on your drive? Double-click <strong>Install OS</strong> on the desktop for the guided wizard.</p>
           </div>
-        </div>
-
-        <div class="btn-row">
-          <a class="btn btn-primary" href="https://github.com/gauthamnair2005/ZirvOS/releases/latest">Download Latest Release</a>
-          <a class="btn btn-outline" href="docs.html?doc=getting-started">Step-by-Step Setup Guide</a>
-          <a class="btn btn-outline" href="https://github.com/gauthamnair2005/ZirvOS/wiki" target="_blank" rel="noopener">Visit Community Wiki</a>
         </div>
       </div>
     </section>

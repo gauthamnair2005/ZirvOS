@@ -616,7 +616,7 @@ fn dispatch(
             let info = SysInfo {
                 os_name: copy_fixed::<16>("ZirvOS"),
                 kernel_name: copy_fixed::<16>("Zirvium"),
-                kernel_version: copy_fixed::<16>("1.0.0-beta"),
+                kernel_version: copy_fixed::<16>(zirvos_abi::ZIRVOS_KERNEL_VERSION),
                 cpu_vendor: copy_fixed::<16>(crate::cpu_vendor_str()),
                 cpu_brand: copy_fixed::<48>(crate::cpu_brand_str()),
                 cpus_detected: crate::arch::smp::cpus_detected(),

@@ -44,6 +44,14 @@ pub use syscall::{
     WifiConnectRequest, WifiInfo, BT_DEV_BLE, BT_DEV_CONNECTED, BT_DEV_PAIRED,
 };
 
+/// Single source of truth for the ZirvOS release version across all OS crates.
+/// Update these constants (plus `Cargo.toml` and `site/version.js`) to bump versions globally.
+pub const ZIRVOS_VERSION_SHORT: &str = "v1.0";
+pub const ZIRVOS_VERSION_STAGE: &str = "Beta";
+pub const ZIRVOS_VERSION_FULL: &str = "v1.0 Beta";
+pub const ZIRVOS_VERSION_TAG: &str = "v1.0-beta";
+pub const ZIRVOS_KERNEL_VERSION: &str = "1.0.0-beta";
+
 /// Standard 4 KiB page size on x86_64.
 pub const PAGE_SIZE: u64 = 4096;
 

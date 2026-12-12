@@ -255,7 +255,7 @@ All disk commands accept either a numeric index (`0`, `1`, `2`) or a device name
 | `wipefs <disk> [--force]` | Securely wipe MBR, GPT &amp; ZirvFS superblock headers |
 | `disk bench <disk>` / `disk probe [disk]` | Live sequential 4 KiB block-read throughput (`MiB/s`) &amp; IOPS benchmark or FS probe |
 
-### ZirvFS v1.0 Storage, CoW, Version Control & Self-Healing Commands
+### ZirvFS v2.0 Storage, CoW, Version Control & Self-Healing Commands
 
 | Command | Description |
 | :--- | :--- |

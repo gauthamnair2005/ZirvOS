@@ -299,7 +299,9 @@ pub extern "efiapi" fn efi_main(image_handle: Handle, system_table: *mut SystemT
 
     (bs.set_watchdog_timer)(0, 0, 0, core::ptr::null());
 
-    print_ascii(con_out, "ZirvOS v1.0 Beta UEFI Boot Manager (ISO/ZirvFS-RO)\n");
+    print_ascii(con_out, "ZirvOS ");
+    print_ascii(con_out, zirvos_abi::ZIRVOS_VERSION_FULL);
+    print_ascii(con_out, " UEFI Boot Manager (ISO/ZirvFS-RO)\n");
     print_ascii(con_out, "[boot] Locating boot volume...\n");
 
     let mut loaded_img_ptr: *mut c_void = core::ptr::null_mut();

@@ -262,7 +262,8 @@ impl InstallerApp {
         let mut mw = BufWriter::new(&mut mb);
         let _ = write!(
             mw,
-            "ZirvOS v1.0 Beta Installed\nDisk: {} ({})\nFS: ZirvFS v2.0 (Encrypted={})\nAdmin: {}\nGPT: ESP + Root\n",
+            "ZirvOS {} Installed\nDisk: {} ({})\nFS: ZirvFS v2.0 (Encrypted={})\nAdmin: {}\nGPT: ESP + Root\n",
+            zirvos_abi::ZIRVOS_VERSION_FULL,
             cstr_trim(&disk.name),
             cstr_trim(&disk.model),
             if self.encrypt_volume { "Yes" } else { "No" },

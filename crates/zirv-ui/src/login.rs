@@ -280,7 +280,14 @@ impl LoginOverlay {
 
         let mut dbuf = [0u8; 40];
         let mut dw = BufWriter::new(&mut dbuf);
-        let _ = write!(dw, "ZirvOS v1.0 Beta  |  {:04}-{:02}-{:02}", rtc.year, rtc.month, rtc.day);
+        let _ = write!(
+            dw,
+            "ZirvOS {}  |  {:04}-{:02}-{:02}",
+            zirvos_abi::ZIRVOS_VERSION_FULL,
+            rtc.year,
+            rtc.month,
+            rtc.day
+        );
         let ds = core::str::from_utf8(dw.as_bytes()).unwrap_or("ZirvOS");
         let d_px = font_ui_15().measure_str(ds);
         comp.draw_ui((sw - d_px) / 2, 62, ds, 0xCBD5E1);
@@ -301,7 +308,10 @@ impl LoginOverlay {
 
         // Centered Tri-Facet Crystal Core emblem + title + orange BETA badge
         comp.draw_zirvos_mark(cr.x0 + CARD_W / 2 - 22, cr.y0 + 20, 44, pal.accent, false);
-        let welcome = "Sign in to ZirvOS v1.0";
+        let mut wbuf = [0u8; 40];
+        let mut wwr = BufWriter::new(&mut wbuf);
+        let _ = write!(wwr, "Sign in to ZirvOS {}", zirvos_abi::ZIRVOS_VERSION_SHORT);
+        let welcome = core::str::from_utf8(wwr.as_bytes()).unwrap_or("Sign in to ZirvOS");
         let ww = font_ui_15().measure_str(welcome);
         let badge_w = font_ui_15().measure_str("BETA") + 12;
         let total_w = ww + 7 + badge_w;

@@ -4738,8 +4738,11 @@ impl Desktop {
             return;
         }
 
-        // Header (ZirvOS Faceted Prism Emblem + v1.0 + orange BETA pill + live counter)
-        let title_str = "ZirvOS v1.0";
+        // Header (ZirvOS Faceted Prism Emblem + global version + orange BETA pill + live counter)
+        let mut tb_v = [0u8; 28];
+        let mut tw_v = BufWriter::new(&mut tb_v);
+        let _ = write!(tw_v, "ZirvOS {}", zirvos_abi::ZIRVOS_VERSION_SHORT);
+        let title_str = core::str::from_utf8(tw_v.as_bytes()).unwrap_or("ZirvOS");
         let zw = font_ui_15().measure_str(title_str);
         if comp.is_transparent() {
             let hdr_clip = DirtyRect::new(sm.x0 + 2, sm.y0 + 2, sm.width() - 4, 44);
@@ -5285,7 +5288,10 @@ pub extern "sysv64" fn _start(_arg: u64) -> ! {
     tel.refresh();
 
     let term = unsafe { &mut *core::ptr::addr_of_mut!(TERMINAL) };
-    term.push_line("ZirvOS v1.0 Beta Terminal");
+    let mut tbuf = [0u8; 40];
+    let mut tw = BufWriter::new(&mut tbuf);
+    let _ = write!(tw, "ZirvOS {} Terminal", zirvos_abi::ZIRVOS_VERSION_FULL);
+    term.push_line(core::str::from_utf8(tw.as_bytes()).unwrap_or("ZirvOS Terminal"));
     term.push_line("Type 'help' or 'ping 10.0.2.2' to get started.");
 
     let notes = unsafe { &mut *core::ptr::addr_of_mut!(NOTES) };
@@ -5321,7 +5327,9 @@ pub extern "sysv64" fn _start(_arg: u64) -> ! {
     desktop.pointer_speed_pct = tel.caps.pointer_speed_pct.clamp(25, 300);
 
     sys::write_str("\n==================================================================\n");
-    sys::write_str("  ZirvOS v1.0 Beta | ZirvUI + ZirvFlux + ZirvSDK Engine Online\n");
+    sys::write_str("  ZirvOS ");
+    sys::write_str(zirvos_abi::ZIRVOS_VERSION_FULL);
+    sys::write_str(" | ZirvUI + ZirvFlux + ZirvSDK Engine Online\n");
     if desktop.style.loaded_from_file {
         sys::write_str("  UI Governance: /etc/ui/theme.conf LOADED (Crystal Glass)\n");
     } else {

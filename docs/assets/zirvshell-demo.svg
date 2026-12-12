@@ -54,12 +54,12 @@
   <circle cx="24" cy="21" r="5" fill="#DC2626" fill-opacity="0.78"/>
   <circle cx="42" cy="21" r="5" fill="#D97706" fill-opacity="0.78"/>
   <circle cx="60" cy="21" r="5" fill="#059669" fill-opacity="0.78"/>
-  <text x="490" y="25" text-anchor="middle" class="win-title">ZirvShell  —  Zirvium Ring-3 Terminal (ZirvFS v1.0 + ZirvNet v1.0)</text>
+  <text x="490" y="25" text-anchor="middle" class="win-title">ZirvShell  —  Zirvium Ring-3 Terminal (ZirvFS v2.0 + ZirvNet v1.0)</text>
 
   <!-- Command Block 1 -->
   <g transform="translate(24, 70)">
     <text x="0" y="0" class="mono"><tspan class="prompt">zirv&gt; </tspan><tspan class="cmd">lsblk</tspan></text>
-    <text x="0" y="22" class="mono out">0  ramblk0   16MiB  RAM-Disk     rw  <tspan class="hi">ZirvFS v1.0</tspan>  zirvfs://   ZirvFS-Root</text>
+    <text x="0" y="22" class="mono out">0  ramblk0   16MiB  RAM-Disk     rw  <tspan class="hi">ZirvFS v2.0</tspan>  zirvfs://   ZirvFS-Root</text>
     <text x="0" y="42" class="mono out">1  sata0    504MiB  HDD-7200rpm  ro  UEFI-ESP     [BOOT-ESP]  ZIRVOS-BOOT</text>
   </g>
 

@@ -46,7 +46,7 @@
   <g transform="translate(568, 48)">
     <rect width="246" height="68" rx="9" fill="#F8FAFC" stroke="#E2E8F0"/>
     <text x="16" y="22" class="lbl">PURE RUST CODEBASE</text>
-    <text x="16" y="52" class="val">76,531 <tspan font-size="13" fill="#64748B">LOC</tspan></text>
+    <text x="16" y="52" class="val">76,571 <tspan font-size="13" fill="#64748B">LOC</tspan></text>
   </g>
   <g transform="translate(832, 48)">
     <rect width="248" height="68" rx="9" fill="#F8FAFC" stroke="#E2E8F0"/>

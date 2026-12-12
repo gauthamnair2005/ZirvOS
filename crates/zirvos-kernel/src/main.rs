@@ -142,7 +142,11 @@ pub extern "sysv64" fn _start(boot_info: &'static BootInfo) -> ! {
     }
 
     kprintln!("==================================================================");
-    kprintln!("  ZirvOS v1.0 Beta  |  Zirvium Kernel v1.0-beta (Hybrid ISO/ZirvFS-v2 x86_64)");
+    kprintln!(
+        "  ZirvOS {}  |  Zirvium Kernel {} (Hybrid ISO/ZirvFS-v2 x86_64)",
+        zirvos_abi::ZIRVOS_VERSION_FULL,
+        zirvos_abi::ZIRVOS_VERSION_TAG
+    );
     kprintln!("==================================================================");
 
     // 4. CPU features, NASM runtime CpuCaps prober (strictly non-mandatory AVX2!), GDT/TSS/IDT, SMAP

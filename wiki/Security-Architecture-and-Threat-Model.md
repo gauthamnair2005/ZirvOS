@@ -52,9 +52,9 @@ ZirvOS rejects POSIX ambient authority (global root filesystem paths, forgeable 
 
 ---
 
-## 4. ZirvFS v1.0 Storage Integrity & Destructive-Op Defenses
+## 4. ZirvFS v2.0 Storage Integrity & Destructive-Op Defenses
 
-Because **ZirvFS v1.0** manages raw block devices, partition tables, formatting, and versioned user data directly in Ring-0 (`crates/zirvos-kernel/src/zirvfs/`), it enforces multi-layered safety and integrity controls:
+Because **ZirvFS v2.0** manages raw block devices, partition tables, formatting, and versioned user data directly in Ring-0 (`crates/zirvos-kernel/src/zirvfs/`), it enforces multi-layered safety and integrity controls:
 
 ### End-to-End Integrity & Self-Healing
 - **Per-Block Castagnoli CRC32C (`checksum.rs`):** Every 4 KiB Copy-on-Write block is checksummed on write and verified on every read and background scrub.
@@ -71,7 +71,7 @@ Because **ZirvFS v1.0** manages raw block devices, partition tables, formatting,
   - `ZirvFsVolume::normalize_path()` rejects `..` traversal components, backslashes, NUL bytes, empty paths, and lengths exceeding `MAX_FS_PATH`.
   - GPT parser validates `EFI PART` signature, header size, IEEE 802.3 CRC32 (`0xEDB88320`), entry count bounds, and non-overlapping LBA ranges against physical disk capacity.
 
-> **Confidentiality Disclosure:** CRC32C and SHA-256 verify **integrity and tamper-evidence against accidental corruption**, not at-rest confidentiality. Authenticated volume encryption (XChaCha20-Poly1305) is scheduled for ZirvFS v2.
+> **At-Rest Encryption (Active in v1.0 Beta):** CRC32C and SHA-256 verify integrity and tamper-evidence on every block, while volumes formatted with `mkfs.zirvfs ... --encrypt <pass>` activate pure-Rust RFC 8439 **ChaCha20-Poly1305 AEAD** with PBKDF2-HMAC-SHA256 key derivation.
 
 ---
 
@@ -85,13 +85,13 @@ Because **ZirvNet v1.0** (`crates/zirvos-kernel/src/zirvnet/`) parses untrusted 
 - **Fixed-Capacity Aging Tables:** The ARP neighbor table (32 slots, `Reachable → Stale` aging), DNS TTL cache (32 slots, TTL-bounded), and CIDR routing table use bounded static tables so packet floods cannot exhaust kernel heap memory.
 - **Subnet-Scoped ARP &amp; CIDR LPM Routing:** Only resolves on-link peers via ARP; off-subnet packets strictly traverse the longest-prefix-match gateway route.
 
-> **Plaintext Transport Disclosure:** `ZirvNet v1.0` currently provides unencrypted IPv4 transport (`ICMP`, `UDP`, `DHCPv4`, `DNS`, `TCP`, `HTTP/1.1`). Do not send credentials, tokens, or sensitive payloads over `http` or untrusted networks until TLS 1.3 lands.
+> **Transport Encryption Notice (`v1.0 Beta`):** Pure-Rust **TLS 1.3** (`X25519` + `HKDF-SHA256` + `ChaCha20-Poly1305`) powers ZirvWeb HTTPS and GitHub API checks; full X.509 CA trust-chain pinning is queued for post-Beta hardening, while plain `http`, DNS, DHCP, and ARP remain unencrypted.
 
 ---
 
 ## 6. Supply-Chain Integrity, CI Gates & Web Security
 
-1. **Zero External Dependencies (`0` Crates):** `Cargo.lock` contains only the 8 local workspace crates (`0` crates.io dependencies, `0` C/C++ libraries). `.github/workflows/security.yml` fails CI automatically if any external `source = "..."` entry ever appears.
+1. **Zero External Dependencies (`0` Crates):** `Cargo.lock` contains only the 9 local workspace crates (`0` crates.io dependencies, `0` C/C++ libraries). `.github/workflows/security.yml` fails CI automatically if any external `source = "..."` entry ever appears.
 2. **Continuous GitHub CodeQL (`security-extended`):** Scans `rust`, `javascript-typescript`, and `actions` on every push, PR, and weekly schedule, publishing SARIF alerts to the GitHub Security tab.
 3. **SHA-256 End-to-End Provenance:**
    - Git repository uses SHA-256 object hashing (`object-format=sha256`).
