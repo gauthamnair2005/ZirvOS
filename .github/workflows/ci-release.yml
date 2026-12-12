@@ -142,7 +142,7 @@ jobs:
         run: |
           TAG="${{ steps.ver.outputs.next_tag }}"
           PRERELEASE_FLAG=""
-          if [[ "${{ inputs.prerelease }}" == "true" ]]; then
+          if [[ "${{ inputs.prerelease }}" == "true" || "${{ steps.ver.outputs.is_prerelease }}" == "true" || "$TAG" == *-beta* || "$TAG" == *-alpha* || "$TAG" == *-rc* ]]; then
             PRERELEASE_FLAG="--prerelease"
           fi
 

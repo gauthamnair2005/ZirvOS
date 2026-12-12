@@ -6,6 +6,7 @@
 
 <br/>
 
+[![Version](https://img.shields.io/badge/ZirvOS-v1.0-1d4ed8?style=flat-square)](https://github.com/gauthamnair2005/ZirvOS/releases/latest) [![Beta](https://img.shields.io/badge/-BETA-ea580c?style=flat-square)](https://github.com/gauthamnair2005/ZirvOS/releases)
 [![Build & Auto-Release](https://github.com/gauthamnair2005/ZirvOS/actions/workflows/ci-release.yml/badge.svg)](https://github.com/gauthamnair2005/ZirvOS/actions/workflows/ci-release.yml)
 [![Security & CodeQL](https://github.com/gauthamnair2005/ZirvOS/actions/workflows/security.yml/badge.svg)](https://github.com/gauthamnair2005/ZirvOS/security)
 [![Website & Docs](https://img.shields.io/badge/Website-GitHub%20Pages-1e3a8a?style=flat-square&logo=githubpages&logoColor=white)](https://gauthamnair2005.github.io/ZirvOS/)
@@ -14,8 +15,10 @@
 [![Target](https://img.shields.io/badge/Arch-x86__64%20UEFI-0f294a?style=flat-square&logo=intel&logoColor=white)](#architecture--data-flow)
 [![Downloads](https://img.shields.io/github/downloads/gauthamnair2005/ZirvOS/total?style=flat-square&color=047857)](https://github.com/gauthamnair2005/ZirvOS/releases)
 
+# ZirvOS v1.0 <sup><kbd>BETA</kbd></sup>
+
 **A modern, non-POSIX, capability-based hybrid x86_64 operating system written from scratch in pure Rust &amp; x86_64 NASM assembly**  
-*Zero external crates · Zero C code · Native x86_64 ASM Core · Intel 10th-Gen+ iGPU Crystal Glass · Clipboard Manager &amp; Tab Navigation · ZirvFS v2.0 AEAD + exFAT + RAM tmpfs · Real TCP/IP*
+*Zero external crates · Zero C code · Native x86_64 ASM Core (AVX2 optional) · Crystal Glass desktop · Wi-Fi (RTL8723DE) &amp; Bluetooth · ZirvWeb + ZirvOffice · Animated App Store · Installer, Login &amp; Multi-user · ZirvFS v2.0 + NVMe + ext4/exFAT/FAT32 · TLS 1.3*
 
 [Official Website](https://gauthamnair2005.github.io/ZirvOS/) · [Web Docs](https://gauthamnair2005.github.io/ZirvOS/docs.html) · [GitHub Wiki](https://github.com/gauthamnair2005/ZirvOS/wiki) · [ZirvSDK Guide](docs/zirvsdk-guide.md) · [Security Policy](SECURITY.md) · [Architecture](#architecture--data-flow) · [Telemetry](#live-build-telemetry) · [Quick Start](#quick-start) · [Releases](#automated-releases--changelog)
 
@@ -73,13 +76,13 @@ flowchart LR
 | Binary | Target | Subsystem | Release Size |
 | :--- | :--- | :--- | ---: |
 | `BOOTX64.EFI` | `x86_64-unknown-uefi` | Pure-Rust UEFI Bootloader (64 TiB 1G/2M Paging) | **11.5 KiB** |
-| `ZIRVIUM.ELF` | `x86_64-unknown-none` | Zirvium Hybrid Kernel · ZirvNet v1.0 · Drivers | **735.9 KiB** |
+| `ZIRVIUM.ELF` | `x86_64-unknown-none` | Zirvium Hybrid Kernel · ZirvNet v1.0 · Drivers | **964.2 KiB** |
 | `INIT.ELF` | `x86_64-unknown-none` | Ring-3 Capability & IPC Bootstrap Verifier | **29.4 KiB** |
-| `ZIRVSHELL.ELF` | `x86_64-unknown-none` | Standalone Non-POSIX Structured Pipe Shell | **244.7 KiB** |
-| `ZIRVUI.ELF` | `x86_64-unknown-none` | ZirvUI Desktop · ZirvFlux · Zirv3D v2.0 · Games | **1196.2 KiB** |
-| **Total OS** | **5 Binaries (`v0.9.0`)** | **`119` `.rs` files · `59,935` LOC · `0` external crates** | **2.17 MiB** |
+| `ZIRVSHELL.ELF` | `x86_64-unknown-none` | Standalone Non-POSIX Structured Pipe Shell | **289.8 KiB** |
+| `ZIRVUI.ELF` | `x86_64-unknown-none` | ZirvUI Desktop · ZirvFlux · Zirv3D v2.0 · Games | **1,462.0 KiB** |
+| **Total OS** | **5 Binaries (`v1.0-beta`)** | **`139` `.rs` files · `76,531` LOC · `0` external crates** | **2.69 MiB** |
 
-> ⚡ **Latest Automated Build:** [`v0.9.0`](https://github.com/gauthamnair2005/ZirvOS/releases/tag/v0.9.0) · Commit `be44124` · Synced `2026-12-07` · [Download UEFI Disk Image & ESP Zip](https://github.com/gauthamnair2005/ZirvOS/releases/latest)
+> ⚡ **Latest Automated Build:** [`v1.0-beta`](https://github.com/gauthamnair2005/ZirvOS/releases/tag/v1.0-beta) · Commit `be44124` · Synced `2026-12-12` · [Download UEFI Disk Image & ESP Zip](https://github.com/gauthamnair2005/ZirvOS/releases/latest)
 <!-- ZIRVOS:LIVE_TELEMETRY_END -->
 
 ---
@@ -89,7 +92,7 @@ flowchart LR
 Select any subsystem below to inspect its technical specifications.
 
 <details open>
-<summary><b>ZirvFlux Crystal Glass, ZirvSDK &amp; ZirvUI Workstation (`v0.7.0`)</b> — Centralized UI Engine, Live Resize, Scenic Landscapes &amp; 12 Apps</summary>
+<summary><b>ZirvFlux Crystal Glass, ZirvSDK &amp; ZirvUI Workstation (`v1.0 Beta`)</b> — Centralized UI Engine, Live Resize, Scenic Landscapes &amp; 12 Apps</summary>
 
 - **Centralized File-Governed UI (`/etc/ui/theme.conf` + `crates/zirv-sdk`):** Every core app and third-party **ZirvSDK** app declares only content and semantic intent (`Tone`, `ButtonKind`) using single-source `Ui::hit_test` + `Ui::render`. ZirvOS centrally governs spacing, button sizes, glass strength, animations, and theme colors — press `Alt+R` to hot-reload live overrides from `/tmp/ui-theme.conf`.
 - **Crystal Glass (`ZirvGlass`) Compositor &amp; Live Windowing:** Smooth anti-aliased rounded corners, pure transparent frosted glass on titlebars, outer window frames, taskbar, Start menu, and popups with minor white shine streaks and dynamic feathered white title glows, paired with calmer semi-frosted app content surfaces, a circular **Crystal Start Orb** on the taskbar (toggled via the **Windows / Super** key or `Esc`), 60 FPS integer cubic ease-out animations, **live 8-way edge &amp; corner window resizing** with dynamic resize cursors, and a connected 3-button **Minimize | Maximize/Restore | Close** titlebar pill (plus double-click titlebar, drag-to-unmaximize, and `Alt+X`).
@@ -101,7 +104,7 @@ Select any subsystem below to inspect its technical specifications.
 </details>
 
 <details>
-<summary><b>Zirvium Kernel v0.7</b> — 64 TiB Memory, Native x86_64 NASM Core, Intel 10th-Gen+ iGPU, SMP &amp; Bare-Metal Input</summary>
+<summary><b>Zirvium Kernel v1.0 Beta</b> — 64 TiB Memory, Native x86_64 NASM Core, Intel 10th-Gen+ iGPU, SMP &amp; Bare-Metal Input</summary>
 
 - **Uncapped 64 TiB Memory Architecture:** 4-level x86_64 Higher-Half Direct Map (`HHDM_BASE = 0xFFFF_8000_0000_0000`) with `1 GiB` (`PDPE1GB`) / `2 MiB` huge pages, dedicated Uncacheable (`UC`) MMIO arena (`PML4[506]`), dedicated PAT Write-Combining GPU VRAM alias (`PML4[508]`), and dynamic kernel heap across `61 TiB`.
 - **5 Native x86_64 NASM Assembly Core Modules (`crates/zirvos-kernel/asm/`):** Hand-written ELF64 assembly (`-Werror`, linked via `build.rs`) for SMAP-safe IDT/ISR trap stubs (`isr_trap.asm`), hardened `SYSCALL`/`o64 sysret` + `fxsave64`/`fxrstor64` context switching (`syscall_context.asm`), real-to-long-mode SMP AP wakeup (`ap_trampoline.asm`), fenced MMIO/DMA/`clflush`/atomic-PCI/TSC primitives (`hw_io.asm`), and a non-temporal `movnti` + `sfence` Write-Combining VRAM blitter (`fb_blit.asm`).
@@ -248,12 +251,12 @@ Every code push to `main` automatically runs [`.github/workflows/ci-release.yml`
 <!-- ZIRVOS:RECENT_RELEASES_START -->
 | Release | Date | Commit | Summary | Download |
 | :--- | :--- | :---: | :--- | :---: |
-| [`v0.9.0`](https://github.com/gauthamnair2005/ZirvOS/releases/tag/v0.9.0) | `2026-12-07` | `be44124` | feat(hw,ui): native x86_64 NASM core, Intel 10th-gen+ iGPU, Clipboard Manager, Tab nav, PS/2 Shift fix & docs/site/wiki sync | [Assets](https://github.com/gauthamnair2005/ZirvOS/releases/tag/v0.9.0) |
 | [`v0.8.0`](https://github.com/gauthamnair2005/ZirvOS/releases/tag/v0.8.0) | `2026-12-07` | `36e9820` | feat(ui,brand): rounded clear Crystal Glass, circular Start Orb, and geometric Tri-Facet Crystal Core emblem | [Assets](https://github.com/gauthamnair2005/ZirvOS/releases/tag/v0.8.0) |
 | [`v0.7.0`](https://github.com/gauthamnair2005/ZirvOS/releases/tag/v0.7.0) | `2026-12-06` | `f334222` | feat(v0.7.0): Crystal Glass UI, ZirvSDK, live resize, scenic wallpapers & docs revamp | [Assets](https://github.com/gauthamnair2005/ZirvOS/releases/tag/v0.7.0) |
 | [`v0.6.0`](https://github.com/gauthamnair2005/ZirvOS/releases/tag/v0.6.0) | `2026-12-06` | `1e87782` | feat(v0.6.0): ZirvFS v2.0 AEAD, ISO/tmpfs/exFAT, Ring-0 SMAP, bare-metal xHCI/I2C-HID & COM1 freeze fix | [Assets](https://github.com/gauthamnair2005/ZirvOS/releases/tag/v0.6.0) |
 | [`v0.5.0`](https://github.com/gauthamnair2005/ZirvOS/releases/tag/v0.5.0) | `2026-12-03` | `9916c31` | feat(ui,web): revamp ZirvOS logo, executive business theme, and minimalist website | [Assets](https://github.com/gauthamnair2005/ZirvOS/releases/tag/v0.5.0) |
 | [`v0.4.0`](https://github.com/gauthamnair2005/ZirvOS/releases/tag/v0.4.0) | `2026-12-03` | `f3ff27f` | feat(zirvfs): add ZirvFS v1.0 CoW VCS filesystem and ZirvShell disk format tools | [Assets](https://github.com/gauthamnair2005/ZirvOS/releases/tag/v0.4.0) |
+| [`v0.3.0`](https://github.com/gauthamnair2005/ZirvOS/releases/tag/v0.3.0) | `2026-12-02` | `b3c7ff8` | feat(ci): add automated release pipeline and interactive animated README | [Assets](https://github.com/gauthamnair2005/ZirvOS/releases/tag/v0.3.0) |
 <!-- ZIRVOS:RECENT_RELEASES_END -->
 
 <details>

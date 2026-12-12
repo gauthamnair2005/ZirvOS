@@ -616,7 +616,7 @@ fn dispatch(
             let info = SysInfo {
                 os_name: copy_fixed::<16>("ZirvOS"),
                 kernel_name: copy_fixed::<16>("Zirvium"),
-                kernel_version: copy_fixed::<16>("0.6.0-x64"),
+                kernel_version: copy_fixed::<16>("1.0.0-beta"),
                 cpu_vendor: copy_fixed::<16>(crate::cpu_vendor_str()),
                 cpu_brand: copy_fixed::<48>(crate::cpu_brand_str()),
                 cpus_detected: crate::arch::smp::cpus_detected(),
@@ -848,6 +848,80 @@ fn dispatch(
                     let n = data.len().min(cap);
                     unsafe { copy_to_user(req.out_ptr, &data[..n])? };
                     Ok(n as u64)
+                }
+                zirvos_abi::NetOp::SntpSync => {
+                    let ip = (a1 as u32).to_be_bytes();
+                    let res = zirvnet::sntp_sync(ip)?;
+                    unsafe { write_user_struct(a2, res)? };
+                    Ok(res.unix_secs)
+                }
+                zirvos_abi::NetOp::HttpsGet => {
+                    let req: zirvos_abi::HttpGetRequest = unsafe { read_user_struct(a1)? };
+                    let host = unsafe { copy_from_user_str(req.host_ptr, (req.host_len as usize).min(128))? };
+                    let path = unsafe { copy_from_user_str(req.path_ptr, (req.path_len as usize).min(256))? };
+                    let cap = (req.out_cap as usize).min(16384);
+                    let data = zirvnet::https_get(
+                        req.ip,
+                        req.port,
+                        &host,
+                        &path,
+                        req.timeout_ms as u32,
+                        cap,
+                    )?;
+                    let n = data.len().min(cap);
+                    unsafe { copy_to_user(req.out_ptr, &data[..n])? };
+                    Ok(n as u64)
+                }
+                zirvos_abi::NetOp::WifiStatus => {
+                    let st = drivers::wifi::status();
+                    unsafe { write_user_struct(a1, st)? };
+                    Ok(st.present as u64)
+                }
+                zirvos_abi::NetOp::WifiScan => {
+                    let max = (a2 as usize).min(32);
+                    let aps = drivers::wifi::scan(max);
+                    let n = unsafe { write_user_array(a1, &aps)? };
+                    Ok(n as u64)
+                }
+                zirvos_abi::NetOp::WifiConnect => {
+                    let mut req: zirvos_abi::WifiConnectRequest = unsafe { read_user_struct(a1)? };
+                    let res = drivers::wifi::connect(&req);
+                    zirvfs::crypto::zeroize(&mut req.passphrase);
+                    res?;
+                    Ok(0)
+                }
+                zirvos_abi::NetOp::BtStatus => {
+                    let st = drivers::bt_hci::status();
+                    unsafe { write_user_struct(a1, st)? };
+                    Ok(st.present as u64)
+                }
+                zirvos_abi::NetOp::BtScan => {
+                    let max = (a2 as usize).min(32);
+                    let devs = drivers::bt_hci::scan(max);
+                    let n = unsafe { write_user_array(a1, &devs)? };
+                    Ok(n as u64)
+                }
+                zirvos_abi::NetOp::WifiPower => {
+                    drivers::wifi::set_power(a1 != 0)?;
+                    Ok(0)
+                }
+                zirvos_abi::NetOp::WifiDisconnect => {
+                    drivers::wifi::disconnect()?;
+                    Ok(0)
+                }
+                zirvos_abi::NetOp::BtPower => {
+                    drivers::bt_hci::set_power(a1 != 0)?;
+                    Ok(0)
+                }
+                zirvos_abi::NetOp::BtConnect => {
+                    let bd: [u8; 6] = unsafe { read_user_struct(a1)? };
+                    drivers::bt_hci::connect(bd)?;
+                    Ok(0)
+                }
+                zirvos_abi::NetOp::BtDisconnect => {
+                    let bd: [u8; 6] = unsafe { read_user_struct(a1)? };
+                    drivers::bt_hci::disconnect(bd)?;
+                    Ok(0)
                 }
             }
         }
@@ -1223,6 +1297,73 @@ fn dispatch(
                     unsafe { copy_to_user(a1, &buf)? };
                     zirvfs::crypto::zeroize(&mut buf);
                     Ok(len as u64)
+                }
+            }
+        }
+
+        Syscall::HardwareCaps => {
+            let caps = crate::arch::caps::snapshot();
+            unsafe { write_user_struct(a0, caps)? };
+            Ok(caps.features)
+        }
+
+        Syscall::UserOp => {
+            let op = zirvos_abi::UserOp::from_u64(a0).ok_or(Status::InvalidArg)?;
+            match op {
+                zirvos_abi::UserOp::SessionInfo => {
+                    let info = crate::users::session_info();
+                    unsafe { write_user_struct(a1, info)? };
+                    Ok(info.uid as u64)
+                }
+                zirvos_abi::UserOp::ListUsers => {
+                    let max = (a2 as usize).min(16);
+                    let list = crate::users::list_users(max);
+                    let n = unsafe { write_user_array(a1, &list)? };
+                    Ok(n as u64)
+                }
+                zirvos_abi::UserOp::Login => {
+                    let user = unsafe { copy_from_user_str(a1, (a2 as usize).min(32))? };
+                    let pass = if a4 > 0 {
+                        unsafe { copy_from_user_str(a3, (a4 as usize).min(64))? }
+                    } else {
+                        String::new()
+                    };
+                    let uid = crate::users::login(&user, &pass)?;
+                    Ok(uid as u64)
+                }
+                zirvos_abi::UserOp::LockOrLogout => {
+                    crate::users::lock_or_logout(a1 != 0);
+                    Ok(0)
+                }
+                zirvos_abi::UserOp::ElevateAdmin => {
+                    let pass = if a2 > 0 {
+                        unsafe { copy_from_user_str(a1, (a2 as usize).min(64))? }
+                    } else {
+                        String::new()
+                    };
+                    let ttl = if a3 == 0 { 300 } else { a3 };
+                    let granted = crate::users::elevate_admin(&pass, ttl)?;
+                    Ok(granted)
+                }
+                zirvos_abi::UserOp::DropAdmin => {
+                    crate::users::drop_admin();
+                    Ok(0)
+                }
+                zirvos_abi::UserOp::CreateUser => {
+                    let mut req: zirvos_abi::UserCreateRequest = unsafe { read_user_struct(a1)? };
+                    let res = crate::users::create_user(&req);
+                    zirvfs::crypto::zeroize(&mut req.password);
+                    let uid = res?;
+                    Ok(uid as u64)
+                }
+                zirvos_abi::UserOp::DeleteUser => {
+                    let user = unsafe { copy_from_user_str(a1, (a2 as usize).min(32))? };
+                    crate::users::delete_user(&user)?;
+                    Ok(0)
+                }
+                zirvos_abi::UserOp::SetPointerSpeed => {
+                    drivers::mouse::set_pointer_speed_pct(a1 as u16);
+                    Ok(drivers::mouse::pointer_speed_pct() as u64)
                 }
             }
         }

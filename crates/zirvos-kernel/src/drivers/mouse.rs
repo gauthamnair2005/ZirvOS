@@ -21,6 +21,9 @@ struct MouseInner {
     y: i32,
     dx_accum: i32,
     dy_accum: i32,
+    sub_x: i32,
+    sub_y: i32,
+    speed_pct: i32, // 25..=300 (100 = 1.0x)
     scroll_accum: i32,
     buttons: u8,
     moved: bool,
@@ -40,6 +43,9 @@ impl MouseInner {
             y: 240,
             dx_accum: 0,
             dy_accum: 0,
+            sub_x: 0,
+            sub_y: 0,
+            speed_pct: 100,
             scroll_accum: 0,
             buttons: 0,
             moved: false,
@@ -54,11 +60,19 @@ impl MouseInner {
         if has_wheel {
             self.has_wheel = true;
         }
+        // Apply configurable pointer speed (25..=300%) with smooth subpixel remainder tracking
+        let sx_num = dx.saturating_mul(self.speed_pct) + self.sub_x;
+        let sy_num = dy.saturating_mul(self.speed_pct) + self.sub_y;
+        let sdx = sx_num / 100;
+        let sdy = sy_num / 100;
+        self.sub_x = sx_num % 100;
+        self.sub_y = sy_num % 100;
+
         self.buttons = buttons & 0x07;
-        self.x = (self.x + dx).clamp(0, (self.max_x - 1).max(0));
-        self.y = (self.y + dy).clamp(0, (self.max_y - 1).max(0));
-        self.dx_accum += dx;
-        self.dy_accum += dy;
+        self.x = (self.x + sdx).clamp(0, (self.max_x - 1).max(0));
+        self.y = (self.y + sdy).clamp(0, (self.max_y - 1).max(0));
+        self.dx_accum += sdx;
+        self.dy_accum += sdy;
         self.scroll_accum += dz;
         self.moved = true;
     }
@@ -171,6 +185,42 @@ unsafe fn set_sample_rate(rate: u8) {
     let _ = mouse_cmd(rate);
 }
 
+/// Update global pointer speed percentage (25..=300, default 100 = 1.0x).
+pub fn set_pointer_speed_pct(pct: u16) {
+    let clamped = pct.clamp(25, 300);
+    MOUSE.lock().speed_pct = clamped as i32;
+    crate::arch::caps::set_pointer_speed_pct(clamped);
+}
+
+pub fn pointer_speed_pct() -> u16 {
+    MOUSE.lock().speed_pct.clamp(25, 300) as u16
+}
+
+/// Probe generic PS/2 laptop touchpads (Synaptics `0x47`, ELAN, ALPS) via status-request magic.
+/// Returns `2`=Synaptics, `3`=ELAN, `4`=ALPS, or `1`=Standard PS/2 mouse.
+unsafe fn detect_ps2_touchpad_vendor() -> u8 {
+    // Synaptics Identify: 4x Set Resolution 0 (E8 00) followed by Status Request (E9) -> byte[1] == 0x47
+    for _ in 0..4 {
+        let _ = mouse_cmd(0xE8);
+        let _ = mouse_cmd(0x00);
+    }
+    if mouse_cmd(0xE9) == Some(0xFA) {
+        let b0 = wait_aux_read().unwrap_or(0);
+        let b1 = wait_aux_read().unwrap_or(0);
+        let b2 = wait_aux_read().unwrap_or(0);
+        if b1 == 0x47 {
+            return 2; // Synaptics PS/2 Touchpad
+        }
+        if b0 == 0x3C && b1 == 0x03 {
+            return 3; // ELAN PS/2 Touchpad
+        }
+        if (b0 == 0x73 && (b1 == 0x02 || b1 == 0x03)) || (b0 == 0x63 && b2 == 0x14) {
+            return 4; // ALPS GlidePoint Touchpad
+        }
+    }
+    1 // Standard PS/2 Mouse / Generic relative touchpad
+}
+
 /// Update pointer coordinate clamp bounds after a live display resolution change.
 pub fn set_bounds(screen_w: u32, screen_h: u32) {
     let mut m = MOUSE.lock();
@@ -238,6 +288,7 @@ pub fn init(screen_w: u32, screen_h: u32) -> bool {
     // 2. Safely probe PS/2 AUX (Port 2) without ever wedging I2C-touchpad laptop ECs
     let mut ps2_mouse_ok = false;
     let mut has_wheel = false;
+    let mut ps2_tp_kind = 0u8;
     if keyboard::ps2_present() {
         keyboard::with_ps2_io_lock(|| unsafe {
             // Drain any stale bytes sitting in the 8042 output buffer before probing Port 2
@@ -293,6 +344,9 @@ pub fn init(screen_w: u32, screen_h: u32) -> bool {
                 || mouse_cmd(0xF4) == Some(0xFA);
             if ack {
                 ps2_mouse_ok = true;
+                ps2_tp_kind = detect_ps2_touchpad_vendor();
+                // Ensure clean defaults & relative mode after vendor identify
+                let _ = mouse_cmd(0xF6);
                 // Magic IntelliMouse scroll-wheel activation sequence: 200, 100, 80 -> Get ID (0xF2)
                 set_sample_rate(200);
                 set_sample_rate(100);
@@ -347,10 +401,15 @@ pub fn init(screen_w: u32, screen_h: u32) -> bool {
         m.packet_len = if has_wheel { 4 } else { 3 };
     }
 
+    if ps2_tp_kind != 0 {
+        crate::arch::caps::set_touchpad_kind(ps2_tp_kind);
+    }
+
     crate::kprintln!(
-        "[ps2]  AUX Port 2 mouse/touchpad={} (wheel={})",
+        "[ps2]  AUX Port 2 mouse/touchpad={} (wheel={}, kind={})",
         ps2_mouse_ok,
-        has_wheel
+        has_wheel,
+        ps2_tp_kind
     );
 
     drivers::register(DriverInfo {

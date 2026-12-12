@@ -33,12 +33,12 @@ Every code update publishes verified bootable images on [GitHub Releases](https:
    ```bash
    # Linux / macOS integrity check
    sha256sum -c SHA256SUMS.txt
-   gunzip zirvos-v0.3.0-uefi.img.gz
+   gunzip zirvos-v1.0-beta-uefi.img.gz
    ```
 
    ```powershell
    # Windows PowerShell integrity check
-   Get-FileHash -Algorithm SHA256 .\zirvos-v0.3.0-uefi.img.gz
+   Get-FileHash -Algorithm SHA256 .\zirvos-v1.0-beta-uefi.img.gz
    ```
 
 2. **Launch in QEMU (Linux / macOS)**
@@ -55,7 +55,7 @@ Every code update publishes verified bootable images on [GitHub Releases](https:
      -device virtio-tablet-pci \
      -serial stdio \
      -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE.fd \
-     -drive format=raw,file=zirvos-v0.3.0-uefi.img
+     -drive format=raw,file=zirvos-v1.0-beta-uefi.img
    ```
 
    > **KVM Acceleration on Linux:** Add `-enable-kvm -cpu host` for near-native 60–144 FPS performance in Zirv3D v2.0 games!

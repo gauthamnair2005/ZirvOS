@@ -30,23 +30,23 @@
 
   <!-- Header row -->
   <circle class="live-dot" cx="46" cy="28" r="4" fill="#047857"/>
-  <text x="58" y="32" class="lbl">AUTOMATED BUILD TELEMETRY  ·  SYNCED 2026-12-07 UTC</text>
+  <text x="58" y="32" class="lbl">AUTOMATED BUILD TELEMETRY  ·  SYNCED 2026-12-12 UTC</text>
 
   <!-- 4 Executive Metric Cards -->
   <g transform="translate(40, 48)">
     <rect width="246" height="68" rx="9" fill="#F8FAFC" stroke="#E2E8F0"/>
     <text x="16" y="22" class="lbl">LATEST RELEASE</text>
-    <text x="16" y="52" class="val" fill="#1D4ED8">v0.9.0</text>
+    <text x="16" y="52" class="val" fill="#1D4ED8">v1.0</text><rect x="86" y="32" width="54" height="22" rx="6" fill="#EA580C"/><text x="113" y="47" text-anchor="middle" font-family="Inter,Segoe UI,sans-serif" font-size="11.5" font-weight="800" letter-spacing="0.8" fill="#FFFFFF">BETA</text>
   </g>
   <g transform="translate(304, 48)">
     <rect width="246" height="68" rx="9" fill="#F8FAFC" stroke="#E2E8F0"/>
     <text x="16" y="22" class="lbl">COMPLETE OS FOOTPRINT</text>
-    <text x="16" y="52" class="val">2.17 MiB</text>
+    <text x="16" y="52" class="val">2.69 MiB</text>
   </g>
   <g transform="translate(568, 48)">
     <rect width="246" height="68" rx="9" fill="#F8FAFC" stroke="#E2E8F0"/>
     <text x="16" y="22" class="lbl">PURE RUST CODEBASE</text>
-    <text x="16" y="52" class="val">59,935 <tspan font-size="13" fill="#64748B">LOC</tspan></text>
+    <text x="16" y="52" class="val">76,531 <tspan font-size="13" fill="#64748B">LOC</tspan></text>
   </g>
   <g transform="translate(832, 48)">
     <rect width="248" height="68" rx="9" fill="#F8FAFC" stroke="#E2E8F0"/>
@@ -56,23 +56,23 @@
 
   <!-- Proportional Binary Footprint Bar -->
   <g clip-path="url(#barClip)">
-    <rect x="40.0" y="136" width="561.0" height="14" fill="#1D4ED8"/>
-    <rect x="601.0" y="136" width="345.1" height="14" fill="#334155"/>
-    <rect x="946.0" y="136" width="114.8" height="14" fill="#047857"/>
-    <rect x="1060.8" y="136" width="13.8" height="14" fill="#0F766E"/>
-    <rect x="1074.6" y="136" width="8.0" height="14" fill="#B45309"/>
+    <rect x="40.0" y="136" width="551.5" height="14" fill="#1D4ED8"/>
+    <rect x="591.5" y="136" width="363.7" height="14" fill="#334155"/>
+    <rect x="955.2" y="136" width="109.3" height="14" fill="#047857"/>
+    <rect x="1064.6" y="136" width="11.1" height="14" fill="#0F766E"/>
+    <rect x="1075.7" y="136" width="8.0" height="14" fill="#B45309"/>
   </g>
 
   <!-- Legend -->
   <g transform="translate(40, 174)">
     <rect x="0" y="-9" width="10" height="10" rx="2" fill="#1D4ED8"/>
-    <text x="16" y="0" class="leg">ZIRVUI.ELF 1196.2 KiB</text>
+    <text x="16" y="0" class="leg">ZIRVUI.ELF 1,462.0 KiB</text>
 
     <rect x="216" y="-9" width="10" height="10" rx="2" fill="#334155"/>
-    <text x="232" y="0" class="leg">ZIRVIUM.ELF 735.9 KiB</text>
+    <text x="232" y="0" class="leg">ZIRVIUM.ELF 964.2 KiB</text>
 
     <rect x="444" y="-9" width="10" height="10" rx="2" fill="#047857"/>
-    <text x="460" y="0" class="leg">ZIRVSHELL.ELF 244.7 KiB</text>
+    <text x="460" y="0" class="leg">ZIRVSHELL.ELF 289.8 KiB</text>
 
     <rect x="688" y="-9" width="10" height="10" rx="2" fill="#0F766E"/>
     <text x="704" y="0" class="leg">INIT.ELF 29.4 KiB</text>
@@ -81,5 +81,5 @@
     <text x="882" y="0" class="leg">BOOTX64.EFI 11.5 KiB</text>
   </g>
 
-  <text x="40" y="198" class="sub">Auto-updated on every code push and release build via GitHub Actions · 119 Rust files · 15 vector icons</text>
+  <text x="40" y="198" class="sub">Auto-updated on every code push and release build via GitHub Actions · 139 Rust files · 15 vector icons</text>
 </svg>

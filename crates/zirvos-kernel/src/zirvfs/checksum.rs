@@ -9,8 +9,11 @@ const CRC32C_POLY: u32 = 0x82F6_3B78;
 /// Standard IEEE 802.3 CRC32 polynomial (reversed, used by UEFI GPT headers & partition arrays).
 const CRC32_IEEE_POLY: u32 = 0xEDB8_8320;
 
-/// Compute Castagnoli CRC32C checksum over `data`.
+/// Compute Castagnoli CRC32C checksum over `data` (auto-accelerated via SSE4.2 `crc32` when available).
 pub fn crc32c(data: &[u8]) -> u32 {
+    if let Some(hw) = crate::arch::caps::crc32c_hw(0, data) {
+        return hw;
+    }
     let mut crc = !0u32;
     for &b in data {
         crc ^= b as u32;
@@ -47,6 +50,7 @@ const SHA256_K: [u32; 64] = [
 ];
 
 /// Streaming FIPS 180-4 SHA-256 hasher.
+#[derive(Clone)]
 pub struct Sha256 {
     state: [u32; 8],
     buf: [u8; 64],
@@ -90,6 +94,11 @@ impl Sha256 {
             self.buf[..data.len()].copy_from_slice(data);
             self.buf_len = data.len();
         }
+    }
+
+    /// Non-destructive finalize (clones running state, ideal for TLS 1.3 transcript hashes).
+    pub fn clone_finalize(&self) -> [u8; 32] {
+        self.clone().finalize()
     }
 
     pub fn finalize(mut self) -> [u8; 32] {

@@ -129,9 +129,9 @@ Because **ZirvNet v1.0** (`crates/zirvos-kernel/src/zirvnet/`) parses untrusted 
 
 | Milestone | Target Subsystem | Status |
 | :--- | :--- | :---: |
-| `CR4.SMAP` (Supervisor Mode Access Prevention) + `STAC`/`CLAC` usercopy guards &amp; `CR4.UMIP` | `zirvos-kernel/src/arch` &amp; `syscall` | **Implemented (`v0.6`)** |
-| Pure-Rust RFC 8439 **ChaCha20-Poly1305 AEAD** + PBKDF2-HMAC-SHA256 &amp; WORM ACLs for ZirvFS v2.0 | `zirvos-kernel/src/zirvfs` | **Implemented (`v0.6`)** |
-| Sealed Read-Only ISO `rootfs.zirvfs` SHA-256 Merkle verification &amp; Ring-0 Audit Ring (`sec`) | `zirvos-boot`, `security.rs`, `zirvfs` | **Implemented (`v0.6`)** |
+| `CR4.SMAP` (Supervisor Mode Access Prevention) + `STAC`/`CLAC` usercopy guards &amp; `CR4.UMIP` | `zirvos-kernel/src/arch` &amp; `syscall` | **Implemented (`v1.0 Beta`)** |
+| Pure-Rust RFC 8439 **ChaCha20-Poly1305 AEAD** + PBKDF2-HMAC-SHA256 &amp; WORM ACLs for ZirvFS v2.0 | `zirvos-kernel/src/zirvfs` | **Implemented (`v1.0 Beta`)** |
+| Sealed Read-Only ISO `rootfs.zirvfs` SHA-256 Merkle verification &amp; Ring-0 Audit Ring (`sec`) | `zirvos-boot`, `security.rs`, `zirvfs` | **Implemented (`v1.0 Beta`)** |
 | Kernel ASLR (KASLR) &amp; Ring-3 PIE ASLR seeded from `RDRAND`/TSC entropy | `zirvos-boot` &amp; `sched/elf_loader` | Planned |
 | Pure-Rust TLS 1.3 (`X25519` + `ChaCha20-Poly1305` + `SHA-256`) &amp; DoH/DoT | `zirvos-kernel/src/zirvnet` | Planned |
 | Migrate AHCI, NIC, and HDA drivers to Ring-3 tasks via `Rights::HARDWARE` | `drivers/` &amp; `cap/` | Planned |

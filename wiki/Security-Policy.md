@@ -10,9 +10,9 @@ Security fixes land on `main` and are published automatically via GitHub Actions
 
 | Version | Status | Security Support |
 | :--- | :---: | :--- |
-| **`v0.7.x`** (current `main`) | :white_check_mark: Active | Full security patches, `CR4.SMAP`, RFC 8439 ChaCha20-Poly1305 AEAD, Sealed RO RootFS Merkle verify, centralized UI governance, CodeQL (`security-extended`), zero-crate audit |
-| **`v0.6.x`** | :white_check_mark: Maintenance | Critical Ring-0, ZirvFS v2.0, and ZirvNet fixes backported via upgrade to latest `main` |
-| **`<= v0.5.x`** | :x: End of Life | Upgrade to the [latest release](https://github.com/gauthamnair2005/ZirvOS/releases/latest) |
+| **`v1.0 Beta`** (current `main`) | :white_check_mark: Active | Full security patches, `CR4.SMAP`, RFC 8439 ChaCha20-Poly1305 AEAD, Sealed RO RootFS Merkle verify, centralized UI governance, CodeQL (`security-extended`), zero-crate audit |
+| **`v0.7.x` – `v0.8.x`** | :white_check_mark: Maintenance | Critical Ring-0, ZirvFS v2.0, and ZirvNet fixes backported via upgrade to latest `main` |
+| **`<= v0.6.x`** | :x: End of Life | Upgrade to the [latest release](https://github.com/gauthamnair2005/ZirvOS/releases/latest) |
 
 ---
 
@@ -26,7 +26,7 @@ Use GitHub's native **Private Vulnerability Reporting** portal so maintainers ca
    **https://github.com/gauthamnair2005/ZirvOS/security/advisories/new**
 2. **Recommended Details to Include:**
    - Affected subsystem or crate (e.g., `zirvos-kernel/src/syscall`, `zirvfs/tools`, `zirvnet/tcp`, `drivers/ahci`, `zirvos-boot`, `site/`).
-   - Exact commit SHA or release tag (e.g., `v0.6.0` / `v0.5.0`).
+   - Exact commit SHA or release tag (e.g., `v1.0-beta` / `v0.8.0`).
    - Minimal reproduction steps, QEMU launch parameters (`-Gpu`, `-Ram`, `-Smp`, attached disk flags), ZirvShell pipeline, or malformed packet/superblock PoC.
    - Security impact classification (e.g., Ring-3 → Ring-0 privilege escalation, capability rights bypass, Boot-ESP guard bypass, kernel panic/DoS via malformed frame or disk image, out-of-bounds DMA/MMIO write).
    - Optional patch or mitigation suggestions.
@@ -75,7 +75,7 @@ See the full [Security Architecture &amp; Threat Model](Security-Architecture-an
 
 ZirvOS is under active systems engineering and is **not yet suitable for confidential production workloads or untrusted multi-tenant environments**. Known limitations tracked on our [Security Roadmap](Security-Architecture-and-Threat-Model#8-security-roadmap):
 
-- **Plaintext Networking Only (`ZirvNet v1.0`):** IPv4, ARP, ICMP, DHCPv4, DNS, TCP, and HTTP/1.1 are unencrypted. Do not transmit credentials or secrets over `http` or untrusted networks until TLS 1.3 and DoH/DoT are implemented.
+- **Partial Transport Encryption:** ZirvWeb HTTPS and GitHub API checks use pure-Rust TLS 1.3 (X25519 + ChaCha20-Poly1305), but X.509 trust-chain pinning is still pending and plain `http`, DNS, DHCP and ARP remain unencrypted. Do not transmit secrets over untrusted networks.
 - **Deterministic Load Addresses (ASLR Pending):** `CR4.SMEP`, `CR4.SMAP`, `CR4.UMIP`, and `EFER.NXE` are enforced, while kernel (`0xFFFF_FFFF_8000_0000`) and Ring-3 ELF (`0x0000_0000_0040_0000`) load addresses remain deterministic until KASLR and Ring-3 PIE ASLR land.
 - **Unsigned UEFI Bootloader:** Prebuilt `BOOTX64.EFI` and `zirvos.iso` images are not yet UEFI Secure Boot signed; disable Secure Boot on bare metal and always verify release downloads via `SHA256SUMS.txt`.
 - **In-Kernel Drivers:** Core PCIe/AHCI/NIC/GPU/HDA drivers currently run in Ring-0; migrating non-critical drivers into isolated Ring-3 capability domains (`Rights::HARDWARE`) is planned.

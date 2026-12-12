@@ -28,4 +28,5 @@ pub use pipeline::Zirv3D;
 pub use scene::{
     Camera, Frustum, LightRig, Material, PointLight, QualityPreset, RenderStats, ShaderMode,
 };
+pub use simd::{cpu_accel_tier_label, set_cpu_caps_flags};
 pub use texture::TexId;

@@ -29,15 +29,15 @@ pub use assets::{
 pub use dirty::DirtyRect;
 pub use surface::{add_rgb_clamped, blend_rgb_fast, fill_span_u32_fast, lerp_rgb, FluxSurface};
 pub use theme::{
-    AccentPreset, ThemeMode, ThemePalette, UiStyleSpec, WallpaperPreset, ACCENT_PRESETS,
-    WALLPAPER_PRESETS,
+    AccentPreset, CursorTheme, FontStyle, ThemeMode, ThemePalette, UiStyleSpec, WallpaperPreset,
+    ACCENT_PRESETS, WALLPAPER_PRESETS,
 };
 
 use zirv_shell::sys;
 use zirvos_abi::GpuInfo;
 
-pub const CURSOR_W: i32 = 16;
-pub const CURSOR_H: i32 = 18;
+pub const CURSOR_W: i32 = 24;
+pub const CURSOR_H: i32 = 26;
 
 /// Dynamic hardware-style mouse pointer shape.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -75,6 +75,9 @@ pub struct FluxCompositor {
     last_cursor_rect: DirtyRect,
     last_cursor_shape: CursorShape,
     cursor_shape: CursorShape,
+    cursor_theme: CursorTheme,
+    last_cursor_theme: CursorTheme,
+    font_style: FontStyle,
     cursor_drawn: bool,
     hardware_supported: bool,
     transparent_theme: bool,
@@ -119,6 +122,9 @@ impl FluxCompositor {
             last_cursor_rect: DirtyRect::EMPTY,
             last_cursor_shape: CursorShape::Arrow,
             cursor_shape: CursorShape::Arrow,
+            cursor_theme: CursorTheme::CrystalLight,
+            last_cursor_theme: CursorTheme::CrystalLight,
+            font_style: FontStyle::UiSans,
             cursor_drawn: false,
             hardware_supported: hw_ok,
             transparent_theme: enabled,
@@ -191,6 +197,34 @@ impl FluxCompositor {
 
     pub fn set_style(&mut self, style: UiStyleSpec) {
         self.style = style;
+    }
+
+    #[inline]
+    pub fn font_style(&self) -> FontStyle {
+        self.font_style
+    }
+
+    pub fn set_font_style(&mut self, style: FontStyle) -> bool {
+        if self.font_style != style {
+            self.font_style = style;
+            true
+        } else {
+            false
+        }
+    }
+
+    #[inline]
+    pub fn cursor_theme(&self) -> CursorTheme {
+        self.cursor_theme
+    }
+
+    pub fn set_cursor_theme(&mut self, theme: CursorTheme) -> bool {
+        if self.cursor_theme != theme {
+            self.cursor_theme = theme;
+            true
+        } else {
+            false
+        }
     }
 
     #[inline]
@@ -660,8 +694,8 @@ impl FluxCompositor {
     #[inline]
     fn cursor_bounds(&self, x: i32, y: i32, shape: CursorShape) -> DirtyRect {
         let r = match shape {
-            CursorShape::Arrow => DirtyRect::new(x, y, CURSOR_W, CURSOR_H),
-            _ => DirtyRect::new(x - 7, y - 7, 17, 17),
+            CursorShape::Arrow => DirtyRect::new(x - 1, y - 1, CURSOR_W + 2, CURSOR_H + 2),
+            _ => DirtyRect::new(x - 10, y - 10, 22, 22),
         };
         r.clamp(self.width, self.height)
     }
@@ -680,6 +714,7 @@ impl FluxCompositor {
             DirtyRect::EMPTY
         };
         let shape = self.cursor_shape;
+        let theme = self.cursor_theme;
         let new_rect = self.cursor_bounds(cursor_x, cursor_y, shape);
 
         // Restore old cursor footprint if it lies outside `d`
@@ -688,11 +723,12 @@ impl FluxCompositor {
         }
         // Copy newly composited scene damage into present buffer
         self.present.copy_rect_from(&self.scene, d);
-        // Overlay crisp cursor on present buffer
-        Self::draw_cursor_on(&mut self.present, cursor_x, cursor_y, shape);
+        // Overlay crisp anti-aliased cursor on present buffer
+        Self::draw_cursor_on(&mut self.present, cursor_x, cursor_y, shape, theme);
         self.last_cursor = (cursor_x, cursor_y);
         self.last_cursor_rect = new_rect;
         self.last_cursor_shape = shape;
+        self.last_cursor_theme = theme;
         self.cursor_drawn = true;
 
         // Present damaged region(s) to VRAM
@@ -751,7 +787,12 @@ impl FluxCompositor {
     /// draws the new cursor, and blits ~1 KiB to VRAM (no scene re-compositing!).
     pub fn move_cursor_fast(&mut self, new_x: i32, new_y: i32) {
         let shape = self.cursor_shape;
-        if self.cursor_drawn && self.last_cursor == (new_x, new_y) && self.last_cursor_shape == shape {
+        let theme = self.cursor_theme;
+        if self.cursor_drawn
+            && self.last_cursor == (new_x, new_y)
+            && self.last_cursor_shape == shape
+            && self.last_cursor_theme == theme
+        {
             return;
         }
         let old_rect = if self.cursor_drawn {
@@ -764,10 +805,11 @@ impl FluxCompositor {
         if !old_rect.is_empty() {
             self.present.copy_rect_from(&self.scene, old_rect);
         }
-        Self::draw_cursor_on(&mut self.present, new_x, new_y, shape);
+        Self::draw_cursor_on(&mut self.present, new_x, new_y, shape, theme);
         self.last_cursor = (new_x, new_y);
         self.last_cursor_rect = new_rect;
         self.last_cursor_shape = shape;
+        self.last_cursor_theme = theme;
         self.cursor_drawn = true;
 
         // If old & new rects are close, merge into one tiny blit; otherwise blit both
@@ -2267,14 +2309,141 @@ impl FluxCompositor {
         }
     }
 
+    fn draw_font_text_styled(
+        &mut self,
+        atlas: &FontAtlas<'_>,
+        x: i32,
+        y: i32,
+        max_x: i32,
+        text: &str,
+        rgb: u32,
+        compact: bool,
+        large: bool,
+    ) {
+        if !large && !compact {
+            self.draw_font_text(atlas, x, y, max_x, text, rgb);
+            return;
+        }
+        let scale_num = if large { 5i32 } else { 4i32 };
+        let scale_den = 4i32;
+        let out_ch = (atlas.cell_h as i32 * scale_num) / scale_den;
+        let out_cw = (atlas.cell_w as i32 * scale_num) / scale_den;
+        if y + out_ch <= self.clip.y0 || y >= self.clip.y1 || x >= self.clip.x1 || text.is_empty() {
+            return;
+        }
+
+        // Preserve transparent glass adaptive contrast
+        let mut eff_rgb = rgb;
+        if self.transparent_theme {
+            let tw = (atlas.measure_str(text) * scale_num / scale_den).min(max_x - x).max(1);
+            let bg_luma = self.sample_scene_luma(x, y, tw, out_ch);
+            let fg_luma = Self::rgb_luma(rgb);
+            if fg_luma.abs_diff(bg_luma) < 120 {
+                eff_rgb = if bg_luma < 146 { 0xF8FAFC } else { 0x09111F };
+            }
+        }
+
+        let cw = atlas.cell_w;
+        let ch = atlas.cell_h;
+        let mut cx = x;
+        for b in text.bytes() {
+            let raw_adv = atlas.advance(b);
+            let adv = if compact {
+                (raw_adv - if raw_adv > 6 { 1 } else { 0 }).max(3)
+            } else {
+                (raw_adv * scale_num + scale_den / 2) / scale_den
+            };
+            if cx + adv > max_x {
+                break;
+            }
+            if cx + out_cw > self.clip.x0 && cx < self.clip.x1 {
+                if let Some(alpha_map) = atlas.glyph_alpha(b) {
+                    if !large {
+                        // SharpCompact: gamma-sharpened anti-aliased rendering
+                        for gy in 0..ch {
+                            let py = y + gy as i32;
+                            if py < self.clip.y0 || py >= self.clip.y1 {
+                                continue;
+                            }
+                            let row_off = gy * cw;
+                            for gx in 0..cw {
+                                let px = cx + gx as i32;
+                                if px < self.clip.x0 || px >= self.clip.x1 {
+                                    continue;
+                                }
+                                let raw_a = alpha_map[row_off + gx] as u32;
+                                if raw_a > 0 {
+                                    let a = (raw_a + (raw_a >> 3)).min(255);
+                                    let bg = self.scene.get_pixel_unchecked(px, py);
+                                    self.scene.put_pixel_unchecked(px, py, blend_rgb_fast(bg, eff_rgb, a));
+                                }
+                            }
+                        }
+                    } else {
+                        // LargeReadable: smooth 4-tap bilinear upscaled anti-aliased glyph
+                        for dy in 0..out_ch {
+                            let py = y + dy - 1;
+                            if py < self.clip.y0 || py >= self.clip.y1 {
+                                continue;
+                            }
+                            let sy_fp = (dy * 256 * scale_den) / scale_num;
+                            let sy0 = ((sy_fp >> 8) as usize).min(ch - 1);
+                            let sy1 = (sy0 + 1).min(ch - 1);
+                            let fy = (sy_fp & 0xFF) as u32;
+                            for dx in 0..out_cw {
+                                let px = cx + dx;
+                                if px < self.clip.x0 || px >= self.clip.x1 {
+                                    continue;
+                                }
+                                let sx_fp = (dx * 256 * scale_den) / scale_num;
+                                let sx0 = ((sx_fp >> 8) as usize).min(cw - 1);
+                                let sx1 = (sx0 + 1).min(cw - 1);
+                                let fx = (sx_fp & 0xFF) as u32;
+
+                                let a00 = alpha_map[sy0 * cw + sx0] as u32;
+                                let a10 = alpha_map[sy0 * cw + sx1] as u32;
+                                let a01 = alpha_map[sy1 * cw + sx0] as u32;
+                                let a11 = alpha_map[sy1 * cw + sx1] as u32;
+                                let top = a00 + (((a10 as i32 - a00 as i32) * fx as i32) >> 8) as u32;
+                                let bot = a01 + (((a11 as i32 - a01 as i32) * fx as i32) >> 8) as u32;
+                                let a = (top + (((bot as i32 - top as i32) * fy as i32) >> 8) as u32).min(255);
+                                if a > 4 {
+                                    let bg = self.scene.get_pixel_unchecked(px, py);
+                                    self.scene.put_pixel_unchecked(px, py, blend_rgb_fast(bg, eff_rgb, a));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            cx += adv;
+        }
+    }
+
     pub fn draw_ui(&mut self, x: i32, y: i32, text: &str, rgb: u32) {
-        let f = font_ui_15();
-        self.draw_font_text(&f, x, y, self.width, text, rgb);
+        self.draw_ui_clipped(x, y, self.width, text, rgb);
     }
 
     pub fn draw_ui_clipped(&mut self, x: i32, y: i32, max_x: i32, text: &str, rgb: u32) {
-        let f = font_ui_15();
-        self.draw_font_text(&f, x, y, max_x.min(self.width), text, rgb);
+        let lim = max_x.min(self.width);
+        match self.font_style {
+            FontStyle::UiSans => {
+                let f = font_ui_15();
+                self.draw_font_text(&f, x, y, lim, text, rgb);
+            }
+            FontStyle::MonoCode => {
+                let f = font_mono_14();
+                self.draw_font_text(&f, x, y + 1, lim, text, rgb);
+            }
+            FontStyle::SharpCompact => {
+                let f = font_ui_15();
+                self.draw_font_text_styled(&f, x, y, lim, text, rgb, true, false);
+            }
+            FontStyle::LargeReadable => {
+                let f = font_ui_15();
+                self.draw_font_text_styled(&f, x, y, lim, text, rgb, false, true);
+            }
+        }
     }
 
     pub fn draw_heading(&mut self, x: i32, y: i32, text: &str, rgb: u32) {
@@ -2356,28 +2525,126 @@ impl FluxCompositor {
     }
 
     // =========================================================================
-    // Crisp Hardware-Style Cursor Overlay (drawn on `present` surface)
+    // Crisp Anti-Aliased Multi-Theme Vector Cursor Overlay (4x4 Supersampled)
     // =========================================================================
 
-    fn draw_cursor_on(surf: &mut FluxSurface, x: i32, y: i32, shape: CursorShape) {
-        const ARROW: [&str; 16] = [
-            "X             ",
-            "XX            ",
-            "X.X           ",
-            "X..X          ",
-            "X...X         ",
-            "X....X        ",
-            "X.....X       ",
-            "X......X      ",
-            "X.......X     ",
-            "X........X    ",
-            "X.....XXXX    ",
-            "X..X..X       ",
-            "X.X X..X      ",
-            "XX   X..X     ",
-            "      X..X    ",
-            "      XXXX    ",
-        ];
+    #[inline]
+    fn point_in_poly(px: i32, py: i32, poly: &[(i32, i32)]) -> bool {
+        let mut inside = false;
+        let n = poly.len();
+        let mut j = n - 1;
+        for i in 0..n {
+            let (xi, yi) = poly[i];
+            let (xj, yj) = poly[j];
+            if (yi > py) != (yj > py) {
+                let lhs = (px - xi) as i64 * (yj - yi) as i64;
+                let rhs = (xj - xi) as i64 * (py - yi) as i64;
+                if (yj > yi && lhs < rhs) || (yj < yi && lhs > rhs) {
+                    inside = !inside;
+                }
+            }
+            j = i;
+        }
+        inside
+    }
+
+    fn draw_cursor_on(
+        surf: &mut FluxSurface,
+        x: i32,
+        y: i32,
+        shape: CursorShape,
+        theme: CursorTheme,
+    ) {
+        let (fill_rgb, rim_rgb, fill_alpha, scale_num) = match theme {
+            CursorTheme::CrystalLight => (0xF8FAFCu32, 0x0B1220u32, 255u32, 100i32),
+            CursorTheme::ObsidianDark => (0x0F172Au32, 0xF8FAFCu32, 255u32, 100i32),
+            CursorTheme::SapphireGlass => (0x38BDF8u32, 0xF8FAFCu32, 212u32, 105i32),
+            CursorTheme::HighContrastLarge => (0xFEF08Au32, 0x000000u32, 255u32, 132i32),
+        };
+
+        if shape == CursorShape::Arrow {
+            // 4x4 supersampled vector arrow polygon (coordinates in 1000-scaled pixel units)
+            const OUTER: [(i32, i32); 9] = [
+                (0, 0),
+                (0, 15200),
+                (3800, 11800),
+                (6400, 17400),
+                (8900, 16300),
+                (6300, 10800),
+                (11200, 10800),
+                (0, 0),
+                (0, 0),
+            ];
+            const INNER: [(i32, i32); 7] = [
+                (1100, 2400),
+                (1100, 12800),
+                (3850, 10300),
+                (6700, 16100),
+                (7650, 15650),
+                (4850, 9750),
+                (8750, 9750),
+            ];
+            let max_w = (14 * scale_num / 100).min(CURSOR_W);
+            let max_h = (20 * scale_num / 100).min(CURSOR_H);
+            for dy in 0..max_h {
+                let py = y + dy;
+                if py < 0 || py >= surf.height {
+                    continue;
+                }
+                for dx in 0..max_w {
+                    let px = x + dx;
+                    if px < 0 || px >= surf.width {
+                        continue;
+                    }
+                    let mut out_hits = 0u32;
+                    let mut in_hits = 0u32;
+                    let mut sh_hits = 0u32;
+                    for sy in [125i32, 375, 625, 875] {
+                        let uy = ((dy * 1000 + sy) * 100) / scale_num;
+                        for sx in [125i32, 375, 625, 875] {
+                            let ux = ((dx * 1000 + sx) * 100) / scale_num;
+                            if Self::point_in_poly(ux, uy, &OUTER[..7]) {
+                                out_hits += 1;
+                                if Self::point_in_poly(ux, uy, &INNER) {
+                                    in_hits += 1;
+                                }
+                            } else if ux >= 1200
+                                && uy >= 1600
+                                && Self::point_in_poly(ux - 1100, uy - 1500, &OUTER[..7])
+                            {
+                                sh_hits += 1;
+                            }
+                        }
+                    }
+                    if out_hits > 0 {
+                        let bg = surf.get_pixel_unchecked(px, py);
+                        let rim_only = out_hits.saturating_sub(in_hits);
+                        let mut col = bg;
+                        if rim_only > 0 {
+                            let ra = (rim_only * 255) / 16;
+                            col = blend_rgb_fast(col, rim_rgb, ra);
+                        }
+                        if in_hits > 0 {
+                            let fa = (((in_hits * 255) / 16) * fill_alpha) >> 8;
+                            // Subtle vertical glossy sheen on cursor body
+                            let sheen = if dy < 7 {
+                                blend_rgb_fast(fill_rgb, 0xFFFFFF, 42)
+                            } else {
+                                fill_rgb
+                            };
+                            col = blend_rgb_fast(col, sheen, fa);
+                        }
+                        surf.put_pixel_unchecked(px, py, col);
+                    } else if sh_hits > 0 {
+                        let bg = surf.get_pixel_unchecked(px, py);
+                        let sa = (sh_hits * 88) / 16;
+                        surf.put_pixel_unchecked(px, py, blend_rgb_fast(bg, 0x000000, sa));
+                    }
+                }
+            }
+            return;
+        }
+
         const RESIZE_EW: [&str; 15] = [
             "               ",
             "               ",
@@ -2448,11 +2715,11 @@ impl FluxCompositor {
         ];
 
         let (rows, ox, oy): (&[&str], i32, i32) = match shape {
-            CursorShape::Arrow => (&ARROW, 0, 0),
             CursorShape::ResizeEW => (&RESIZE_EW, -7, -6),
             CursorShape::ResizeNS => (&RESIZE_NS, -7, -7),
             CursorShape::ResizeNWSE => (&RESIZE_NWSE, -7, -7),
             CursorShape::ResizeNESW => (&RESIZE_NESW, -7, -7),
+            CursorShape::Arrow => (&RESIZE_EW, -7, -6),
         };
         for (dy, row) in rows.iter().enumerate() {
             let py = y + oy + dy as i32;
@@ -2470,9 +2737,9 @@ impl FluxCompositor {
                             let bg = surf.get_pixel_unchecked(px + 1, py + 1);
                             surf.put_pixel_unchecked(px + 1, py + 1, blend_rgb_fast(bg, 0x000000, 95));
                         }
-                        surf.put_pixel_unchecked(px, py, 0x090D16);
+                        surf.put_pixel_unchecked(px, py, rim_rgb);
                     }
-                    b'.' => surf.put_pixel_unchecked(px, py, 0xF8FAFC),
+                    b'.' => surf.put_pixel_unchecked(px, py, fill_rgb),
                     _ => {}
                 }
             }

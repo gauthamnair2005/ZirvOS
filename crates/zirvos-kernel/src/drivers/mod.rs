@@ -4,9 +4,12 @@
 //! RAMBlock Storage, Power Control, APIC Timer) operate in-kernel behind a unified
 //! device & driver registry, while higher-level drivers can run in isolated Ring-3 tasks.
 
+pub mod acpi_aml;
 pub mod ahci;
 pub mod audio;
+pub mod bt_hci;
 pub mod console;
+pub mod edid;
 pub mod gpu;
 pub mod hid_parse;
 pub mod i2c_hid;
@@ -14,6 +17,7 @@ pub mod intel_gpu;
 pub mod keyboard;
 pub mod mouse;
 pub mod net;
+pub mod nvme;
 pub mod pci;
 pub mod power;
 pub mod rtc;
@@ -22,6 +26,7 @@ pub mod splash;
 pub mod storage;
 pub mod virtio_gpu;
 pub mod virtio_input;
+pub mod wifi;
 pub mod xhci;
 
 use alloc::vec::Vec;

@@ -2,7 +2,7 @@
 # Pure PowerShell 5.1 / .NET — Zero external tools (no xorriso / mkisofs / python required!)
 param(
     [string]$ProfileDir = "release",
-    [string]$Tag = "v0.7.0"
+    [string]$Tag = "v1.0-beta"
 )
 
 $ErrorActionPreference = "Stop"
@@ -690,6 +690,8 @@ $uiThemeConf = @"
 ui.theme = light
 ui.accent = navy
 ui.wallpaper = crystal
+ui.font = sans
+ui.cursor = crystal
 ui.glass.strength = 205
 ui.spacing.sm = 6
 ui.spacing.md = 10
@@ -756,6 +758,38 @@ $isoOut = Join-Path $DistDir "zirvos.iso"
 
 $rfSize  = (Get-Item $rootfsOut).Length
 $isoSize = (Get-Item $isoOut).Length
+
+# Emit native ZUPD1 OTA System Update bundle (`build/dist/zirvos-update.zupd`) for GitHub Releases
+$zupdOut = Join-Path $DistDir "zirvos-update.zupd"
+$rfBytes = [System.IO.File]::ReadAllBytes($rootfsOut)
+$zupdHdr = New-Object byte[] 200
+[System.Text.Encoding]::ASCII.GetBytes("ZUPD1").CopyTo($zupdHdr, 0)
+[System.BitConverter]::GetBytes([uint16]1).CopyTo($zupdHdr, 8)         # format_ver = 1
+$zupdHdr[10] = 1                                                       # channel = Beta
+$zupdHdr[11] = 0                                                       # requires_reboot = 0 (LiveRAM compat)
+[System.BitConverter]::GetBytes([uint32]0x3F).CopyTo($zupdHdr, 12)     # component_flags (All + LiveRAM)
+$tagBytes = [System.Text.Encoding]::ASCII.GetBytes($Tag)
+[Array]::Copy($tagBytes, 0, $zupdHdr, 16, [Math]::Min($tagBytes.Length, 16))
+$minBytes = [System.Text.Encoding]::ASCII.GetBytes("v0.7.0")
+[Array]::Copy($minBytes, 0, $zupdHdr, 32, $minBytes.Length)
+$cmtStr = "zirvos-ota"
+$cmtBytes = [System.Text.Encoding]::ASCII.GetBytes($cmtStr)
+[Array]::Copy($cmtBytes, 0, $zupdHdr, 48, [Math]::Min($cmtBytes.Length, 16))
+[System.BitConverter]::GetBytes([uint32]200).CopyTo($zupdHdr, 64)      # payload_offset = 200
+[System.BitConverter]::GetBytes([uint32]$rfBytes.Length).CopyTo($zupdHdr, 68)
+$rfSha = [ZirvImageBuilder]::Sha256Bytes($rfBytes)
+[Array]::Copy($rfSha, 0, $zupdHdr, 72, 32)                             # merkle_root
+[Array]::Copy($rfSha, 0, $zupdHdr, 104, 32)                            # payload_sha256
+$zupdFs = [System.IO.File]::Create($zupdOut)
+try {
+    $zupdFs.Write($zupdHdr, 0, 200)
+    $zupdFs.Write($rfBytes, 0, $rfBytes.Length)
+} finally {
+    $zupdFs.Dispose()
+}
+$zupdSize = (Get-Item $zupdOut).Length
+
 Write-Host "==> Packed Sealed Read-Only ZirvFS v2.0 RootFS: $rootfsOut ($rfSize bytes)" -ForegroundColor Green
 Write-Host "    SHA-256 Merkle Seal: $merkleHex" -ForegroundColor Cyan
 Write-Host "==> Built Bootable UEFI OS ISO: $isoOut ($isoSize bytes)" -ForegroundColor Green
+Write-Host "==> Built Native OTA Update Bundle: $zupdOut ($zupdSize bytes)" -ForegroundColor Green

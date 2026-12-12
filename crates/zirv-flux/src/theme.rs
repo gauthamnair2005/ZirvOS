@@ -11,6 +11,63 @@ pub enum ThemeMode {
     Light = 1,
 }
 
+/// System-wide UI Font Selection (#22) governed by `UiStyleSpec` and Settings -> Personalize.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum FontStyle {
+    UiSans = 0,
+    MonoCode = 1,
+    SharpCompact = 2,
+    LargeReadable = 3,
+}
+
+impl FontStyle {
+    pub const ALL: [Self; 4] = [Self::UiSans, Self::MonoCode, Self::SharpCompact, Self::LargeReadable];
+
+    pub fn from_index(i: usize) -> Self {
+        Self::ALL[i % Self::ALL.len()]
+    }
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::UiSans => "Inter Sans",
+            Self::MonoCode => "JetBrains Mono",
+            Self::SharpCompact => "Crisp Compact",
+            Self::LargeReadable => "Large Readable",
+        }
+    }
+}
+
+/// Anti-aliased Hardware-Style Cursor Theme (#23) governed by `UiStyleSpec` and Settings -> Personalize.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum CursorTheme {
+    CrystalLight = 0,
+    ObsidianDark = 1,
+    SapphireGlass = 2,
+    HighContrastLarge = 3,
+}
+
+impl CursorTheme {
+    pub const ALL: [Self; 4] = [
+        Self::CrystalLight,
+        Self::ObsidianDark,
+        Self::SapphireGlass,
+        Self::HighContrastLarge,
+    ];
+
+    pub fn from_index(i: usize) -> Self {
+        Self::ALL[i % Self::ALL.len()]
+    }
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::CrystalLight => "Crystal Light",
+            Self::ObsidianDark => "Obsidian Dark",
+            Self::SapphireGlass => "Sapphire Glass",
+            Self::HighContrastLarge => "High-Contrast XL",
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct AccentPreset {
     pub name: &'static str,
@@ -175,6 +232,8 @@ pub struct UiStyleSpec {
     pub default_mode: ThemeMode,
     pub default_accent: usize,
     pub default_wallpaper: usize,
+    pub default_font: FontStyle,
+    pub default_cursor: CursorTheme,
     pub spacing_sm: i32,
     pub spacing_md: i32,
     pub spacing_lg: i32,
@@ -203,6 +262,8 @@ impl UiStyleSpec {
             default_mode: ThemeMode::Light,
             default_accent: 0,
             default_wallpaper: 0,
+            default_font: FontStyle::UiSans,
+            default_cursor: CursorTheme::CrystalLight,
             spacing_sm: 6,
             spacing_md: 10,
             spacing_lg: 14,
@@ -276,6 +337,36 @@ impl UiStyleSpec {
                                 break;
                             }
                         }
+                    }
+                }
+                "ui.font" => {
+                    if val.eq_ignore_ascii_case("mono") || val.eq_ignore_ascii_case("jetbrains") {
+                        self.default_font = FontStyle::MonoCode;
+                        applied = true;
+                    } else if val.eq_ignore_ascii_case("compact") || val.eq_ignore_ascii_case("sharp") {
+                        self.default_font = FontStyle::SharpCompact;
+                        applied = true;
+                    } else if val.eq_ignore_ascii_case("large") {
+                        self.default_font = FontStyle::LargeReadable;
+                        applied = true;
+                    } else if val.eq_ignore_ascii_case("sans") || val.eq_ignore_ascii_case("inter") {
+                        self.default_font = FontStyle::UiSans;
+                        applied = true;
+                    }
+                }
+                "ui.cursor" => {
+                    if val.eq_ignore_ascii_case("dark") || val.eq_ignore_ascii_case("obsidian") {
+                        self.default_cursor = CursorTheme::ObsidianDark;
+                        applied = true;
+                    } else if val.eq_ignore_ascii_case("sapphire") || val.eq_ignore_ascii_case("glass") {
+                        self.default_cursor = CursorTheme::SapphireGlass;
+                        applied = true;
+                    } else if val.eq_ignore_ascii_case("large") || val.eq_ignore_ascii_case("xl") {
+                        self.default_cursor = CursorTheme::HighContrastLarge;
+                        applied = true;
+                    } else if val.eq_ignore_ascii_case("crystal") || val.eq_ignore_ascii_case("light") {
+                        self.default_cursor = CursorTheme::CrystalLight;
+                        applied = true;
                     }
                 }
                 "ui.spacing.sm" => {

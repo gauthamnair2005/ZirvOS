@@ -662,12 +662,28 @@ impl I2cHidTouchpad {
         })
     }
 
-    fn probe_controller(mmio: u64, bus: u8, slot: u8, func: u8) -> Option<Self> {
+    fn probe_controller(
+        mmio: u64,
+        bus: u8,
+        slot: u8,
+        func: u8,
+        acpi_hints: &[crate::drivers::acpi_aml::AcpiI2cHidHint],
+    ) -> Option<Self> {
         unsafe {
             // Try 400 kHz Fast Mode first, then fall back to universal 100 kHz Standard Mode
             for &fast_mode in &[true, false] {
                 if !dw_init_controller(mmio, fast_mode) {
                     return None;
+                }
+
+                // Pass 0: Exact vendor slave addresses parsed from ACPI DSDT/SSDT AML (`I2cSerialBusV2`)
+                for h in acpi_hints {
+                    let addr = (h.slave_addr & 0x7F) as u8;
+                    for &desc_reg in &[0x0001u16, 0x0020u16, 0x0000u16, 0x0002u16] {
+                        if let Some(tp) = Self::try_bind_device(mmio, addr, desc_reg, fast_mode) {
+                            return Some(tp);
+                        }
+                    }
                 }
 
                 // Pass 1: Known laptop Precision Touchpad (address, desc_reg) pairs
@@ -922,8 +938,17 @@ impl I2cHidTouchpad {
 }
 
 /// Probe all PCI Serial IO DesignWare I2C controllers (Intel 10th-Gen+ LPSS + generic `0x0C:0x80`)
-/// for attached HID-over-I2C Precision Touchpads. Returns `(i2c_controllers, touchpads_found)`.
-pub fn init() -> (usize, usize) {
+/// for attached HID-over-I2C Precision Touchpads using ACPI AML hints + bus scan.
+/// Returns `(i2c_controllers, touchpads_found)`.
+pub fn init_with_acpi(rsdp_phys: u64) -> (usize, usize) {
+    let acpi_hints = crate::drivers::acpi_aml::discover_i2c_hid_hints(rsdp_phys);
+    if !acpi_hints.is_empty() {
+        kprintln!(
+            "[i2c]  ACPI DSDT/SSDT discovered {} I2C-HID touchpad hint(s) (first={:#04x})",
+            acpi_hints.len(),
+            acpi_hints[0].slave_addr
+        );
+    }
     let devices = drivers::snapshot_devices();
     let mut found = Vec::new();
     let mut controllers = 0usize;
@@ -960,7 +985,7 @@ pub fn init() -> (usize, usize) {
                 bar0,
                 lpss_rst
             );
-            if let Some(tp) = I2cHidTouchpad::probe_controller(mmio, dev.bus, dev.slot, dev.func) {
+            if let Some(tp) = I2cHidTouchpad::probe_controller(mmio, dev.bus, dev.slot, dev.func, &acpi_hints) {
                 kprintln!(
                     "[i2c]  Touchpad online at PCI {:02x}:{:02x}.{} addr={:#04x} ({}kHz, max={}B, VID={:#06x} PID={:#06x}, mouse={}, ptp={})",
                     dev.bus,
@@ -995,6 +1020,7 @@ pub fn init() -> (usize, usize) {
     if tp_count > 0 {
         *TOUCHPADS.lock() = found;
         I2C_HID_ACTIVE.store(true, Ordering::SeqCst);
+        crate::arch::caps::set_touchpad_kind(5); // 5 = Intel LPSS I2C-HID Precision Touchpad
         drivers::register(DriverInfo {
             name: "intel-i2c-hid",
             category: "input",

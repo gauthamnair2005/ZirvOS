@@ -56,9 +56,16 @@ $iconCount = if (Test-Path $iconsDir) { @(Get-ChildItem $iconsDir -Filter *.svg 
 
 # Determine version from Cargo.toml if Tag not supplied
 $cargoToml = Get-Content -Raw (Join-Path $RepoRoot "Cargo.toml")
-$cargoVer = "0.3.0"
-if ($cargoToml -match '(?m)^\s*version\s*=\s*"(\d+\.\d+\.\d+)"') {
-    $cargoVer = $Matches[1]
+$cargoTag = "v1.0-beta"
+if ($cargoToml -match '(?m)^\s*version\s*=\s*"(\d+)\.(\d+)\.(\d+)(?:-([A-Za-z0-9.]+))?"') {
+    $maj = $Matches[1]; $min = $Matches[2]; $pat = $Matches[3]; $pre = $Matches[4]
+    if ($pre -and $pat -eq "0" -and $pre.ToLowerInvariant() -eq "beta") {
+        $cargoTag = "v$maj.$min-beta"
+    } elseif ($pre) {
+        $cargoTag = "v$maj.$min.$pat-$pre"
+    } else {
+        $cargoTag = "v$maj.$min.$pat"
+    }
 }
 
 $docsManifestPath = Join-Path $RepoRoot "docs\build-manifest.json"
@@ -111,22 +118,7 @@ if ($ManifestPath -and (Test-Path $ManifestPath)) {
 }
 
 if (-not $Tag) {
-    $rawTags = Invoke-Git @("tag", "--list", "v*")
-    $semverTags = @()
-    foreach ($t in ($rawTags -split "`n")) {
-        $t = $t.Trim()
-        if ($t -match '^v(\d+)\.(\d+)\.(\d+)$') {
-            $semverTags += [PSCustomObject]@{
-                Tag = $t
-                Ver = [version]::new([int]$Matches[1], [int]$Matches[2], [int]$Matches[3])
-            }
-        }
-    }
-    if ($semverTags.Count -gt 0) {
-        $Tag = ($semverTags | Sort-Object Ver -Descending | Select-Object -First 1).Tag
-    } else {
-        $Tag = "v$cargoVer"
-    }
+    $Tag = $cargoTag
 }
 
 $totalBytes = 0L
@@ -178,6 +170,15 @@ $xBoot  = $xInit + $wInit
 $ic = [System.Globalization.CultureInfo]::InvariantCulture
 $locFmt = "{0:N0}" -f $loc
 
+$isBeta = $Tag -match '(?i)beta'
+$baseVer = [regex]::Replace($Tag, '(?i)[- ]?beta.*$', '')
+if (-not $baseVer) { $baseVer = "v1.0" }
+$verSvg = if ($isBeta) {
+    "<text x=`"16`" y=`"52`" class=`"val`" fill=`"#1D4ED8`">$baseVer</text><rect x=`"86`" y=`"32`" width=`"54`" height=`"22`" rx=`"6`" fill=`"#EA580C`"/><text x=`"113`" y=`"47`" text-anchor=`"middle`" font-family=`"Inter,Segoe UI,sans-serif`" font-size=`"11.5`" font-weight=`"800`" letter-spacing=`"0.8`" fill=`"#FFFFFF`">BETA</text>"
+} else {
+    "<text x=`"16`" y=`"52`" class=`"val`" fill=`"#1D4ED8`">$Tag</text>"
+}
+
 $svg = @"
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 215" width="100%" role="img" aria-label="ZirvOS Live Build Telemetry">
   <defs>
@@ -217,7 +218,7 @@ $svg = @"
   <g transform="translate(40, 48)">
     <rect width="246" height="68" rx="9" fill="#F8FAFC" stroke="#E2E8F0"/>
     <text x="16" y="22" class="lbl">LATEST RELEASE</text>
-    <text x="16" y="52" class="val" fill="#1D4ED8">$Tag</text>
+    $verSvg
   </g>
   <g transform="translate(304, 48)">
     <rect width="246" height="68" rx="9" fill="#F8FAFC" stroke="#E2E8F0"/>
@@ -298,8 +299,10 @@ if (Test-Path $readmePath) {
     $parsedTags = @()
     foreach ($t in ($rawTags -split "`n")) {
         $t = $t.Trim()
-        if ($t -match '^v(\d+)\.(\d+)\.(\d+)$') {
-            $parsedTags += [PSCustomObject]@{ Tag = $t; Ver = [version]::new([int]$Matches[1], [int]$Matches[2], [int]$Matches[3]) }
+        if ($t -match '^v(\d+)\.(\d+)(?:\.(\d+))?(?:-([A-Za-z0-9.]+))?$') {
+            $p3 = if ($Matches[3]) { [int]$Matches[3] } else { 0 }
+            $preRank = if ($Matches[4]) { 0 } else { 1 }
+            $parsedTags += [PSCustomObject]@{ Tag = $t; Ver = [version]::new([int]$Matches[1], [int]$Matches[2], $p3, $preRank) }
         }
     }
     $sortedTags = @($parsedTags | Sort-Object Ver -Descending | Select-Object -First 6)

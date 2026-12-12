@@ -38,7 +38,7 @@ ZirvOS ships a real **El Torito UEFI Bootable ISO (`zirvos-<version>.iso`)** wit
      -device intel-hda -device hda-duplex -device virtio-tablet-pci \
      -serial stdio \
      -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE.fd \
-     -cdrom zirvos-v0.6.0.iso
+     -cdrom zirvos-v1.0-beta.iso
    ```
 
 ---
@@ -111,12 +111,12 @@ On the next cold reboot, ZirvOS automatically discovers and mounts `/mnt/sata0` 
 
 ```bash
 # Linux (replace /dev/sdX with your USB drive)
-gunzip -c zirvos-v0.6.0-uefi.img.gz | sudo dd of=/dev/sdX bs=4M status=progress conv=fsync
+gunzip -c zirvos-v1.0-beta-uefi.img.gz | sudo dd of=/dev/sdX bs=4M status=progress conv=fsync
 ```
 
-Alternatively, flash `zirvos-v0.6.0.iso` (El Torito UEFI ISO) with Rufus/Ventoy/BalenaEtcher, or format any USB flash drive as **FAT32** and extract `zirvos-v0.6.0-esp.zip` directly to the root of the drive so `EFI/BOOT/BOOTX64.EFI`, `boot/zirvium.elf`, `boot/rootfs.zirvfs`, and `boot/rootfs.sha256` exist at the top level.
+Alternatively, flash `zirvos-v1.0-beta.iso` (El Torito UEFI ISO) with Rufus/Ventoy/BalenaEtcher, or format any USB flash drive as **FAT32** and extract `zirvos-v1.0-beta-esp.zip` directly to the root of the drive so `EFI/BOOT/BOOTX64.EFI`, `boot/zirvium.elf`, `boot/rootfs.zirvfs`, and `boot/rootfs.sha256` exist at the top level.
 
-### Bare-Metal Hardware Driver Coverage (`v0.7.x`)
+### Bare-Metal Hardware Driver Coverage (`v1.0 Beta`)
 - **Native x86_64 NASM Assembly Core (`crates/zirvos-kernel/asm/`):** Hand-written ELF64 assembly for SMAP-safe ISR traps (`isr_trap.asm`), hardened `SYSCALL`/`o64 sysret` + `fxsave64`/`fxrstor64` context switches (`syscall_context.asm`), 16→32→64-bit SMP AP wakeup (`ap_trampoline.asm`), fenced MMIO/DMA/`clflush`/PCI/TSC primitives (`hw_io.asm`), and non-temporal `movnti` VRAM blitting (`fb_blit.asm`).
 - **Native Intel 10th-Gen+ iGPU Driver (`intel_gpu.rs`):** Detects Intel Gen9.5 / Gen11 / Gen12 / Xe integrated GPUs (including Comet Lake-U UHD 610 GT1), reads PCI `GGC (0x50)` stolen VRAM + UMA floor to unlock full **Crystal Glass** transparency on bare-metal laptops, enables PAT-WC VRAM, adds `PIPE_FRMCOUNT` hardware VBlank sync, and controls eDP PWM backlight.
 - **Interrupts & MMIO (>4 GiB RAM):** Dedicated Uncacheable (`UC`) MMIO arena (`MMIO_UC_BASE`) for LAPIC, IOAPIC, xHCI, Intel LPSS I2C, AHCI, and Intel HDA; transparent **xAPIC-UC + x2APIC MSR** support; calibrated TSC microsecond/millisecond deadlines; MADT `gsi_base == 0` & Type-2 ISO routing.

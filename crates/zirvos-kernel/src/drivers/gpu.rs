@@ -240,6 +240,35 @@ pub fn init(fb: &FramebufferInfo, double_buffered: bool) -> GpuInfo {
         && (double_buffered || is_igpu_uma || pat_wc_ok);
 
     let mut modes = Vec::new();
+    let edid_max_hz: u16 = if vgpu.virgl_3d || vgpu.active || has_vbe {
+        120
+    } else if igpu_intel.is_some() {
+        60
+    } else {
+        60
+    };
+    let edid_fallback = crate::drivers::edid::ParsedEdid::fallback(
+        fb_w,
+        fb_h,
+        if igpu_intel.is_some() {
+            "Internal eDP LCD Panel"
+        } else if vgpu.active {
+            "VirtIO Digital Display"
+        } else if has_vbe {
+            "Standard Digital Monitor"
+        } else {
+            "UEFI GOP Display"
+        },
+    );
+    crate::arch::caps::set_edid_info(
+        &edid_fallback.monitor_name,
+        edid_max_hz,
+        edid_fallback.width_mm,
+        edid_fallback.height_mm,
+        true,
+    );
+    crate::arch::caps::set_gpu_tier(adapter_name);
+
     if has_vbe {
         for &(w, h) in &STANDARD_MODES {
             if (w as u64) * (h as u64) * 4 <= effective_vram {
@@ -249,16 +278,32 @@ pub fn init(fb: &FramebufferInfo, double_buffered: bool) -> GpuInfo {
                     bpp: 32,
                     refresh_hz: 60,
                 });
+                if w == fb_w && h == fb_h && edid_max_hz >= 75 {
+                    modes.push(DisplayMode {
+                        width: w,
+                        height: h,
+                        bpp: 32,
+                        refresh_hz: 75,
+                    });
+                    if edid_max_hz >= 120 {
+                        modes.push(DisplayMode {
+                            width: w,
+                            height: h,
+                            bpp: 32,
+                            refresh_hz: 120,
+                        });
+                    }
+                }
             }
         }
     }
     if fb_w > 0 && fb_h > 0 && !modes.iter().any(|m| m.width == fb_w && m.height == fb_h) {
-        modes.push(DisplayMode {
-            width: fb_w,
-            height: fb_h,
-            bpp: 32,
-            refresh_hz: 60,
-        });
+        let built = crate::drivers::edid::build_modes(fb_w, fb_h, edid_max_hz);
+        for m in built {
+            if m.width > 0 && m.height > 0 {
+                modes.push(m);
+            }
+        }
     }
 
     let compute_units = if vgpu.virgl_3d {

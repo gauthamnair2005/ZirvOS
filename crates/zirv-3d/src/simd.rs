@@ -5,6 +5,35 @@
 //! `movdqu` span rasterization directly (100% preemption-safe via kernel `FXSAVE64`/`FXRSTOR64`).
 
 use core::arch::asm;
+use core::sync::atomic::{AtomicU64, Ordering};
+use zirvos_abi::CpuFeatFlags;
+
+static CPU_CAPS_FLAGS: AtomicU64 = AtomicU64::new(CpuFeatFlags::SSE2);
+
+/// Configure Zirv3D runtime SIMD dispatch from kernel `Syscall::HardwareCaps`.
+/// Strictly preserves non-mandatory AVX2 (safe on Intel Pentium Gold 6405U and all x86_64 CPUs).
+pub fn set_cpu_caps_flags(flags: u64) {
+    CPU_CAPS_FLAGS.store(flags | CpuFeatFlags::SSE2, Ordering::Relaxed);
+}
+
+/// Read the active runtime-probed Zirv3D CPU acceleration tier.
+pub fn cpu_accel_tier_label() -> &'static str {
+    let f = CPU_CAPS_FLAGS.load(Ordering::Relaxed);
+    if (f & CpuFeatFlags::AVX2) != 0 && (f & CpuFeatFlags::OSXSAVE) != 0 {
+        "AVX2 + SSE4.2 (Optional Probed)"
+    } else if (f & CpuFeatFlags::SSE4_2) != 0 {
+        "SSE4.2 + SSE4.1 (Probed)"
+    } else if (f & CpuFeatFlags::SSE4_1) != 0 {
+        "SSE4.1 + SSE2 (Probed)"
+    } else {
+        "SSE2 Baseline (Universal)"
+    }
+}
+
+#[inline(always)]
+pub fn has_cpu_feat(bit: u64) -> bool {
+    (CPU_CAPS_FLAGS.load(Ordering::Relaxed) & bit) != 0
+}
 
 /// Hardware single-instruction `sqrtss` (replaces slow soft-float Newton-Raphson loops).
 #[inline(always)]

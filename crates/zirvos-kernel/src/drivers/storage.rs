@@ -173,8 +173,11 @@ pub fn init() -> (usize, bool) {
         active: true,
     });
 
-    // Probe real hardware AHCI SATA controllers (if present)
-    let hw_disks = crate::drivers::ahci::init();
+    // Probe real hardware AHCI SATA & PCIe NVMe 1.4+ storage controllers
+    let ahci_disks = crate::drivers::ahci::init();
+    let nvme_disks = crate::drivers::nvme::init();
+    crate::arch::caps::set_hw_flags(nvme_disks.min(255) as u8, false, false);
+    let hw_disks = ahci_disks + nvme_disks;
     let total = DISKS.lock().len();
     let live_only = hw_disks == 0;
     (total, live_only)

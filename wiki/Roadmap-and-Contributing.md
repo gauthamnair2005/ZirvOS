@@ -11,6 +11,11 @@ Every pull request must preserve ZirvOS's foundational guarantees:
 
 ---
 
+## Completed in `v1.0 Beta`
+- **Hardware & Storage:** non-mandatory AVX2 NASM CPU prober (safe on Pentium Gold 6405U), NVMe 1.4, ext4/FAT32/exFAT drivers + NTFS/Btrfs read-only, Intel iGPU transparency, generic touchpad + OEM F-keys.
+- **Wireless:** full Realtek RTL8723DE Wi-Fi (WPA2-PSK) + USB Bluetooth HCI (BR/EDR + BLE) with Settings Wi-Fi/Bluetooth GUIs.
+- **System:** LiveCD Installer, Login/Lock screen, multi-user + scoped `admin`, Run dialog, Start Menu search, `.zapp` App Store (animated), `.zupd` OTA updater, TLS 1.3 + SNTP time sync, ZirvWeb (HTML/CSS/ZirvJS) and ZirvOffice.
+
 ## Completed in `v0.7.0`
 - **Centralized Crystal Glass UI &amp; ZirvSDK (`crates/zirv-sdk`):** File-governed `/etc/ui/theme.conf` design system (live `/tmp/ui-theme.conf` hot-reload via `Alt+R`), single-source declarative `Ui::hit_test` + `Ui::render` framework, 60 FPS integer cubic ease-out popup/window/toast animations, and 2-pass blurred Crystal Glass refraction.
 - **Live Window Management:** 8-way edge &amp; corner live resizing with dynamic hardware-style resize cursors (`↔`, `↕`, `⤡`, `⤢`), connected 3-button **Minimize | Maximize/Restore | Close** titlebar pill, double-click titlebar maximize, drag-to-unmaximize, and `Alt+X`.
@@ -22,7 +27,7 @@ Every pull request must preserve ZirvOS's foundational guarantees:
 - **ZirvFS v2.0 & Multi-Mount VFS:** True on-disk `ZIRVMET1` metadata persistence, RFC 8439 ChaCha20-Poly1305 AEAD encryption + PBKDF2-HMAC-SHA256 KDF, WORM `IMMUTABLE` ACLs, native Microsoft `exFAT` driver & formatter, volatile RAM `tmpfs` (`/tmp`, `/run`), and bootable El Torito UEFI OS ISO (`zirvos.iso`).
 - **Bare-Metal Laptop Hardware Bring-Up:** Dedicated UC MMIO arena (`MMIO_UC_BASE`), transparent `xAPIC-UC` / `x2APIC` MSR + MADT Type-2 ISO routing, hardened PS/2 8042 with hardware Caps Lock LED + hybrid polling, pure-Rust USB 3.x xHCI + HID Boot keyboard/mouse, Intel LPSS DesignWare I2C-HID Precision Touchpad, and 16550 UART presence auto-probe.
 
-## Upcoming Roadmap (`v0.8+`)
+## Upcoming Roadmap (post-Beta)
 
 - **Memory & Boot Hardening:** KASLR &amp; Ring-3 PIE ASLR, UEFI Secure Boot signing, and SLSA release provenance.
 - **ZirvFS v3 & Storage:** Multi-disk RAID pools, NVMe 1.4 PCIe driver, and USB Mass Storage (BOT/UAS).

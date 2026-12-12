@@ -1,6 +1,6 @@
 # ZirvUI and Graphics Stack
 
-ZirvOS `v0.7.0` features a zero-dependency, pure-Rust Ring-3 graphical stack built on **ZirvFlux** (Crystal Glass compositor &amp; scenic wallpaper engine), **ZirvSDK** (centralized declarative UI framework), **Zirv3D v2.0** (SIMD PBR engine), and **ZirvUI** (default workstation desktop).
+ZirvOS `v1.0 Beta` features a zero-dependency, pure-Rust Ring-3 graphical stack built on **ZirvFlux** (Crystal Glass compositor &amp; scenic wallpaper engine), **ZirvSDK** (centralized declarative UI framework), **Zirv3D v2.0** (SIMD PBR engine), and **ZirvUI** (default workstation desktop).
 
 ---
 

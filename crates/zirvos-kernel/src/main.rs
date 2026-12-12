@@ -16,6 +16,7 @@ mod selftest;
 mod store;
 mod sync;
 mod syscall;
+mod users;
 mod zirvfs;
 mod zirvnet;
 
@@ -141,11 +142,12 @@ pub extern "sysv64" fn _start(boot_info: &'static BootInfo) -> ! {
     }
 
     kprintln!("==================================================================");
-    kprintln!("  ZirvOS  |  Zirvium Kernel v0.6.0 (Hybrid ISO/ZirvFS-v2 x86_64)");
+    kprintln!("  ZirvOS v1.0 Beta  |  Zirvium Kernel v1.0-beta (Hybrid ISO/ZirvFS-v2 x86_64)");
     kprintln!("==================================================================");
 
-    // 4. CPU features, brand string, MAXPHYADDR, GDT + TSS, PerCPU GS-base, IDT, SMAP/SMEP/UMIP/Entropy
+    // 4. CPU features, NASM runtime CpuCaps prober (strictly non-mandatory AVX2!), GDT/TSS/IDT, SMAP
     let features = arch::init_cpu_features();
+    let cpu_caps = arch::caps::init();
     unsafe {
         CPU_VENDOR = features.vendor;
         CPU_BRAND = features.brand;
@@ -153,6 +155,9 @@ pub extern "sysv64" fn _start(boot_info: &'static BootInfo) -> ! {
     }
     let arch_max_tib = ((1u64 << features.phys_addr_bits.min(52)).min(zirvos_abi::HHDM_MAX_SIZE))
         / (1024 * 1024 * 1024 * 1024);
+    let tier_str = core::str::from_utf8(&cpu_caps.cpu_tier_name)
+        .unwrap_or("SSE2")
+        .trim_end_matches('\0');
     kprintln!(
         "[  OK  ] CPU {} ({}) {}-bit phys ({} TiB max) SMEP={} SMAP={} UMIP={} RDRAND={}",
         cpu_brand_str(),
@@ -164,15 +169,29 @@ pub extern "sysv64" fn _start(boot_info: &'static BootInfo) -> ! {
         features.has_umip,
         features.has_rdrand
     );
+    kprintln!(
+        "[caps] {} | AVX2={} CRC32C-HW={} ERMS={} XSAVE={} L1D={}K L2={}K L3={}K",
+        tier_str,
+        (cpu_caps.features & zirvos_abi::CpuFeatFlags::AVX2) != 0,
+        cpu_caps.crc32_hw_active != 0,
+        cpu_caps.erms_active != 0,
+        cpu_caps.xsave_active != 0,
+        cpu_caps.l1d_kb,
+        cpu_caps.l2_kb,
+        cpu_caps.l3_kb
+    );
 
     arch::gdt::init(KERNEL_BOOT_STACK_TOP);
     arch::percpu::init_bsp(KERNEL_BOOT_STACK_TOP);
     arch::idt::init();
     let aead_ok = security::init(&features);
+    let tls_x25519_ok = zirvnet::tls13::selftest_x25519();
+    users::init();
     kprintln!(
-        "[  OK  ] Security: GDT/TSS/IDT + SMAP={} + AEAD(ChaCha20-Poly1305)={}",
+        "[  OK  ] Security: GDT/TSS/IDT + SMAP={} + AEAD(ChaCha20)={} + TLS1.3(X25519)={}",
         arch::smap_enabled(),
-        aead_ok
+        aead_ok,
+        tls_x25519_ok
     );
 
     // 5. Memory statistics (supports full 4 GiB+ physical RAM)
@@ -219,11 +238,17 @@ pub extern "sysv64" fn _start(boot_info: &'static BootInfo) -> ! {
     drivers::keyboard::init();
     let seamless_mouse = drivers::mouse::init(boot_info.framebuffer.width, boot_info.framebuffer.height);
     let (xhci_ctrls, usb_kbds, usb_mice) = drivers::xhci::init();
-    let (i2c_ctrls, i2c_tps) = drivers::i2c_hid::init();
+    drivers::bt_hci::init_driver_record();
+    let (i2c_ctrls, i2c_tps) = drivers::i2c_hid::init_with_acpi(boot_info.rsdp_phys);
     drivers::rtc::init();
     let (disk_count, live_only) = drivers::storage::init();
     let fs_info = zirvfs::mount_storage_drives();
+    drivers::bt_hci::initialize_controller();
+    let wifi_present = drivers::wifi::init();
     let net_info = zirvnet::init();
+    let bt_present = drivers::bt_hci::is_present();
+    let nvme_cnt = arch::caps::snapshot().nvme_count;
+    arch::caps::set_hw_flags(nvme_cnt, wifi_present, bt_present);
     let audio_info = drivers::audio::init();
     drivers::power::init();
 

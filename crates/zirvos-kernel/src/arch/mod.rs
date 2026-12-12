@@ -7,6 +7,7 @@
 #![allow(dead_code)]
 
 pub mod apic;
+pub mod caps;
 pub mod context;
 pub mod gdt;
 pub mod hw;

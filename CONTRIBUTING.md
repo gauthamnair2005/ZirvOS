@@ -44,8 +44,8 @@ Pushes to `main` automatically trigger `.github/workflows/ci-release.yml`:
 
 | Commit Prefix / Tag | Effect on Next Automated Release |
 | :--- | :--- |
-| `fix:`, `perf:`, `refactor:`, `chore:` | Bumps **patch** (`v0.3.0` → `v0.3.1`) |
-| `feat:` or `[minor]` | Bumps **minor** (`v0.3.0` → `v0.4.0`) |
+| `fix:`, `perf:`, `refactor:`, `chore:` | Bumps **patch** (`v1.0.0` → `v1.0.1`) |
+| `feat:` or `[minor]` | Bumps **minor** (`v1.0.0` → `v1.1.0`) |
 | `feat!:` / `BREAKING CHANGE` / `[major]` | Bumps **major** (or minor pre-1.0) |
 | `[skip release]` | Builds &amp; verifies in CI without publishing a new GitHub Release |
 

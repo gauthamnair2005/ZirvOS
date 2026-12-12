@@ -11,7 +11,10 @@ pub mod checksum;
 pub mod cow;
 pub mod crypto;
 pub mod exfat;
+pub mod ext4;
+pub mod fat32;
 pub mod io_sched;
+pub mod ntfs_btrfs;
 pub mod persist;
 pub mod superblock;
 pub mod tmpfs;
@@ -27,6 +30,9 @@ use crate::drivers::{self, DriverDomain, DriverInfo};
 use crate::sync::IrqSpinLock;
 use crate::{mm, security};
 use exfat::ExFatVolume;
+use ext4::Ext4Volume;
+use fat32::Fat32Volume;
+use ntfs_btrfs::{BtrfsVolume, NtfsVolume};
 use superblock::{BlockBackend, Uberblock};
 use tmpfs::TmpFsVolume;
 use volume::{copy_fixed, ZirvFsVolume, MAX_KERNEL_FILE_BYTES, MAX_USER_FILE_BYTES};
@@ -41,6 +47,10 @@ use zirvos_abi::{
 enum MountedFs {
     ZirvFs(ZirvFsVolume),
     ExFat(ExFatVolume),
+    Fat32(Fat32Volume),
+    Ext4(Ext4Volume),
+    Ntfs(NtfsVolume),
+    Btrfs(BtrfsVolume),
 }
 
 struct DataMount {
@@ -109,6 +119,10 @@ impl VfsState {
             let matches = match &self.data_mounts[idx].fs {
                 MountedFs::ZirvFs(v) => v.backend.disk_index() == Some(disk_idx),
                 MountedFs::ExFat(v) => v.disk_idx == disk_idx,
+                MountedFs::Fat32(v) => v.disk_idx == disk_idx,
+                MountedFs::Ext4(v) => v.disk_idx == disk_idx,
+                MountedFs::Ntfs(v) => v.disk_idx == disk_idx,
+                MountedFs::Btrfs(v) => v.disk_idx == disk_idx,
             };
             if matches {
                 if let MountedFs::ZirvFs(ref mut v) = self.data_mounts[idx].fs {
@@ -516,6 +530,70 @@ pub fn list_mounts(max: usize) -> Vec<MountRecord> {
                         _pad: 0,
                     });
                 }
+                MountedFs::Fat32(v) => {
+                    let tot = v.capacity_kib() * 1024;
+                    out.push(MountRecord {
+                        mountpoint: copy_fixed::<24>(&dm.mountpoint),
+                        fs_type: copy_fixed::<16>("fat32"),
+                        device: copy_fixed::<16>(&format!("disk{}", v.disk_idx)),
+                        label: copy_fixed::<24>(&v.label),
+                        disk_index: v.disk_idx as u32,
+                        flags: FS_VOL_PERSISTENT,
+                        total_bytes: tot,
+                        used_bytes: 0,
+                        free_bytes: tot,
+                        file_count: 0,
+                        _pad: 0,
+                    });
+                }
+                MountedFs::Ext4(v) => {
+                    let tot = v.capacity_kib() * 1024;
+                    out.push(MountRecord {
+                        mountpoint: copy_fixed::<24>(&dm.mountpoint),
+                        fs_type: copy_fixed::<16>(if v.is_ext4 { "ext4" } else { "ext2" }),
+                        device: copy_fixed::<16>(&format!("disk{}", v.disk_idx)),
+                        label: copy_fixed::<24>(&v.label),
+                        disk_index: v.disk_idx as u32,
+                        flags: FS_VOL_PERSISTENT | FS_VOL_READONLY,
+                        total_bytes: tot,
+                        used_bytes: 0,
+                        free_bytes: tot,
+                        file_count: 0,
+                        _pad: 0,
+                    });
+                }
+                MountedFs::Ntfs(v) => {
+                    let tot = v.capacity_kib() * 1024;
+                    out.push(MountRecord {
+                        mountpoint: copy_fixed::<24>(&dm.mountpoint),
+                        fs_type: copy_fixed::<16>("ntfs-ro"),
+                        device: copy_fixed::<16>(&format!("disk{}", v.disk_idx)),
+                        label: copy_fixed::<24>(&v.label),
+                        disk_index: v.disk_idx as u32,
+                        flags: FS_VOL_PERSISTENT | FS_VOL_READONLY,
+                        total_bytes: tot,
+                        used_bytes: 0,
+                        free_bytes: tot,
+                        file_count: 0,
+                        _pad: 0,
+                    });
+                }
+                MountedFs::Btrfs(v) => {
+                    let tot = v.capacity_kib() * 1024;
+                    out.push(MountRecord {
+                        mountpoint: copy_fixed::<24>(&dm.mountpoint),
+                        fs_type: copy_fixed::<16>("btrfs-ro"),
+                        device: copy_fixed::<16>(&format!("disk{}", v.disk_idx)),
+                        label: copy_fixed::<24>(&v.label),
+                        disk_index: v.disk_idx as u32,
+                        flags: FS_VOL_PERSISTENT | FS_VOL_READONLY,
+                        total_bytes: tot,
+                        used_bytes: v.bytes_used,
+                        free_bytes: tot.saturating_sub(v.bytes_used),
+                        file_count: 0,
+                        _pad: 0,
+                    });
+                }
             }
         }
         Ok(out)
@@ -565,6 +643,10 @@ pub fn list(path: &str, max: usize) -> KResult<Vec<FsEntryRecord>> {
                 return match &vfs.data_mounts[idx].fs {
                     MountedFs::ZirvFs(v) => Ok(v.list_entries(&sub, max)),
                     MountedFs::ExFat(v) => v.list(&sub, max),
+                    MountedFs::Fat32(v) => v.list(&sub, max),
+                    MountedFs::Ext4(v) => v.list(&sub, max),
+                    MountedFs::Ntfs(v) => Ok(v.list(max)),
+                    MountedFs::Btrfs(v) => Ok(v.list()),
                 };
             }
             // Sealed Read-Only `/` rootfs
@@ -636,6 +718,10 @@ pub fn read_file(path: &str) -> KResult<Vec<u8>> {
                 return match &mut vfs.data_mounts[idx].fs {
                     MountedFs::ZirvFs(v) => v.read_file_inner(&sub, MAX_USER_FILE_BYTES),
                     MountedFs::ExFat(v) => v.read_file(&sub),
+                    MountedFs::Fat32(v) => v.read_file(&sub),
+                    MountedFs::Ext4(v) => v.read_file(&sub),
+                    MountedFs::Ntfs(v) => v.read_file(&sub),
+                    MountedFs::Btrfs(v) => v.read_file(&sub),
                 };
             }
             if let Some(root) = vfs.root_ro.as_mut() {
@@ -665,6 +751,11 @@ pub fn write_file(path: &str, data: &[u8]) -> KResult<u32> {
                 return match &mut vfs.data_mounts[idx].fs {
                     MountedFs::ZirvFs(v) => v.write_file_inner(&sub, data),
                     MountedFs::ExFat(v) => v.write_file(&sub, data),
+                    MountedFs::Fat32(v) => {
+                        v.write_file(&sub, data)?;
+                        Ok(1)
+                    }
+                    MountedFs::Ext4(_) | MountedFs::Ntfs(_) | MountedFs::Btrfs(_) => Err(Status::ReadOnly),
                 };
             }
             security::audit(
@@ -695,6 +786,9 @@ pub fn delete_file(path: &str) -> KResult<()> {
                 return match &mut vfs.data_mounts[idx].fs {
                     MountedFs::ZirvFs(v) => v.delete_file_inner(&sub),
                     MountedFs::ExFat(v) => v.delete(&sub),
+                    MountedFs::Fat32(_) | MountedFs::Ext4(_) | MountedFs::Ntfs(_) | MountedFs::Btrfs(_) => {
+                        Err(Status::NotSupported)
+                    }
                 };
             }
             security::audit(
@@ -725,6 +819,9 @@ pub fn mkdir(path: &str) -> KResult<()> {
                 return match &mut vfs.data_mounts[idx].fs {
                     MountedFs::ZirvFs(v) => v.mkdir_inner(&sub),
                     MountedFs::ExFat(v) => v.mkdir(&sub),
+                    MountedFs::Fat32(_) | MountedFs::Ext4(_) | MountedFs::Ntfs(_) | MountedFs::Btrfs(_) => {
+                        Err(Status::NotSupported)
+                    }
                 };
             }
             return Err(Status::ReadOnly);
@@ -846,6 +943,10 @@ pub fn sync() -> KResult<u64> {
                 MountedFs::ExFat(v) => {
                     let _ = storage::flush_disk(v.disk_idx);
                 }
+                MountedFs::Fat32(v) => {
+                    let _ = storage::flush_disk(v.disk_idx);
+                }
+                MountedFs::Ext4(_) | MountedFs::Ntfs(_) | MountedFs::Btrfs(_) => {}
             }
         }
         Ok(last_txg)
@@ -871,7 +972,7 @@ pub fn set_file_flags(path: &str, flags: u8) -> KResult<()> {
             if let Some((idx, sub)) = vfs.find_mount_for_path(trimmed.trim_end_matches('/')) {
                 return match &mut vfs.data_mounts[idx].fs {
                     MountedFs::ZirvFs(v) => v.set_file_flags(&sub, flags),
-                    MountedFs::ExFat(_) => Err(Status::NotSupported),
+                    _ => Err(Status::NotSupported),
                 };
             }
             return Err(Status::ReadOnly);
@@ -933,7 +1034,7 @@ pub fn mount_at(disk_idx: usize, custom_mp: &str, read_only: bool) -> KResult<u6
         return Ok(1);
     }
 
-    // 2. Try whole-disk Microsoft exFAT
+    // 2. Try whole-disk Microsoft exFAT, FAT32, Linux ext2/ext4, Windows NTFS-RO, or Btrfs-RO
     if let Ok(exvol) = ExFatVolume::mount(disk_idx, disk_name.clone(), 0, read_only) {
         let _ = with_vfs_mut(|vfs| {
             vfs.unmount_disk_if_mounted(disk_idx);
@@ -943,8 +1044,40 @@ pub fn mount_at(disk_idx: usize, custom_mp: &str, read_only: bool) -> KResult<u6
         security::audit(security::SEV_OK, security::CAT_VFS, "Mounted native exFAT volume");
         return Ok(2);
     }
+    if let Ok(fvol) = Fat32Volume::mount(disk_idx, 0) {
+        let _ = with_vfs_mut(|vfs| {
+            vfs.unmount_disk_if_mounted(disk_idx);
+            vfs.insert_or_replace_mount(mp, MountedFs::Fat32(fvol), false);
+            Ok(())
+        })?;
+        return Ok(3);
+    }
+    if let Ok(evol) = Ext4Volume::mount(disk_idx, 0) {
+        let _ = with_vfs_mut(|vfs| {
+            vfs.unmount_disk_if_mounted(disk_idx);
+            vfs.insert_or_replace_mount(mp, MountedFs::Ext4(evol), false);
+            Ok(())
+        })?;
+        return Ok(4);
+    }
+    if let Ok(nvol) = NtfsVolume::mount(disk_idx, 0) {
+        let _ = with_vfs_mut(|vfs| {
+            vfs.unmount_disk_if_mounted(disk_idx);
+            vfs.insert_or_replace_mount(mp, MountedFs::Ntfs(nvol), false);
+            Ok(())
+        })?;
+        return Ok(5);
+    }
+    if let Ok(bvol) = BtrfsVolume::mount(disk_idx, 0) {
+        let _ = with_vfs_mut(|vfs| {
+            vfs.unmount_disk_if_mounted(disk_idx);
+            vfs.insert_or_replace_mount(mp, MountedFs::Btrfs(bvol), false);
+            Ok(())
+        })?;
+        return Ok(6);
+    }
 
-    // 3. Try first non-ESP GPT partition for ZirvFS or exFAT
+    // 3. Try GPT partitions for ZirvFS, exFAT, FAT32, ext4, NTFS, or Btrfs
     if let Ok(parts) = tools::list_partitions(disk_idx, 8) {
         for p in parts {
             if p.kind == 2 || p.sectors < 256 {
@@ -979,6 +1112,38 @@ pub fn mount_at(disk_idx: usize, custom_mp: &str, read_only: bool) -> KResult<u6
                     Ok(())
                 })?;
                 return Ok(2);
+            }
+            if let Ok(fvol) = Fat32Volume::mount(disk_idx, p.start_lba) {
+                let _ = with_vfs_mut(|vfs| {
+                    vfs.unmount_disk_if_mounted(disk_idx);
+                    vfs.insert_or_replace_mount(mp, MountedFs::Fat32(fvol), false);
+                    Ok(())
+                })?;
+                return Ok(3);
+            }
+            if let Ok(evol) = Ext4Volume::mount(disk_idx, p.start_lba) {
+                let _ = with_vfs_mut(|vfs| {
+                    vfs.unmount_disk_if_mounted(disk_idx);
+                    vfs.insert_or_replace_mount(mp, MountedFs::Ext4(evol), false);
+                    Ok(())
+                })?;
+                return Ok(4);
+            }
+            if let Ok(nvol) = NtfsVolume::mount(disk_idx, p.start_lba) {
+                let _ = with_vfs_mut(|vfs| {
+                    vfs.unmount_disk_if_mounted(disk_idx);
+                    vfs.insert_or_replace_mount(mp, MountedFs::Ntfs(nvol), false);
+                    Ok(())
+                })?;
+                return Ok(5);
+            }
+            if let Ok(bvol) = BtrfsVolume::mount(disk_idx, p.start_lba) {
+                let _ = with_vfs_mut(|vfs| {
+                    vfs.unmount_disk_if_mounted(disk_idx);
+                    vfs.insert_or_replace_mount(mp, MountedFs::Btrfs(bvol), false);
+                    Ok(())
+                })?;
+                return Ok(6);
             }
         }
     }
@@ -1017,6 +1182,10 @@ pub fn unmount_path(mp: &str) -> KResult<()> {
             MountedFs::ExFat(v) => {
                 let _ = storage::flush_disk(v.disk_idx);
             }
+            MountedFs::Fat32(v) => {
+                let _ = storage::flush_disk(v.disk_idx);
+            }
+            MountedFs::Ext4(_) | MountedFs::Ntfs(_) | MountedFs::Btrfs(_) => {}
         }
         vfs.data_mounts.remove(pos);
         if let Some(active) = vfs.active_zirvfs_idx {

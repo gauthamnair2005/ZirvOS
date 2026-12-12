@@ -1,0 +1,217 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="UTF-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>Architecture &amp; Under the Hood — ZirvOS {{FULL}}</title>
+  <meta name="description" content="Deep technical architecture of ZirvOS {{FULL}}: pure-Rust &amp; NASM non-POSIX capability hybrid kernel, ZirvFS v2.0, RTL8723DE Wi-Fi &amp; Bluetooth HCI, ZirvFlux, ZirvSDK, live telemetry, and interactive ZirvShell."/>
+  <link rel="icon" type="image/svg+xml" href="favicon.svg"/>
+  <link rel="icon" type="image/png" href="favicon.png"/>
+  <link rel="stylesheet" href="styles.css"/>
+</head>
+<body data-page="architecture">
+  <header class="topbar">
+    <div class="wrap topbar-inner">
+      <a href="index.html" class="brand">
+        <img src="logo.svg" alt="" class="brand-logo" width="28" height="28"/>
+        <span>ZirvOS</span>
+        <span class="ver-tag">{{VER}}</span>
+        <span class="beta-badge">{{STAGE}}</span>
+      </a>
+      <nav class="nav" aria-label="Primary">
+        <a href="index.html">Overview</a>
+        <a href="architecture.html" class="active">Architecture</a>
+        <a href="docs.html">Docs</a>
+        <a href="security.html">Security</a>
+        <a href="https://github.com/gauthamnair2005/ZirvOS/wiki" target="_blank" rel="noopener">Wiki</a>
+        <a href="https://github.com/gauthamnair2005/ZirvOS/releases">Releases</a>
+      </nav>
+      <div class="actions">
+        <button class="btn-ghost" id="theme-toggle" type="button">Dark</button>
+        <a class="btn-ghost" href="https://github.com/gauthamnair2005/ZirvOS" target="_blank" rel="noopener">GitHub</a>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <!-- Technical Hero & Pure-Rust Telemetry -->
+    <section class="hero">
+      <div class="wrap">
+        <div class="eyebrow">
+          <span class="live-dot" aria-hidden="true"></span>
+          <span id="hero-release-pill">{{TAG}} · x86_64 UEFI · Pure Rust &amp; NASM · 0 external crates</span>
+        </div>
+
+        <h1>Under the Hood — ZirvOS {{VER}}<span class="beta-badge sup">{{STAGE}}</span></h1>
+        <p class="hero-lead">
+          A non-POSIX, capability-based hybrid x86_64 operating system written from scratch in <strong>pure Rust &amp; native x86_64 NASM assembly</strong> with zero C code and zero external crates. Runtime CPU/GPU probing keeps AVX2 strictly non-mandatory (safe on Pentium Gold 6405U and Nehalem+) while activating hardware acceleration whenever present.
+        </p>
+
+        <div class="btn-row">
+          <a class="btn btn-primary" id="hero-download-btn" href="https://github.com/gauthamnair2005/ZirvOS/releases/latest">Download Release Assets</a>
+          <a class="btn btn-outline" href="docs.html?doc=architecture-reference">Syscall &amp; ABI Reference</a>
+          <a class="btn btn-outline" href="docs.html?doc=developer-guide">Kernel Developer Manual</a>
+        </div>
+
+        <div class="metrics">
+          <div class="metric">
+            <strong id="m-footprint">—</strong>
+            <span>5 binaries · complete OS</span>
+          </div>
+          <div class="metric">
+            <strong class="ok" id="m-crates">0</strong>
+            <span>external crates (9 workspace)</span>
+          </div>
+          <div class="metric">
+            <strong id="m-loc">—</strong>
+            <span id="m-files">Pure-Rust LOC</span>
+          </div>
+          <div class="metric">
+            <strong>64 TiB</strong>
+            <span>HHDM 1G/2M memory map</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Interactive Architecture Stack -->
+    <section class="sec" id="architecture">
+      <div class="wrap">
+        <h2>System Architecture</h2>
+        <p class="sec-sub">Pure-Rust Ring-3 applications, capability-gated Zirvium Ring-0 hybrid kernel, 6 NASM x86_64 hardware modules, and UEFI El Torito ISO boot. Select any layer to inspect.</p>
+
+        <div class="stack">
+          <div class="tier">
+            <div class="tier-top"><span>Ring 3 · Userspace</span><span>0x0000_0000_0040_0000</span></div>
+            <div class="nodes">
+              <button class="node active" data-arch="zirvui" type="button"><strong>ZirvUI Desktop</strong><span>17 apps · 8 games</span></button>
+              <button class="node" data-arch="zirvflux" type="button"><strong>ZirvFlux &amp; ZirvSDK</strong><span>Crystal Glass UI</span></button>
+              <button class="node" data-arch="zirv3d" type="button"><strong>Zirv3D v2.0</strong><span>PBR · SSE2/AVX2</span></button>
+              <button class="node" data-arch="zirvweb" type="button"><strong>ZirvWeb &amp; Office</strong><span>HTML/JS · Docs</span></button>
+              <button class="node" data-arch="zirvshell" type="button"><strong>ZirvShell</strong><span>Typed pipes</span></button>
+              <button class="node" data-arch="init" type="button"><strong>zirvos-init</strong><span>ABI verifier</span></button>
+            </div>
+          </div>
+
+          <div class="bus"><span>SYSCALL / SYSRET · SWAPGS · SMAP · UMIP · Generational Capabilities &amp; Scoped admin</span></div>
+
+          <div class="tier">
+            <div class="tier-top"><span>Ring 0 · Zirvium Kernel</span><span>0xFFFF_FFFF_8000_0000</span></div>
+            <div class="nodes">
+              <button class="node" data-arch="caps" type="button"><strong>Kernel &amp; Users</strong><span>Caps · Multi-user</span></button>
+              <button class="node" data-arch="mm" type="button"><strong>Memory &amp; NASM</strong><span>64 TiB · CpuCaps</span></button>
+              <button class="node" data-arch="zirvfs" type="button"><strong>ZirvFS &amp; VFS</strong><span>CoW · ext4/exFAT</span></button>
+              <button class="node" data-arch="zirvnet" type="button"><strong>ZirvNet &amp; TLS 1.3</strong><span>IPv4 · X25519</span></button>
+              <button class="node" data-arch="wireless" type="button"><strong>Wi-Fi &amp; Bluetooth</strong><span>RTL8723DE · HCI</span></button>
+              <button class="node" data-arch="drivers" type="button"><strong>Hardware Drivers</strong><span>NVMe · iGPU · xHCI</span></button>
+            </div>
+          </div>
+
+          <div class="bus"><span>UEFI GOP · El Torito ISO · BootInfo (HHDM + RootFS Merkle Seal)</span></div>
+
+          <div class="tier">
+            <div class="tier-top"><span>UEFI Firmware</span><span>x86_64-unknown-uefi</span></div>
+            <div class="nodes">
+              <button class="node" data-arch="boot" type="button"><strong>BOOTX64.EFI</strong><span>1G/2M UEFI loader &amp; Merkle verifier</span></button>
+            </div>
+          </div>
+        </div>
+
+        <div class="detail-bar">
+          <div class="detail-top">
+            <strong id="arch-title">ZirvUI Desktop</strong>
+            <span class="tag" id="arch-crate">crates/zirv-ui</span>
+            <span class="tag" id="arch-ring">Ring 3</span>
+          </div>
+          <p id="arch-desc">Default Crystal Glass desktop featuring circular Start Orb, instant Start Menu search, Run Dialog (Alt+F2), Lock/Login screen, ZirvWeb browser, ZirvOffice suite, animated App Store (.zapp), OTA Updater (.zupd), LiveCD Installer, Wi-Fi &amp; Bluetooth Settings, 9 wallpapers, and 8 games.</p>
+          <a id="arch-doc-link" href="docs.html?doc=user-guide">Read documentation →</a>
+        </div>
+      </div>
+    </section>
+
+    <!-- Interactive ZirvShell Simulator -->
+    <section class="sec" id="shell">
+      <div class="wrap">
+        <h2>Interactive ZirvShell Preview</h2>
+        <p class="sec-sub">Try ZirvOS {{FULL}}'s non-POSIX structured command shell directly in your browser (simulated client-side output).</p>
+
+        <div class="shell">
+          <div class="shell-chips" id="shell-presets">
+            <button class="chip" data-cmd="sys info" type="button">sys info</button>
+            <button class="chip" data-cmd="caps" type="button">caps</button>
+            <button class="chip" data-cmd="wifi status" type="button">wifi status</button>
+            <button class="chip" data-cmd="bt status" type="button">bt status</button>
+            <button class="chip" data-cmd="fs info" type="button">fs info</button>
+            <button class="chip" data-cmd="net info" type="button">net info</button>
+            <button class="chip" data-cmd="lsblk" type="button">lsblk</button>
+            <button class="chip" data-cmd="sec status" type="button">sec status</button>
+            <button class="chip" data-cmd="help" type="button">help</button>
+          </div>
+          <div class="shell-out" id="shell-output" aria-live="polite"></div>
+          <form class="shell-form" id="shell-form" autocomplete="off">
+            <span class="t-prompt">zirv&gt;</span>
+            <input id="shell-input" type="text" placeholder="Type a command (try: sys info, caps, wifi status, bt status, lsblk)..." aria-label="ZirvShell command"/>
+          </form>
+        </div>
+      </div>
+    </section>
+
+    <!-- Live Binary Footprint, Releases & QEMU Command Builder -->
+    <section class="sec" id="downloads">
+      <div class="wrap">
+        <h2>Build Footprint, Releases &amp; QEMU Launch</h2>
+        <p class="sec-sub">Five freestanding binaries compiled with zero external crates. Live binary proportions and verified checksums from GitHub Actions.</p>
+
+        <div class="fp-bar" id="footprint-bar"></div>
+        <div class="fp-legend" id="footprint-legend"></div>
+
+        <div class="two-col">
+          <div class="col-block">
+            <h3>Recent GitHub Releases</h3>
+            <p>Every automated release ships a bootable El Torito UEFI ISO, FAT32 USB image, `.zupd` OTA bundle, and `SHA256SUMS.txt`.</p>
+            <div id="releases-list"><p style="color:var(--dim);font-size:0.84rem;">Loading releases...</p></div>
+          </div>
+
+          <div class="col-block">
+            <h3>QEMU Boot Command</h3>
+            <p>Select host platform and graphics backend to copy a ready-to-run QEMU Q35 UEFI launch command (safe with `-cpu Nehalem` or `qemu64`).</p>
+            <div class="seg-group" id="qemu-os" role="tablist">
+              <button class="seg-btn active" data-os="linux" type="button">Linux</button>
+              <button class="seg-btn" data-os="windows" type="button">Windows</button>
+              <button class="seg-btn" data-os="macos" type="button">macOS</button>
+            </div>
+            <div class="seg-group" id="qemu-gpu" role="tablist" style="margin-left:6px;">
+              <button class="seg-btn active" data-gpu="std" type="button">Std VGA</button>
+              <button class="seg-btn" data-gpu="virtio" type="button">VirtIO-GPU</button>
+              <button class="seg-btn" data-gpu="disk" type="button">+ NVMe &amp; SATA</button>
+            </div>
+            <div class="code-block">
+              <button class="copy-btn" type="button" data-copy-target="qemu-cmd">Copy</button>
+              <code id="qemu-cmd"></code>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="wrap footer-inner">
+      <div class="footer-id">
+        <img src="logo.svg" alt="" class="brand-logo sm" width="20" height="20"/>
+        <span>ZirvOS {{VER}} <span class="beta-badge">{{STAGE}}</span> · Pure Rust &amp; NASM · 0 External Crates</span>
+      </div>
+      <div class="footer-links">
+        <a href="index.html">Overview</a>
+        <a href="docs.html">Docs</a>
+        <a href="security.html">Security</a>
+        <a href="https://github.com/gauthamnair2005/ZirvOS/wiki">Wiki</a>
+        <a href="https://github.com/gauthamnair2005/ZirvOS">GitHub</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="version.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

@@ -389,7 +389,7 @@ def build_bootable_uefi_iso(esp_img: bytes, out_iso: Path) -> None:
 
 def main() -> None:
     profile = sys.argv[1] if len(sys.argv) > 1 else "release"
-    tag = sys.argv[2] if len(sys.argv) > 2 else "v0.7.0"
+    tag = sys.argv[2] if len(sys.argv) > 2 else "v1.0-beta"
     repo = Path(__file__).resolve().parent.parent
     esp = repo / "build" / "esp"
     dist = repo / "build" / "dist"

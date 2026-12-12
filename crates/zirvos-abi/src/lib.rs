@@ -9,6 +9,7 @@
 pub mod boot;
 pub mod elf;
 pub mod fs;
+pub mod pkg;
 pub mod rights;
 pub mod status;
 pub mod syscall;
@@ -25,15 +26,22 @@ pub use fs::{
     FS_VOL_ENCRYPTED, FS_VOL_LOCKED, FS_VOL_PERSISTENT, FS_VOL_READONLY, FS_VOL_SEALED,
     FS_VOL_VERIFIED,
 };
+pub use pkg::{
+    ZappHeader, ZappPerms, ZupdHeader, ZAPP_MAGIC, ZUPD_CHAN_BETA, ZUPD_CHAN_NIGHTLY,
+    ZUPD_CHAN_STABLE, ZUPD_HAS_BOOTLOADER, ZUPD_HAS_KERNEL, ZUPD_HAS_ROOTFS, ZUPD_HAS_ZIRVSHELL,
+    ZUPD_HAS_ZIRVUI, ZUPD_LIVE_RAM_COMPAT, ZUPD_MAGIC,
+};
 pub use rights::{Handle, Rights};
 pub use status::Status;
 pub use syscall::{
-    ArpEntryRecord, AuditRecord, AudioInfo, AudioOp, ChannelMessageInfo, DeviceRecord, DiskRecord,
-    DisplayMode, DnsCacheRecord, DnsResult, DriverRecord, GpuAccelFlags, GpuCaps, GpuInfo, GpuOp,
-    HttpGetRequest, KeyCode, KeyEvent, MouseState, NetInfo, NetOp, ObjectType, PingResult,
-    PortPacket, PowerAction, RouteRecord, RtcTime, SecurityOp, SecurityStatus, Signals,
-    StaticNetConfig, StoreEntryInfo, StoreOp, Syscall, SysInfo, TaskInfo, TaskRecord,
-    TcpProbeResult, VmoMapFlags,
+    ArpEntryRecord, AuditRecord, AudioInfo, AudioOp, BtDeviceRecord, BtInfo, ChannelMessageInfo,
+    CpuCaps, CpuFeatFlags, DeviceRecord, DiskRecord, DisplayMode, DnsCacheRecord, DnsResult,
+    DriverRecord, GpuAccelFlags, GpuCaps, GpuInfo, GpuOp, HttpGetRequest, KeyCode, KeyEvent,
+    MouseState, NetInfo, NetOp, ObjectType, PingResult, PortPacket, PowerAction, RouteRecord,
+    RtcTime, SecurityOp, SecurityStatus, SessionInfo, Signals, SntpResult, StaticNetConfig,
+    StoreEntryInfo, StoreOp, Syscall, SysInfo, TaskInfo, TaskRecord, TcpProbeResult,
+    UserCreateRequest, UserOp, UserRecord, UserRole, VmoMapFlags, WifiApRecord,
+    WifiConnectRequest, WifiInfo, BT_DEV_BLE, BT_DEV_CONNECTED, BT_DEV_PAIRED,
 };
 
 /// Standard 4 KiB page size on x86_64.

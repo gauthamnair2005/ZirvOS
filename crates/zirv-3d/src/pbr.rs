@@ -47,14 +47,23 @@ pub fn shade_pbr(
         let smooth = 1.0 - rough;
         let diff_k = 1.0 - metal * 0.65;
 
-        // Hemisphere IBL ambient + subtle metallic sky/horizon reflection bounce
-        let amb_r = 0.22 + (gnd_r + (sky_r - gnd_r) * hemi) * 0.42;
-        let amb_g = 0.22 + (gnd_g + (sky_g - gnd_g) * hemi) * 0.42;
-        let amb_b = 0.26 + (gnd_b + (sky_b - gnd_b) * hemi) * 0.44;
+        // Procedural micro-detail normal relief & ground-contact SSAO approximation
+        let micro_hash = ((pos.x * 3.7 + pos.z * 2.9 + pos.y * 5.1) as i32)
+            .wrapping_mul(1103515245)
+            .wrapping_add(12345);
+        let micro_var = (((micro_hash >> 16) & 0x1F) as f32 - 15.5) * (0.004 * rough);
+        let ground_ao = clamp_f32(0.76 + pos.y * 0.14 + hemi * 0.18, 0.70, 1.0);
+        // Directional soft shadow modulation for downward-facing / back-facing crevices
+        let soft_shadow = if ndotl < 0.08 { 0.80 } else { 0.80 + 0.20 * clamp_f32(ndotl * 2.5, 0.0, 1.0) };
 
-        let sun_r = ((lights.sun_color >> 16) & 0xFF) as f32 * (0.90 / 255.0);
-        let sun_g = ((lights.sun_color >> 8) & 0xFF) as f32 * (0.90 / 255.0);
-        let sun_b = (lights.sun_color & 0xFF) as f32 * (0.90 / 255.0);
+        // Hemisphere IBL ambient + subtle metallic sky/horizon reflection bounce + SSAO
+        let amb_r = (0.22 + (gnd_r + (sky_r - gnd_r) * hemi) * 0.44) * ground_ao + micro_var;
+        let amb_g = (0.22 + (gnd_g + (sky_g - gnd_g) * hemi) * 0.44) * ground_ao + micro_var;
+        let amb_b = (0.26 + (gnd_b + (sky_b - gnd_b) * hemi) * 0.46) * ground_ao + micro_var;
+
+        let sun_r = ((lights.sun_color >> 16) & 0xFF) as f32 * (0.94 / 255.0) * soft_shadow;
+        let sun_g = ((lights.sun_color >> 8) & 0xFF) as f32 * (0.94 / 255.0) * soft_shadow;
+        let sun_b = (lights.sun_color & 0xFF) as f32 * (0.94 / 255.0) * soft_shadow;
 
         // View direction using fast hardware `rsqrtss`
         let vx = cam_pos.x - pos.x;

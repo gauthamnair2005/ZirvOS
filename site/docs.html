@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8"/>
   <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
-  <title>Documentation — ZirvOS</title>
-  <meta name="description" content="Complete searchable documentation for ZirvOS: Getting Started, User Guide, ZirvFS v1.0, ZirvNet v1.0, ZirvShell Reference, Architecture &amp; Syscall ABI, Developer Manual, and Security."/>
+  <title>Documentation — ZirvOS {{FULL}}</title>
+  <meta name="description" content="Complete searchable documentation for ZirvOS {{FULL}}: Getting Started, User Guide, ZirvSDK, ZirvFS v2.0, ZirvNet &amp; Wireless, ZirvShell Reference, Architecture &amp; Syscall ABI, Developer Manual, and Security."/>
   <link rel="icon" type="image/svg+xml" href="favicon.svg"/>
   <link rel="icon" type="image/png" href="favicon.png"/>
   <link rel="stylesheet" href="styles.css"/>
@@ -15,9 +15,12 @@
       <a href="index.html" class="brand">
         <img src="logo.svg" alt="" class="brand-logo" width="28" height="28"/>
         <span>ZirvOS</span>
+        <span class="ver-tag">{{VER}}</span>
+        <span class="beta-badge">{{STAGE}}</span>
       </a>
       <nav class="nav" aria-label="Primary">
         <a href="index.html">Overview</a>
+        <a href="architecture.html">Architecture</a>
         <a href="docs.html" class="active">Docs</a>
         <a href="security.html">Security</a>
         <a href="https://github.com/gauthamnair2005/ZirvOS/wiki" target="_blank" rel="noopener">Wiki</a>
@@ -72,10 +75,11 @@
     <div class="wrap footer-inner">
       <div class="footer-id">
         <img src="logo.svg" alt="" class="brand-logo sm" width="20" height="20"/>
-        <span>ZirvOS Docs · 10 Manuals · Synced from <code>docs/</code> &amp; <code>SECURITY.md</code></span>
+        <span>ZirvOS {{VER}} <span class="beta-badge">{{STAGE}}</span> Docs · 10 Manuals · Synced from <code>docs/</code> &amp; <code>SECURITY.md</code></span>
       </div>
       <div class="footer-links">
         <a href="index.html">Overview</a>
+        <a href="architecture.html">Architecture</a>
         <a href="security.html">Security</a>
         <a href="https://github.com/gauthamnair2005/ZirvOS/wiki">GitHub Wiki</a>
         <a href="https://github.com/gauthamnair2005/ZirvOS/tree/main/docs">Edit on GitHub</a>
@@ -84,6 +88,7 @@
   </footer>
 
   <script src="data/docs-bundle.js"></script>
+  <script src="version.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

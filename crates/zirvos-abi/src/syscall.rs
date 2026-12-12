@@ -149,6 +149,12 @@ pub enum Syscall {
     /// **Zirvium Security & Audit Subsystem** (`SecurityOp`: Status, AuditLog, VerifyRoot, GetEntropy).
     /// args: `(op, arg1, arg2, arg3, arg4)` -> `rdx = result`
     SecurityOp = 98,
+    /// Query runtime-probed CPU, GPU, EDID, Input & Hardware capabilities (`*mut CpuCaps`).
+    /// args: `(out_caps_ptr)`
+    HardwareCaps = 99,
+    /// Multi-User, Session, `admin` Capability Elevation & Input Preference Operations (`UserOp`).
+    /// args: `(op, arg1, arg2, arg3, arg4)` -> `rdx = result`
+    UserOp = 100,
 }
 
 impl Syscall {
@@ -201,6 +207,8 @@ impl Syscall {
             96 => Some(Syscall::GpuOp),
             97 => Some(Syscall::FsOp),
             98 => Some(Syscall::SecurityOp),
+            99 => Some(Syscall::HardwareCaps),
+            100 => Some(Syscall::UserOp),
             _ => None,
         }
     }
@@ -312,6 +320,32 @@ pub enum KeyCode {
     Home = 10,
     End = 11,
     Super = 12,
+    F1 = 13,
+    F2 = 14,
+    F3 = 15,
+    F4 = 16,
+    F5 = 17,
+    F6 = 18,
+    F7 = 19,
+    F8 = 20,
+    F9 = 21,
+    F10 = 22,
+    F11 = 23,
+    F12 = 24,
+    PageUp = 25,
+    PageDown = 26,
+    Insert = 27,
+    PrintScreen = 28,
+    VolumeUp = 29,
+    VolumeDown = 30,
+    VolumeMute = 31,
+    BrightnessUp = 32,
+    BrightnessDown = 33,
+    KbdBacklight = 34,
+    MediaPlayPause = 35,
+    MediaNext = 36,
+    MediaPrev = 37,
+    MediaStop = 38,
 }
 
 /// Structured keyboard / console input event.
@@ -319,7 +353,7 @@ pub enum KeyCode {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct KeyEvent {
     pub code: KeyCode,
-    /// Modifier bitmask: bit 0 = Shift, bit 1 = Ctrl, bit 2 = Alt.
+    /// Modifier bitmask: bit 0 = Shift, bit 1 = Ctrl, bit 2 = Alt, bit 3 = Super.
     pub modifiers: u8,
     /// ASCII byte when `code == KeyCode::Char` (otherwise 0).
     pub ascii: u8,
@@ -329,6 +363,7 @@ impl KeyEvent {
     pub const MOD_SHIFT: u8 = 1 << 0;
     pub const MOD_CTRL: u8 = 1 << 1;
     pub const MOD_ALT: u8 = 1 << 2;
+    pub const MOD_SUPER: u8 = 1 << 3;
 }
 
 /// Unified Mouse / Seamless Tablet pointer snapshot returned by `Syscall::InputReadMouse`.
@@ -770,6 +805,30 @@ pub enum NetOp {
     TcpProbe = 14,
     /// Real HTTP/1.1 GET over a live ZirvNet TCP connection (`a1 = *const HttpGetRequest`) -> `rdx = bytes_read`.
     HttpGet = 15,
+    /// RFC 5905 SNTP UDP `:123` Network Time Sync (`a1 = server_ip_be_or_0`, `a2 = *mut SntpResult`).
+    SntpSync = 16,
+    /// Real TLS 1.3 (`TLS_CHACHA20_POLY1305_SHA256`) HTTPS GET with redirect support (`a1 = *const HttpGetRequest`) -> `rdx = bytes_read`.
+    HttpsGet = 17,
+    /// Query Wi-Fi / 802.11 adapter status (`a1 = *mut WifiInfo`).
+    WifiStatus = 18,
+    /// Scan nearby 802.11 networks (`a1 = *mut WifiApRecord`, `a2 = max`) -> `rdx = count`.
+    WifiScan = 19,
+    /// Connect to an 802.11 WPA2-PSK/Open network (`a1 = *const WifiConnectRequest`).
+    WifiConnect = 20,
+    /// Query Bluetooth HCI adapter status (`a1 = *mut BtInfo`).
+    BtStatus = 21,
+    /// Scan Bluetooth HCI devices (`a1 = *mut BtDeviceRecord`, `a2 = max`) -> `rdx = count`.
+    BtScan = 22,
+    /// Toggle Wi-Fi radio power (`a1 = 0` off, `1` on).
+    WifiPower = 23,
+    /// Disconnect current 802.11 Wi-Fi association (sends Deauth).
+    WifiDisconnect = 24,
+    /// Toggle Bluetooth radio power (`a1 = 0` off, `1` on).
+    BtPower = 25,
+    /// Pair & connect to a Bluetooth device (`a1 = *const [u8; 6]` BD_ADDR).
+    BtConnect = 26,
+    /// Disconnect a Bluetooth device (`a1 = *const [u8; 6]` BD_ADDR).
+    BtDisconnect = 27,
 }
 
 impl NetOp {
@@ -791,6 +850,18 @@ impl NetOp {
             13 => Some(NetOp::SetStatic),
             14 => Some(NetOp::TcpProbe),
             15 => Some(NetOp::HttpGet),
+            16 => Some(NetOp::SntpSync),
+            17 => Some(NetOp::HttpsGet),
+            18 => Some(NetOp::WifiStatus),
+            19 => Some(NetOp::WifiScan),
+            20 => Some(NetOp::WifiConnect),
+            21 => Some(NetOp::BtStatus),
+            22 => Some(NetOp::BtScan),
+            23 => Some(NetOp::WifiPower),
+            24 => Some(NetOp::WifiDisconnect),
+            25 => Some(NetOp::BtPower),
+            26 => Some(NetOp::BtConnect),
+            27 => Some(NetOp::BtDisconnect),
             _ => None,
         }
     }
@@ -1189,6 +1260,447 @@ impl Default for AuditRecord {
             _pad: [0; 2],
             timestamp_ms: 0,
             message: [0; 56],
+        }
+    }
+}
+
+// =============================================================================
+// Runtime-Probed CPU & Platform Capability ABI (Non-Mandatory AVX2 Design!)
+// =============================================================================
+
+/// Runtime-probed CPU ISA & microarchitecture capability bitmask (`CpuCaps::features`).
+pub struct CpuFeatFlags;
+
+impl CpuFeatFlags {
+    pub const SSE2: u64 = 1 << 0;
+    pub const SSE3: u64 = 1 << 1;
+    pub const SSSE3: u64 = 1 << 2;
+    pub const SSE4_1: u64 = 1 << 3;
+    pub const SSE4_2: u64 = 1 << 4;
+    pub const POPCNT: u64 = 1 << 5;
+    pub const CRC32_HW: u64 = 1 << 6;
+    pub const PCLMULQDQ: u64 = 1 << 7;
+    pub const AES_NI: u64 = 1 << 8;
+    pub const SHA_NI: u64 = 1 << 9;
+    pub const F16C: u64 = 1 << 10;
+    pub const AVX: u64 = 1 << 11;
+    pub const FMA3: u64 = 1 << 12;
+    pub const AVX2: u64 = 1 << 13;
+    pub const AVX512F: u64 = 1 << 14;
+    pub const AVX512BW: u64 = 1 << 15;
+    pub const AVX512VL: u64 = 1 << 16;
+    pub const XSAVE: u64 = 1 << 17;
+    pub const OSXSAVE: u64 = 1 << 18;
+    pub const XSAVEOPT: u64 = 1 << 19;
+    pub const ERMS: u64 = 1 << 20;
+    pub const FSRM: u64 = 1 << 21;
+    pub const CLFLUSHOPT: u64 = 1 << 22;
+    pub const CLWB: u64 = 1 << 23;
+    pub const RDRAND: u64 = 1 << 24;
+    pub const RDSEED: u64 = 1 << 25;
+    pub const SMEP: u64 = 1 << 26;
+    pub const SMAP: u64 = 1 << 27;
+    pub const UMIP: u64 = 1 << 28;
+    pub const PCID: u64 = 1 << 29;
+    pub const INVPCID: u64 = 1 << 30;
+    pub const MOVBE: u64 = 1 << 31;
+    pub const BMI1: u64 = 1 << 32;
+    pub const BMI2: u64 = 1 << 33;
+}
+
+/// Runtime-probed CPU, GPU, EDID, Input & Hardware capabilities (`Syscall::HardwareCaps`).
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct CpuCaps {
+    /// Verified CPU feature bitmask (`CpuFeatFlags`). AVX/AVX2/AVX-512 bits are ONLY set
+    /// when BOTH CPUID AND OS `CR4.OSXSAVE` + `XGETBV(0)` (`XCR0`) confirm full OS support.
+    pub features: u64,
+    /// Verified `XCR0` register mask from `xgetbv(0)` (`0` when `OSXSAVE` is unavailable).
+    pub xcr0: u64,
+    /// Active SIMD execution tier: `0`=SSE2, `1`=SSSE3/SSE4.1/4.2, `2`=AVX2+FMA, `3`=AVX-512.
+    pub simd_tier: u8,
+    /// `1` if kernel context switch uses `xsaveopt`, `0` if `fxsave64`.
+    pub xsave_active: u8,
+    /// `1` if SSE4.2 hardware Castagnoli `crc32` instruction accelerates ZirvFS checksums.
+    pub crc32_hw_active: u8,
+    /// `1` if Enhanced REP MOVSB (`ERMS`) accelerates memory copies.
+    pub erms_active: u8,
+    pub cache_line_bytes: u16,
+    pub edid_max_hz: u16,
+    pub edid_width_mm: u16,
+    pub edid_height_mm: u16,
+    pub edid_present: u8,
+    pub wifi_present: u8,
+    pub bt_present: u8,
+    pub nvme_count: u8,
+    /// `0`=None, `1`=PS/2 Std, `2`=PS/2 Synaptics, `3`=PS/2 ELAN, `4`=PS/2 ALPS, `5`=I2C-HID, `6`=USB-HID.
+    pub touchpad_kind: u8,
+    pub _pad0: u8,
+    /// Configurable mouse/touchpad pointer speed in percent (`100` = 1.0x, range `25..=300`).
+    pub pointer_speed_pct: u16,
+    pub l1d_kb: u32,
+    pub l2_kb: u32,
+    pub l3_kb: u32,
+    pub cpu_tier_name: [u8; 32],
+    pub gpu_tier_name: [u8; 32],
+    pub monitor_name: [u8; 32],
+}
+
+impl Default for CpuCaps {
+    fn default() -> Self {
+        Self {
+            features: CpuFeatFlags::SSE2,
+            xcr0: 0,
+            simd_tier: 0,
+            xsave_active: 0,
+            crc32_hw_active: 0,
+            erms_active: 0,
+            cache_line_bytes: 64,
+            edid_max_hz: 60,
+            edid_width_mm: 344,
+            edid_height_mm: 194,
+            edid_present: 0,
+            wifi_present: 0,
+            bt_present: 0,
+            nvme_count: 0,
+            touchpad_kind: 0,
+            _pad0: 0,
+            pointer_speed_pct: 100,
+            l1d_kb: 32,
+            l2_kb: 256,
+            l3_kb: 2048,
+            cpu_tier_name: [0; 32],
+            gpu_tier_name: [0; 32],
+            monitor_name: [0; 32],
+        }
+    }
+}
+
+// =============================================================================
+// Multi-User, Session & `admin` Capability Elevation ABI (`Syscall::UserOp`)
+// =============================================================================
+
+/// User privilege role classification.
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UserRole {
+    Guest = 0,
+    Standard = 1,
+    Admin = 2,
+}
+
+impl UserRole {
+    pub const fn from_u8(v: u8) -> Self {
+        match v {
+            2 => Self::Admin,
+            1 => Self::Standard,
+            _ => Self::Guest,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Guest => "Guest",
+            Self::Standard => "Standard",
+            Self::Admin => "Admin",
+        }
+    }
+}
+
+/// Sub-operations dispatched by `Syscall::UserOp`.
+#[repr(u64)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UserOp {
+    /// Query current active session into `*mut SessionInfo` (`a1`).
+    SessionInfo = 0,
+    /// List configured user accounts into `*mut UserRecord` (`a1`, `a2 = max`) -> `rdx = count`.
+    ListUsers = 1,
+    /// Authenticate and switch active session (`a1 = user_ptr, a2 = user_len, a3 = pass_ptr, a4 = pass_len`).
+    Login = 2,
+    /// Lock current session (or log out if `a1 == 1`).
+    LockOrLogout = 3,
+    /// Authenticate Admin credentials & mint time-bounded `admin` elevation token (`a1=pass_ptr, a2=pass_len, a3=ttl_secs`).
+    ElevateAdmin = 4,
+    /// Immediately drop active `admin` elevation token.
+    DropAdmin = 5,
+    /// Create a new user account (`a1 = *const UserCreateRequest`, requires Admin elevation or Installer mode).
+    CreateUser = 6,
+    /// Delete a user account by name (`a1 = user_ptr, a2 = user_len`, requires Admin elevation).
+    DeleteUser = 7,
+    /// Configure global kernel pointer speed (`a1 = speed_pct`, 25..=300).
+    SetPointerSpeed = 8,
+}
+
+impl UserOp {
+    pub const fn from_u64(v: u64) -> Option<Self> {
+        match v {
+            0 => Some(Self::SessionInfo),
+            1 => Some(Self::ListUsers),
+            2 => Some(Self::Login),
+            3 => Some(Self::LockOrLogout),
+            4 => Some(Self::ElevateAdmin),
+            5 => Some(Self::DropAdmin),
+            6 => Some(Self::CreateUser),
+            7 => Some(Self::DeleteUser),
+            8 => Some(Self::SetPointerSpeed),
+            _ => None,
+        }
+    }
+}
+
+/// Active multi-user session & `admin` elevation telemetry (`UserOp::SessionInfo`).
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct SessionInfo {
+    pub uid: u32,
+    pub role: u8,
+    pub admin_elevated: u8,
+    pub locked: u8,
+    pub user_count: u8,
+    pub elevation_remaining_secs: u32,
+    pub pointer_speed_pct: u16,
+    pub _pad: u16,
+    pub username: [u8; 24],
+    pub display_name: [u8; 32],
+    pub home_path: [u8; 40],
+}
+
+impl Default for SessionInfo {
+    fn default() -> Self {
+        Self {
+            uid: 0,
+            role: UserRole::Guest as u8,
+            admin_elevated: 0,
+            locked: 0,
+            user_count: 1,
+            elevation_remaining_secs: 0,
+            pointer_speed_pct: 100,
+            _pad: 0,
+            username: [0; 24],
+            display_name: [0; 32],
+            home_path: [0; 40],
+        }
+    }
+}
+
+/// Public user account record returned by `UserOp::ListUsers` (never includes password hash).
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct UserRecord {
+    pub uid: u32,
+    pub role: u8,
+    pub has_password: u8,
+    pub _pad: [u8; 2],
+    pub avatar_color: u32,
+    pub username: [u8; 24],
+    pub display_name: [u8; 32],
+    pub home_path: [u8; 40],
+}
+
+impl Default for UserRecord {
+    fn default() -> Self {
+        Self {
+            uid: 0,
+            role: UserRole::Standard as u8,
+            has_password: 0,
+            _pad: [0; 2],
+            avatar_color: 0x2563EB,
+            username: [0; 24],
+            display_name: [0; 32],
+            home_path: [0; 40],
+        }
+    }
+}
+
+/// Request descriptor for `UserOp::CreateUser`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct UserCreateRequest {
+    pub role: u8,
+    pub installer_override: u8,
+    pub _pad: [u8; 2],
+    pub avatar_color: u32,
+    pub username: [u8; 24],
+    pub display_name: [u8; 32],
+    pub password: [u8; 48],
+}
+
+impl Default for UserCreateRequest {
+    fn default() -> Self {
+        Self {
+            role: UserRole::Standard as u8,
+            installer_override: 0,
+            _pad: [0; 2],
+            avatar_color: 0x2563EB,
+            username: [0; 24],
+            display_name: [0; 32],
+            password: [0; 48],
+        }
+    }
+}
+
+// =============================================================================
+// SNTP, Wi-Fi (802.11 / RTL8723DE) & Bluetooth HCI ABI Records (`NetOp`)
+// =============================================================================
+
+/// Result of `NetOp::SntpSync`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SntpResult {
+    pub server_ip: [u8; 4],
+    pub unix_secs: u64,
+    pub rtt_us: u32,
+    pub stratum: u8,
+    pub ok: u8,
+    pub _pad: u16,
+    pub rtc: RtcTime,
+}
+
+/// Wi-Fi hardware & association status (`NetOp::WifiStatus`).
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct WifiInfo {
+    pub present: u8,
+    pub firmware_loaded: u8,
+    pub associated: u8,
+    pub signal_pct: u8,
+    pub vendor_id: u16,
+    pub device_id: u16,
+    pub channel: u8,
+    pub security: u8, // 0=Open, 1=WPA2-PSK, 2=WPA3
+    pub radio_enabled: u8,
+    pub bt_coex_active: u8,
+    pub mac: [u8; 6],
+    pub dma_ready: u8,
+    pub efuse_mac_ok: u8,
+    pub chip_name: [u8; 32],
+    pub ssid: [u8; 32],
+    pub status_note: [u8; 48],
+}
+
+impl Default for WifiInfo {
+    fn default() -> Self {
+        Self {
+            present: 0,
+            firmware_loaded: 0,
+            associated: 0,
+            signal_pct: 0,
+            vendor_id: 0,
+            device_id: 0,
+            channel: 0,
+            security: 0,
+            radio_enabled: 0,
+            bt_coex_active: 0,
+            mac: [0; 6],
+            dma_ready: 0,
+            efuse_mac_ok: 0,
+            chip_name: [0; 32],
+            ssid: [0; 32],
+            status_note: [0; 48],
+        }
+    }
+}
+
+/// One scanned 802.11 access point (`NetOp::WifiScan`).
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct WifiApRecord {
+    pub ssid: [u8; 32],
+    pub bssid: [u8; 6],
+    pub channel: u8,
+    pub signal_pct: u8,
+    pub security: u8,
+    pub _pad: [u8; 3],
+}
+
+impl Default for WifiApRecord {
+    fn default() -> Self {
+        Self {
+            ssid: [0; 32],
+            bssid: [0; 6],
+            channel: 1,
+            signal_pct: 0,
+            security: 1,
+            _pad: [0; 3],
+        }
+    }
+}
+
+/// Association parameters for `NetOp::WifiConnect`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct WifiConnectRequest {
+    pub ssid: [u8; 32],
+    pub passphrase: [u8; 64],
+}
+
+impl Default for WifiConnectRequest {
+    fn default() -> Self {
+        Self {
+            ssid: [0; 32],
+            passphrase: [0; 64],
+        }
+    }
+}
+
+/// USB Bluetooth HCI adapter status (`NetOp::BtStatus`).
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct BtInfo {
+    pub present: u8,
+    pub powered: u8,
+    pub hci_version: u8,
+    pub paired_count: u8,
+    pub vendor_id: u16,
+    pub product_id: u16,
+    pub bd_addr: [u8; 6],
+    pub scanning: u8,
+    pub fw_loaded: u8,
+    pub controller_name: [u8; 32],
+}
+
+impl Default for BtInfo {
+    fn default() -> Self {
+        Self {
+            present: 0,
+            powered: 0,
+            hci_version: 0,
+            paired_count: 0,
+            vendor_id: 0,
+            product_id: 0,
+            bd_addr: [0; 6],
+            scanning: 0,
+            fw_loaded: 0,
+            controller_name: [0; 32],
+        }
+    }
+}
+
+/// Bitflags for `BtDeviceRecord::connected`.
+pub const BT_DEV_CONNECTED: u8 = 1 << 0;
+pub const BT_DEV_PAIRED: u8 = 1 << 1;
+pub const BT_DEV_BLE: u8 = 1 << 2;
+
+/// Discovered Bluetooth device (`NetOp::BtScan`).
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct BtDeviceRecord {
+    pub bd_addr: [u8; 6],
+    pub rssi: i8,
+    /// Bitmask: `BT_DEV_CONNECTED` (1), `BT_DEV_PAIRED` (2), `BT_DEV_BLE` (4).
+    pub connected: u8,
+    pub class_of_dev: u32,
+    pub name: [u8; 32],
+}
+
+impl Default for BtDeviceRecord {
+    fn default() -> Self {
+        Self {
+            bd_addr: [0; 6],
+            rssi: -60,
+            connected: 0,
+            class_of_dev: 0,
+            name: [0; 32],
         }
     }
 }

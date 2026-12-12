@@ -26,7 +26,7 @@ from typing import Any
 REPO_ROOT = Path(__file__).resolve().parent.parent
 REPO_SLUG = os.environ.get("GITHUB_REPOSITORY", "gauthamnair2005/ZirvOS")
 
-SEMVER_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)$")
+SEMVER_RE = re.compile(r"^v?(\d+)\.(\d+)(?:\.(\d+))?(?:-([A-Za-z0-9.]+))?$")
 
 
 def run_git(*args: str, check: bool = False) -> str:
@@ -42,24 +42,38 @@ def run_git(*args: str, check: bool = False) -> str:
     return res.stdout.strip()
 
 
-def read_cargo_version() -> tuple[int, int, int]:
+def read_cargo_version() -> tuple[int, int, int, str]:
     cargo_toml = (REPO_ROOT / "Cargo.toml").read_text(encoding="utf-8")
-    m = re.search(r'(?m)^\s*version\s*=\s*"(\d+)\.(\d+)\.(\d+)"', cargo_toml)
+    m = re.search(r'(?m)^\s*version\s*=\s*"(\d+)\.(\d+)\.(\d+)(?:-([A-Za-z0-9.]+))?"', cargo_toml)
     if not m:
-        return (0, 3, 0)
-    return (int(m.group(1)), int(m.group(2)), int(m.group(3)))
+        return (1, 0, 0, "beta")
+    return (int(m.group(1)), int(m.group(2)), int(m.group(3)), m.group(4) or "")
 
 
-def list_semver_tags() -> list[tuple[tuple[int, int, int], str]]:
+def format_tag(ver: tuple[int, int, int, str]) -> str:
+    maj, minor, patch, pre = ver
+    if pre:
+        if patch == 0 and pre.lower() == "beta":
+            return f"v{maj}.{minor}-beta"
+        return f"v{maj}.{minor}.{patch}-{pre}"
+    return f"v{maj}.{minor}.{patch}"
+
+
+def ver_sort_key(ver: tuple[int, int, int, str]) -> tuple[int, int, int, int, str]:
+    # Pre-releases sort slightly below final release of the same major.minor.patch
+    return (ver[0], ver[1], ver[2], 0 if ver[3] else 1, ver[3])
+
+
+def list_semver_tags() -> list[tuple[tuple[int, int, int, str], str]]:
     raw = run_git("tag", "--list", "v*")
-    tags: list[tuple[tuple[int, int, int], str]] = []
+    tags: list[tuple[tuple[int, int, int, str], str]] = []
     for line in raw.splitlines():
         line = line.strip()
         m = SEMVER_RE.match(line)
         if m:
-            ver = (int(m.group(1)), int(m.group(2)), int(m.group(3)))
-            tags.append((ver, f"v{ver[0]}.{ver[1]}.{ver[2]}"))
-    tags.sort(key=lambda item: item[0], reverse=True)
+            ver = (int(m.group(1)), int(m.group(2)), int(m.group(3) or 0), m.group(4) or "")
+            tags.append((ver, line))
+    tags.sort(key=lambda item: ver_sort_key(item[0]), reverse=True)
     return tags
 
 
@@ -113,40 +127,42 @@ def cmd_next_version(args: argparse.Namespace) -> None:
             skip_release = True
             next_ver = latest_ver
             bump_reason = "no-new-commits"
-        elif cargo_ver > latest_ver and args.bump == "auto":
+        elif ver_sort_key(cargo_ver) > ver_sort_key(latest_ver) and args.bump == "auto":
             next_ver = cargo_ver
             bump_reason = "cargo-toml-bump"
         else:
-            maj, minor, patch = latest_ver
+            maj, minor, patch, pre = latest_ver
             if args.bump == "major":
-                next_ver = (maj + 1, 0, 0)
+                next_ver = (maj + 1, 0, 0, "")
                 bump_reason = "manual-major"
             elif args.bump == "minor":
-                next_ver = (maj, minor + 1, 0)
+                next_ver = (maj, minor + 1, 0, "")
                 bump_reason = "manual-minor"
             elif args.bump == "patch":
-                next_ver = (maj, minor, patch + 1)
+                next_ver = (maj, minor, patch + 1, pre)
                 bump_reason = "manual-patch"
             else:
                 # Auto SemVer bump from commit messages since last tag
                 subjects = "\n".join(c["subject"] for c in commits)
                 all_bodies = run_git("log", f"{latest_tag}..HEAD", "--pretty=%B")
                 if re.search(r"(\[major\]|BREAKING CHANGE|^[a-z]+(\([^)]+\))?!:)", all_bodies, re.M):
-                    next_ver = (maj + 1, 0, 0) if maj >= 1 else (maj, minor + 1, 0)
+                    next_ver = (maj + 1, 0, 0, "") if maj >= 1 else (maj, minor + 1, 0, "")
                     bump_reason = "breaking-change"
                 elif re.search(r"(\[minor\]|^feat(\([^)]+\))?:)", subjects, re.M | re.I):
-                    next_ver = (maj, minor + 1, 0)
+                    next_ver = (maj, minor + 1, 0, pre)
                     bump_reason = "feature-commit"
                 else:
-                    next_ver = (maj, minor, patch + 1)
+                    next_ver = (maj, minor, patch + 1, pre)
                     bump_reason = "code-change-patch"
 
-    next_tag = f"v{next_ver[0]}.{next_ver[1]}.{next_ver[2]}"
+    next_tag = format_tag(next_ver)
+    ver_str = f"{next_ver[0]}.{next_ver[1]}.{next_ver[2]}" + (f"-{next_ver[3]}" if next_ver[3] else "")
     result = {
         "should_release": not skip_release,
         "previous_tag": latest_tag or "",
         "next_tag": next_tag,
-        "version": f"{next_ver[0]}.{next_ver[1]}.{next_ver[2]}",
+        "version": ver_str,
+        "is_prerelease": bool(next_ver[3]),
         "reason": bump_reason,
     }
 
@@ -304,7 +320,16 @@ def cmd_release_notes(args: argparse.Namespace) -> None:
 
 
 def render_telemetry_svg(manifest: dict[str, Any], metrics: dict[str, Any]) -> str:
-    version = html.escape(str(manifest.get("version", "v0.3.0")))
+    raw_ver = str(manifest.get("version", "v1.0-beta"))
+    is_beta = "beta" in raw_ver.lower()
+    base_ver = html.escape(re.sub(r"[- ]?beta.*$", "", raw_ver, flags=re.I) or "v1.0")
+    ver_svg = (
+        f'<text x="16" y="52" class="val" fill="#1D4ED8">{base_ver}</text>'
+        f'<rect x="86" y="32" width="54" height="22" rx="6" fill="#EA580C"/>'
+        f'<text x="113" y="47" text-anchor="middle" font-family="Inter,Segoe UI,sans-serif" font-size="11.5" font-weight="800" letter-spacing="0.8" fill="#FFFFFF">BETA</text>'
+        if is_beta
+        else f'<text x="16" y="52" class="val" fill="#1D4ED8">{html.escape(raw_ver)}</text>'
+    )
     built_date = str(manifest.get("built_at_utc", dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")))[:10]
     bins: dict[str, int] = manifest.get("binaries", {})
     b_ui = int(bins.get("ZIRVUI.ELF", 851480))
@@ -365,7 +390,7 @@ def render_telemetry_svg(manifest: dict[str, Any], metrics: dict[str, Any]) -> s
   <g transform="translate(40, 48)">
     <rect width="246" height="68" rx="9" fill="#F8FAFC" stroke="#E2E8F0"/>
     <text x="16" y="22" class="lbl">LATEST RELEASE</text>
-    <text x="16" y="52" class="val" fill="#1D4ED8">{version}</text>
+    {ver_svg}
   </g>
   <g transform="translate(304, 48)">
     <rect width="246" height="68" rx="9" fill="#F8FAFC" stroke="#E2E8F0"/>
@@ -441,7 +466,7 @@ def cmd_sync_readme(args: argparse.Namespace) -> None:
     else:
         ver = read_cargo_version()
         manifest = {
-            "version": args.tag or f"v{ver[0]}.{ver[1]}.{ver[2]}",
+            "version": args.tag or format_tag(ver),
             "commit": run_git("rev-parse", "--short", "HEAD") or "main",
             "profile": "release",
             "rustc": "rustc stable",
@@ -467,7 +492,7 @@ def cmd_sync_readme(args: argparse.Namespace) -> None:
     # Build live telemetry markdown block
     bins: dict[str, int] = manifest.get("binaries", {})
     total_bytes = int(manifest.get("total_bytes", sum(bins.values())))
-    ver_tag = manifest.get("version", "v0.3.0")
+    ver_tag = manifest.get("version", "v1.0-beta")
     built_at = str(manifest.get("built_at_utc", ""))[:10]
     commit_sha = manifest.get("commit", "main")
 

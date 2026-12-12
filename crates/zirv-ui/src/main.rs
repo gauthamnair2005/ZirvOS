@@ -11,41 +11,54 @@
 #![no_main]
 
 mod apps;
+mod browser_app;
 mod clipboard;
 mod extra_apps;
 mod extra_games;
 mod files_app;
 mod game3d;
 mod games;
+mod installer;
+mod login;
+mod office_app;
+mod run_dialog;
 mod settings_app;
+mod store_updater;
 mod taskmgr;
 mod theft3d;
 
 use apps::{CalcApp, ClockApp, NetUiApp, NotesApp};
+use browser_app::BrowserApp;
 use clipboard::{ClipboardManager, CLIP_MAX_BYTES};
 use extra_apps::{CalendarApp, ConverterApp, PaintApp, SecurityApp};
 use files_app::FilesApp;
 use games::{GameTab, GamesSuite};
-use settings_app::{SettingsTab, SettingsViewData};
+use installer::InstallerApp;
+use login::{LoginEvent, LoginOverlay};
+use office_app::OfficeApp;
+use run_dialog::{eval_simple_math, RunAction, RunDialog};
+use settings_app::{SettingsTab, SettingsViewData, WirelessUiState};
+use store_updater::{StoreApp, StoreOutcome, UpdaterApp};
 use taskmgr::{AppSummary, TaskManagerApp, TaskMgrAction, TaskMgrViewData};
 use core::fmt::Write;
 use core::panic::PanicInfo;
 use zirv_flux::{
-    font_mono_14, font_ui_15, CursorShape, DirtyRect, FluxCompositor, IconId, ThemeMode,
-    ThemePalette, UiStyleSpec, ACCENT_PRESETS, WALLPAPER_PRESETS,
+    font_mono_14, font_ui_15, CursorShape, CursorTheme, DirtyRect, FluxCompositor, FontStyle,
+    IconId, ThemeMode, ThemePalette, UiStyleSpec, ACCENT_PRESETS, WALLPAPER_PRESETS,
 };
 use zirv_sdk::{AppEffect, Rect, Tone, Ui, WidgetId};
 use zirv_shell::{cstr_trim, execute_pipeline, sys, BufWriter, ExecOutcome, History, MAX_LINE};
 use zirvos_abi::{
-    AudioInfo, DeviceRecord, DiskRecord, DisplayMode, DriverRecord, GpuInfo, KeyCode, KeyEvent,
-    MouseState, NetInfo, PowerAction, RtcTime, StoreEntryInfo, SysInfo, TaskRecord,
+    AudioInfo, BtInfo, CpuCaps, DeviceRecord, DiskRecord, DisplayMode, DriverRecord, GpuInfo,
+    KeyCode, KeyEvent, MouseState, NetInfo, PowerAction, RtcTime, SessionInfo, StoreEntryInfo,
+    SysInfo, TaskRecord, WifiInfo,
 };
 
 const TASKBAR_H: i32 = 50;
 const TITLEBAR_H: i32 = 34;
 const TERM_ROWS: usize = 64;
 const TERM_COLS: usize = 104;
-const NUM_APPS: usize = 12;
+const NUM_APPS: usize = 17;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum AppKind {
@@ -61,6 +74,11 @@ enum AppKind {
     Security = 9,
     Calendar = 10,
     Converter = 11,
+    Browser = 12,
+    Office = 13,
+    Store = 14,
+    Updater = 15,
+    Installer = 16,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -113,6 +131,7 @@ enum HoverTarget {
     StartCat(usize),
     StartApp(usize),
     StartQuick(usize),
+    StartLock,
     StartReboot,
     StartShutdown,
     ContextItem(usize),
@@ -133,6 +152,11 @@ enum HoverTarget {
     SecurityWidget(WidgetId),
     CalendarWidget(WidgetId),
     ConverterWidget(WidgetId),
+    BrowserWidget(WidgetId),
+    OfficeWidget(WidgetId),
+    StoreWidget(WidgetId),
+    UpdaterWidget(WidgetId),
+    InstallerWidget(WidgetId),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -921,7 +945,11 @@ impl TerminalApp {
 struct CachedTelemetry {
     sys: SysInfo,
     gpu: GpuInfo,
+    caps: CpuCaps,
     net: NetInfo,
+    wifi: WifiInfo,
+    bt: BtInfo,
+    session: SessionInfo,
     audio: AudioInfo,
     rtc: RtcTime,
     modes: [DisplayMode; 12],
@@ -946,8 +974,20 @@ impl CachedTelemetry {
         if let Ok(g) = sys::gpu_info() {
             self.gpu = g;
         }
+        if let Ok(c) = sys::hardware_caps() {
+            self.caps = c;
+        }
         if let Ok(n) = sys::net_info() {
             self.net = n;
+        }
+        if let Ok(w) = sys::wifi_status() {
+            self.wifi = w;
+        }
+        if let Ok(b) = sys::bt_status() {
+            self.bt = b;
+        }
+        if let Ok(sess) = sys::user_session() {
+            self.session = sess;
         }
         if let Ok(a) = sys::audio_info() {
             self.audio = a;
@@ -977,11 +1017,59 @@ static mut PAINT_APP: PaintApp = PaintApp::new();
 static mut SECURITY_APP: SecurityApp = SecurityApp::new();
 static mut CALENDAR_APP: CalendarApp = CalendarApp::new();
 static mut CONVERTER_APP: ConverterApp = ConverterApp::new();
+static mut BROWSER_APP: BrowserApp = BrowserApp::new();
+static mut OFFICE_APP: OfficeApp = OfficeApp::new();
+static mut STORE_APP: StoreApp = StoreApp::new();
+static mut UPDATER_APP: UpdaterApp = UpdaterApp::new();
+static mut INSTALLER_APP: InstallerApp = InstallerApp::new();
+static mut LOGIN_OVERLAY: LoginOverlay = LoginOverlay::new();
+static mut RUN_DIALOG: RunDialog = RunDialog::new();
 static mut CLIPBOARD: ClipboardManager = ClipboardManager::new();
+static mut WIRELESS_UI: WirelessUiState = WirelessUiState::new();
+
+#[inline]
+fn wireless_ui() -> &'static mut WirelessUiState {
+    unsafe { &mut *core::ptr::addr_of_mut!(WIRELESS_UI) }
+}
 
 #[inline]
 fn clipboard_mgr() -> &'static mut ClipboardManager {
     unsafe { &mut *core::ptr::addr_of_mut!(CLIPBOARD) }
+}
+
+#[inline]
+fn browser_app() -> &'static mut BrowserApp {
+    unsafe { &mut *core::ptr::addr_of_mut!(BROWSER_APP) }
+}
+
+#[inline]
+fn office_app() -> &'static mut OfficeApp {
+    unsafe { &mut *core::ptr::addr_of_mut!(OFFICE_APP) }
+}
+
+#[inline]
+fn store_app() -> &'static mut StoreApp {
+    unsafe { &mut *core::ptr::addr_of_mut!(STORE_APP) }
+}
+
+#[inline]
+fn updater_app() -> &'static mut UpdaterApp {
+    unsafe { &mut *core::ptr::addr_of_mut!(UPDATER_APP) }
+}
+
+#[inline]
+fn installer_app() -> &'static mut InstallerApp {
+    unsafe { &mut *core::ptr::addr_of_mut!(INSTALLER_APP) }
+}
+
+#[inline]
+fn login_overlay() -> &'static mut LoginOverlay {
+    unsafe { &mut *core::ptr::addr_of_mut!(LOGIN_OVERLAY) }
+}
+
+#[inline]
+fn run_dialog() -> &'static mut RunDialog {
+    unsafe { &mut *core::ptr::addr_of_mut!(RUN_DIALOG) }
 }
 
 #[inline]
@@ -1063,6 +1151,31 @@ static mut TELEMETRY: CachedTelemetry = CachedTelemetry {
         shared_mem_mb: 0,
         api_version: 0x0002_0000,
     },
+    caps: CpuCaps {
+        features: zirvos_abi::CpuFeatFlags::SSE2,
+        xcr0: 0,
+        simd_tier: 0,
+        xsave_active: 0,
+        crc32_hw_active: 0,
+        erms_active: 0,
+        cache_line_bytes: 64,
+        edid_max_hz: 60,
+        edid_width_mm: 344,
+        edid_height_mm: 194,
+        edid_present: 0,
+        wifi_present: 0,
+        bt_present: 0,
+        nvme_count: 0,
+        touchpad_kind: 0,
+        _pad0: 0,
+        pointer_speed_pct: 100,
+        l1d_kb: 32,
+        l2_kb: 256,
+        l3_kb: 2048,
+        cpu_tier_name: [0; 32],
+        gpu_tier_name: [0; 32],
+        monitor_name: [0; 32],
+    },
     net: NetInfo {
         present: 0,
         link_up: 0,
@@ -1096,6 +1209,49 @@ static mut TELEMETRY: CachedTelemetry = CachedTelemetry {
         adapter_name: [0; 32],
         driver_name: [0; 16],
         stack_name: [0; 16],
+    },
+    wifi: WifiInfo {
+        present: 0,
+        firmware_loaded: 0,
+        associated: 0,
+        signal_pct: 0,
+        vendor_id: 0,
+        device_id: 0,
+        channel: 0,
+        security: 0,
+        radio_enabled: 0,
+        bt_coex_active: 0,
+        mac: [0; 6],
+        dma_ready: 0,
+        efuse_mac_ok: 0,
+        chip_name: [0; 32],
+        ssid: [0; 32],
+        status_note: [0; 48],
+    },
+    bt: BtInfo {
+        present: 0,
+        powered: 0,
+        hci_version: 0,
+        paired_count: 0,
+        vendor_id: 0,
+        product_id: 0,
+        bd_addr: [0; 6],
+        scanning: 0,
+        fw_loaded: 0,
+        controller_name: [0; 32],
+    },
+    session: SessionInfo {
+        uid: 0,
+        role: 2,
+        admin_elevated: 0,
+        locked: 0,
+        user_count: 3,
+        elevation_remaining_secs: 0,
+        pointer_speed_pct: 100,
+        _pad: 0,
+        username: [0; 24],
+        display_name: [0; 32],
+        home_path: [0; 40],
     },
     audio: AudioInfo {
         present: 0,
@@ -1182,18 +1338,23 @@ static mut TELEMETRY: CachedTelemetry = CachedTelemetry {
 /// Ordered desktop shortcuts & executive Start menu catalog:
 /// `(window_idx, icon, label, subtitle, category [0=Work, 1=System, 2=Create & Play], accent)`.
 const DESKTOP_APPS: [(usize, IconId, &str, &str, u8, u32); NUM_APPS] = [
-    (4, IconId::Notes, "Notes", "Documents & memos", 0, 0xB45309),
+    (12, IconId::Network, "ZirvWeb", "HTML5/CSS/JS browser", 0, 0x2563EB),
+    (13, IconId::Notes, "ZirvOffice", "Write, Sheets & Slides", 0, 0x059669),
     (2, IconId::Storage, "Files", "Browse & back up files", 0, 0x1D4ED8),
+    (14, IconId::Launcher, "App Store", "GitHub .zapp packages", 1, 0x7C3AED),
+    (16, IconId::Storage, "Install OS", "Install ZirvOS to disk", 1, 0x047857),
+    (15, IconId::Reboot, "Updates", "OTA & live RAM updates", 1, 0x0284C7),
+    (3, IconId::Display, "Settings", "Theme, display, audio", 1, 0x1D4ED8),
+    (0, IconId::Terminal, "Terminal", "Command line shell", 1, 0x334155),
+    (4, IconId::Notes, "Notes", "Documents & memos", 0, 0xB45309),
     (5, IconId::Calculator, "Calculator", "Finance & math", 0, 0x0F766E),
+    (1, IconId::SysMon, "Task Manager", "Apps & performance", 1, 0x047857),
+    (9, IconId::Hardware, "Security", "Device safety & privacy", 1, 0x059669),
+    (7, IconId::Games, "Games", "8 built-in titles", 2, 0x475569),
+    (8, IconId::Display, "Paint Studio", "Pixel sketch canvas", 2, 0xEC4899),
     (6, IconId::Clock, "Clock", "World time & timer", 0, 0x334155),
     (10, IconId::Clock, "Calendar", "Date & schedule", 0, 0x4F46E5),
     (11, IconId::Calculator, "Converter", "Data, temp & bases", 0, 0x0891B2),
-    (1, IconId::SysMon, "Task Manager", "Apps & performance", 1, 0x047857),
-    (3, IconId::Display, "Settings", "Theme, display, audio", 1, 0x1D4ED8),
-    (0, IconId::Terminal, "Terminal", "Command line shell", 1, 0x334155),
-    (9, IconId::Hardware, "Security", "Device safety & privacy", 1, 0x059669),
-    (8, IconId::Display, "Paint Studio", "Pixel sketch canvas", 2, 0xEC4899),
-    (7, IconId::Games, "Games", "8 built-in titles", 2, 0x475569),
 ];
 
 /// Short taskbar label per `window_idx` (shown dynamically when open or user-pinned).
@@ -1211,6 +1372,11 @@ fn taskbar_short_label(win_idx: usize) -> &'static str {
         9 => "Security",
         10 => "Calendar",
         11 => "Converter",
+        12 => "ZirvWeb",
+        13 => "ZirvOffice",
+        14 => "App Store",
+        15 => "Updates",
+        16 => "Installer",
         _ => "App",
     }
 }
@@ -1229,9 +1395,14 @@ struct Desktop {
     theme_mode: ThemeMode,
     accent_idx: usize,
     wallpaper_idx: usize,
+    font_style: FontStyle,
+    cursor_theme: CursorTheme,
+    pointer_speed_pct: u16,
     style: UiStyleSpec,
     start_open: bool,
     start_cat: usize, // 0 = All, 1 = Work, 2 = System, 3 = Create & Play
+    start_search: [u8; 32],
+    start_search_len: usize,
     audio_flyout: bool,
     ctx_menu: ContextMenu,
     start_anim: PopupAnim,
@@ -1263,17 +1434,17 @@ const ICON_COL_W: i32 = 106;
 const ICON_ROW_H: i32 = 92;
 const ICON_X0: i32 = 20;
 const ICON_Y0: i32 = 24;
-const START_W: i32 = 672;
-const START_H: i32 = 474;
+const START_W: i32 = 696;
+const START_H: i32 = 524;
 const START_SIDEBAR_W: i32 = 158;
-const START_ROW_H: i32 = 54;
+const START_ROW_H: i32 = 52;
 const FLYOUT_W: i32 = 304;
 const FLYOUT_H: i32 = 176;
 const TOAST_W: i32 = 296;
 const TOAST_H: i32 = 44;
-const LAYOUT_KEY: &str = "desktop.layout.v2";
-const TASKBAR_KEY: &str = "taskbar.cfg.v2";
-const APPEARANCE_KEY: &str = "appearance.cfg.v1";
+const LAYOUT_KEY: &str = "desktop.layout.v3";
+const TASKBAR_KEY: &str = "taskbar.cfg.v3";
+const APPEARANCE_KEY: &str = "appearance.cfg.v2";
 
 fn wallpaper_toast(idx: usize) -> &'static str {
     match idx % WALLPAPER_PRESETS.len() {
@@ -1290,9 +1461,9 @@ fn wallpaper_toast(idx: usize) -> &'static str {
 }
 const START_CATS: [&str; 4] = ["All apps", "Work", "System", "Create & Play"];
 const START_QUICK: [(&str, SettingsTab); 3] = [
+    ("Wi-Fi", SettingsTab::Wifi),
+    ("Bluetooth", SettingsTab::Bluetooth),
     ("Personalize", SettingsTab::Personalize),
-    ("Sound", SettingsTab::Sound),
-    ("Display", SettingsTab::Display),
 ];
 
 #[inline]
@@ -1448,10 +1619,10 @@ impl Desktop {
         let games_h = 544.min(sh - TASKBAR_H - 48);
         let games_x = ((sw - games_w) / 2).max(120);
         let games_y = ((sh - TASKBAR_H - games_h) / 2).max(32);
-        let set_w = 760.min(sw - 180);
-        let set_h = 560.min(sh - TASKBAR_H - 32);
+        let set_w = 800.min(sw - 140);
+        let set_h = 592.min(sh - TASKBAR_H - 28);
         let set_x = ((sw - set_w) / 2).max(120);
-        let set_y = ((sh - TASKBAR_H - set_h) / 2).max(24);
+        let set_y = ((sh - TASKBAR_H - set_h) / 2).max(20);
         let tm_w = 620.min(sw - 120);
         let tm_h = 480.min(sh - TASKBAR_H - 48);
 
@@ -1468,8 +1639,8 @@ impl Desktop {
             windows: [
                 Window::new(AppKind::Terminal, IconId::Terminal, "Terminal", 180, 72, term_w, term_h, 400, 260, 0x334155),
                 Window::new(AppKind::Activity, IconId::SysMon, "Task Manager", 220, 70, tm_w, tm_h, 480, 360, 0x047857),
-                Window::new(AppKind::Files, IconId::Storage, "Files", 200, 90, 720, 460, 520, 340, 0x1D4ED8),
-                Window::new(AppKind::Settings, IconId::Display, "Settings", set_x, set_y, set_w, set_h, 640, 500, 0x1D4ED8),
+                Window::new(AppKind::Files, IconId::Storage, "Files", 140, 64, 880.min(sw - 100), 500.min(sh - TASKBAR_H - 48), 640, 380, 0x1D4ED8),
+                Window::new(AppKind::Settings, IconId::Display, "Settings", set_x, set_y, set_w, set_h, 660, 510, 0x1D4ED8),
                 Window::new(AppKind::Notes, IconId::Notes, "Notes", 240, 110, 456, 396, 340, 280, 0xB45309),
                 Window::new(AppKind::Calculator, IconId::Calculator, "Calculator", 280, 110, 316, 444, 260, 360, 0x0F766E),
                 Window::new(AppKind::Clock, IconId::Clock, "Clock & Stopwatch", ((sw - 380) / 2).max(200), 200, 380, 356, 320, 300, 0x334155),
@@ -1478,8 +1649,13 @@ impl Desktop {
                 Window::new(AppKind::Security, IconId::Hardware, "Security", ((sw - 640) / 2).max(140), 72, 640.min(sw - 120), 468.min(sh - TASKBAR_H - 48), 500, 380, 0x059669),
                 Window::new(AppKind::Calendar, IconId::Clock, "Calendar", ((sw - 432) / 2 + 110).max(180), 94, 432, 428, 360, 340, 0x4F46E5),
                 Window::new(AppKind::Converter, IconId::Calculator, "Unit Converter", ((sw - 476) / 2 + 40).max(180), 136, 476, 342, 380, 290, 0x0891B2),
+                Window::new(AppKind::Browser, IconId::Network, "ZirvWeb Browser", ((sw - 780) / 2).max(90), 54, 780.min(sw - 100), 530.min(sh - TASKBAR_H - 40), 560, 400, 0x2563EB),
+                Window::new(AppKind::Office, IconId::Notes, "ZirvOffice Suite", ((sw - 760) / 2).max(100), 60, 760.min(sw - 100), 520.min(sh - TASKBAR_H - 44), 560, 400, 0x059669),
+                Window::new(AppKind::Store, IconId::Launcher, "ZirvOS App Store", ((sw - 868) / 2).max(80), 44, 868.min(sw - 90), 568.min(sh - TASKBAR_H - 36), 660, 440, 0x7C3AED),
+                Window::new(AppKind::Updater, IconId::Reboot, "System Updates", ((sw - 690) / 2).max(110), 64, 690.min(sw - 110), 494.min(sh - TASKBAR_H - 44), 540, 420, 0x0284C7),
+                Window::new(AppKind::Installer, IconId::Storage, "Install ZirvOS", ((sw - 660) / 2).max(130), 76, 660.min(sw - 120), 480.min(sh - TASKBAR_H - 50), 520, 380, 0x047857),
             ],
-            z_order: [0, 1, 2, 4, 5, 6, 8, 9, 10, 11, 3, 7],
+            z_order: [0, 1, 2, 4, 5, 6, 8, 9, 10, 11, 12, 13, 14, 15, 16, 3, 7],
             icon_grid,
             pinned_apps: [false; NUM_APPS],
             taskbar_order,
@@ -1488,9 +1664,14 @@ impl Desktop {
             theme_mode: ThemeMode::Light,
             accent_idx: 0,
             wallpaper_idx: 0,
+            font_style: FontStyle::UiSans,
+            cursor_theme: CursorTheme::CrystalLight,
+            pointer_speed_pct: 100,
             style: UiStyleSpec::default_crystal(),
             start_open: false,
             start_cat: 0,
+            start_search: [0; 32],
+            start_search_len: 0,
             audio_flyout: false,
             ctx_menu: ContextMenu::closed(),
             start_anim: PopupAnim::hidden(),
@@ -1587,6 +1768,7 @@ impl Desktop {
         let now = sys::clock_monotonic();
         let dur = self.style.anim_popup_ms * 1_000_000;
         self.start_open = open;
+        self.start_search_len = 0;
         if open {
             self.kbd_start_idx = Some(0);
             self.start_anim.start_open(now, dur);
@@ -1598,7 +1780,7 @@ impl Desktop {
 
     fn start_focus_count(&self) -> usize {
         let (_, n) = self.start_filtered();
-        n + START_CATS.len() + START_QUICK.len() + 2
+        n.min(12) + START_CATS.len() + START_QUICK.len() + 3
     }
 
     fn start_focus_target(&self) -> Option<HoverTarget> {
@@ -1606,7 +1788,8 @@ impl Desktop {
             return None;
         }
         let idx = self.kbd_start_idx?;
-        let (_, n) = self.start_filtered();
+        let (_, raw_n) = self.start_filtered();
+        let n = raw_n.min(12);
         if idx < n {
             Some(HoverTarget::StartApp(idx))
         } else if idx < n + START_CATS.len() {
@@ -1614,6 +1797,8 @@ impl Desktop {
         } else if idx < n + START_CATS.len() + START_QUICK.len() {
             Some(HoverTarget::StartQuick(idx - n - START_CATS.len()))
         } else if idx == n + START_CATS.len() + START_QUICK.len() {
+            Some(HoverTarget::StartLock)
+        } else if idx == n + START_CATS.len() + START_QUICK.len() + 1 {
             Some(HoverTarget::StartReboot)
         } else {
             Some(HoverTarget::StartShutdown)
@@ -1708,6 +1893,8 @@ impl Desktop {
             self.theme_mode = loaded.default_mode;
             self.accent_idx = loaded.default_accent % ACCENT_PRESETS.len();
             self.wallpaper_idx = loaded.default_wallpaper % WALLPAPER_PRESETS.len();
+            self.font_style = loaded.default_font;
+            self.cursor_theme = loaded.default_cursor;
         }
     }
 
@@ -1717,12 +1904,20 @@ impl Desktop {
             theme_mode: self.theme_mode,
             accent_idx: self.accent_idx,
             wallpaper_idx: self.wallpaper_idx,
+            font_style: self.font_style,
+            cursor_theme: self.cursor_theme,
+            pointer_speed_pct: self.pointer_speed_pct,
             style: self.style,
             sys: &tel.sys,
             gpu: &tel.gpu,
+            caps: &tel.caps,
             audio: &tel.audio,
             net: &tel.net,
+            wifi: &tel.wifi,
+            bt: &tel.bt,
+            session: &tel.session,
             net_ui,
+            wireless: wireless_ui(),
             modes: &tel.modes,
             mode_count: tel.mode_count,
             disks: &tel.disks,
@@ -1796,6 +1991,8 @@ impl Desktop {
             self.win_anim[win_idx].start_open(sys::clock_monotonic(), dur);
             if win_idx == 9 {
                 security_app().refresh();
+            } else if win_idx == 16 {
+                installer_app().refresh();
             }
         }
     }
@@ -2018,6 +2215,8 @@ impl Desktop {
             if self.theme_mode == ThemeMode::Light { 1u8 } else { 0u8 },
             (self.accent_idx % ACCENT_PRESETS.len()) as u8,
             (self.wallpaper_idx % WALLPAPER_PRESETS.len()) as u8,
+            self.font_style as u8,
+            self.cursor_theme as u8,
         ];
         let _ = sys::store_write(APPEARANCE_KEY, &b);
     }
@@ -2067,12 +2266,16 @@ impl Desktop {
             }
         }
 
-        let mut ap = [0u8; 3];
+        let mut ap = [0u8; 5];
         if let Ok(n) = sys::store_read(APPEARANCE_KEY, &mut ap) {
             if n >= 3 {
                 self.theme_mode = if ap[0] == 0 { ThemeMode::Dark } else { ThemeMode::Light };
                 self.accent_idx = (ap[1] as usize) % ACCENT_PRESETS.len();
                 self.wallpaper_idx = (ap[2] as usize) % WALLPAPER_PRESETS.len();
+            }
+            if n >= 5 {
+                self.font_style = FontStyle::from_index(ap[3] as usize);
+                self.cursor_theme = CursorTheme::from_index(ap[4] as usize);
             }
         }
     }
@@ -2090,11 +2293,42 @@ impl Desktop {
         DirtyRect::new(sw - FLYOUT_W - 12, sh - TASKBAR_H - FLYOUT_H - 10, FLYOUT_W, FLYOUT_H)
     }
 
+    fn start_search_str(&self) -> &str {
+        core::str::from_utf8(&self.start_search[..self.start_search_len]).unwrap_or("")
+    }
+
+    fn contains_ci(hay: &str, needle: &str) -> bool {
+        let hb = hay.as_bytes();
+        let nb = needle.as_bytes();
+        if nb.is_empty() {
+            return true;
+        }
+        if nb.len() > hb.len() {
+            return false;
+        }
+        for i in 0..=(hb.len() - nb.len()) {
+            let mut ok = true;
+            for k in 0..nb.len() {
+                if hb[i + k].to_ascii_lowercase() != nb[k].to_ascii_lowercase() {
+                    ok = false;
+                    break;
+                }
+            }
+            if ok {
+                return true;
+            }
+        }
+        false
+    }
+
     fn start_filtered(&self) -> ([usize; NUM_APPS], usize) {
         let mut out = [0usize; NUM_APPS];
         let mut n = 0usize;
+        let q = self.start_search_str().trim();
         for (slot, app) in DESKTOP_APPS.iter().enumerate() {
-            if self.start_cat == 0 || app.4 as usize + 1 == self.start_cat {
+            let cat_ok = !q.is_empty() || self.start_cat == 0 || app.4 as usize + 1 == self.start_cat;
+            let q_ok = q.is_empty() || Self::contains_ci(app.2, q) || Self::contains_ci(app.3, q);
+            if cat_ok && q_ok {
                 out[n] = slot;
                 n += 1;
             }
@@ -2114,21 +2348,26 @@ impl Desktop {
                 return HoverTarget::StartQuick(i);
             }
         }
-        let (_, n) = self.start_filtered();
+        let (_, raw_n) = self.start_filtered();
+        let n = raw_n.min(12);
         let lx = sm.x0 + START_SIDEBAR_W + 12;
         let lw = START_W - START_SIDEBAR_W - 24;
         let gap = 10;
         let col_w = (lw - gap) / 2;
+        let grid_y0 = sm.y0 + 100;
         for r in 0..n {
             let col = (r % 2) as i32;
             let row = (r / 2) as i32;
             let rx = lx + col * (col_w + gap);
-            let ry = sm.y0 + 60 + row * START_ROW_H;
+            let ry = grid_y0 + row * START_ROW_H;
             if pt_in(px, py, rx, ry, col_w, START_ROW_H - 6) {
                 return HoverTarget::StartApp(r);
             }
         }
         let fy = sm.y1 - 50;
+        if pt_in(px, py, sm.x1 - 384, fy, 96, 34) {
+            return HoverTarget::StartLock;
+        }
         if pt_in(px, py, sm.x1 - 280, fy, 128, 34) {
             return HoverTarget::StartReboot;
         }
@@ -2338,6 +2577,31 @@ impl Desktop {
                         return HoverTarget::ConverterWidget(id);
                     }
                 }
+                AppKind::Browser => {
+                    if let Some(id) = browser_app().hit_test(&self.style, rect, px, py) {
+                        return HoverTarget::BrowserWidget(id);
+                    }
+                }
+                AppKind::Office => {
+                    if let Some(id) = office_app().hit_test(&self.style, rect, px, py) {
+                        return HoverTarget::OfficeWidget(id);
+                    }
+                }
+                AppKind::Store => {
+                    if let Some(id) = store_app().hit_test(&self.style, rect, px, py) {
+                        return HoverTarget::StoreWidget(id);
+                    }
+                }
+                AppKind::Updater => {
+                    if let Some(id) = updater_app().hit_test(&self.style, rect, px, py) {
+                        return HoverTarget::UpdaterWidget(id);
+                    }
+                }
+                AppKind::Installer => {
+                    if let Some(id) = installer_app().hit_test(&self.style, rect, px, py) {
+                        return HoverTarget::InstallerWidget(id);
+                    }
+                }
                 AppKind::Terminal => {}
             }
             return HoverTarget::None;
@@ -2374,6 +2638,7 @@ impl Desktop {
             HoverTarget::StartCat(_)
             | HoverTarget::StartApp(_)
             | HoverTarget::StartQuick(_)
+            | HoverTarget::StartLock
             | HoverTarget::StartReboot
             | HoverTarget::StartShutdown => self.start_menu_rect(sh).expand(12),
             HoverTarget::ContextItem(_) => self.ctx_menu.rect(),
@@ -2397,6 +2662,11 @@ impl Desktop {
             HoverTarget::SecurityWidget(_) => self.windows[9].bounds_with_shadow(),
             HoverTarget::CalendarWidget(_) => self.windows[10].bounds_with_shadow(),
             HoverTarget::ConverterWidget(_) => self.windows[11].bounds_with_shadow(),
+            HoverTarget::BrowserWidget(_) => self.windows[12].bounds_with_shadow(),
+            HoverTarget::OfficeWidget(_) => self.windows[13].bounds_with_shadow(),
+            HoverTarget::StoreWidget(_) => self.windows[14].bounds_with_shadow(),
+            HoverTarget::UpdaterWidget(_) => self.windows[15].bounds_with_shadow(),
+            HoverTarget::InstallerWidget(_) => self.windows[16].bounds_with_shadow(),
         }
     }
 
@@ -2626,17 +2896,31 @@ impl Desktop {
         tel: &mut CachedTelemetry,
     ) -> bool {
         match v {
-            0..=5 => {
+            0..=8 => {
                 self.settings_tab = match v {
                     0 => SettingsTab::Personalize,
                     1 => SettingsTab::Display,
                     2 => SettingsTab::Sound,
-                    3 => SettingsTab::Network,
-                    4 => SettingsTab::Devices,
+                    3 => SettingsTab::Wifi,
+                    4 => SettingsTab::Bluetooth,
+                    5 => SettingsTab::Network,
+                    6 => SettingsTab::Devices,
+                    7 => SettingsTab::Users,
                     _ => SettingsTab::About,
                 };
+                if self.settings_tab != SettingsTab::Wifi {
+                    wireless_ui().active_field = 0;
+                }
                 if self.settings_tab == SettingsTab::Sound {
                     refresh_audio(tel);
+                } else if self.settings_tab == SettingsTab::Wifi {
+                    if let Ok(w) = sys::wifi_status() {
+                        tel.wifi = w;
+                    }
+                } else if self.settings_tab == SettingsTab::Bluetooth {
+                    if let Ok(b) = sys::bt_status() {
+                        tel.bt = b;
+                    }
                 }
                 false
             }
@@ -2661,6 +2945,58 @@ impl Desktop {
                 self.wallpaper_idx = (v - settings_app::ID_WALLPAPER_BASE) % WALLPAPER_PRESETS.len();
                 self.save_appearance();
                 self.show_toast(wallpaper_toast(self.wallpaper_idx), self.tone_color(Tone::Accent));
+                true
+            }
+            120..=123 => {
+                self.font_style = FontStyle::from_index(v - settings_app::ID_FONT_BASE);
+                self.save_appearance();
+                self.show_toast("UI font updated", self.tone_color(Tone::Accent));
+                true
+            }
+            130..=133 => {
+                self.cursor_theme = CursorTheme::from_index(v - settings_app::ID_CURSOR_BASE);
+                self.save_appearance();
+                self.show_toast("Cursor theme updated", self.tone_color(Tone::Positive));
+                true
+            }
+            140..=144 => {
+                let pct = settings_app::PTR_SPEED_OPTS[v - settings_app::ID_PTR_SPEED_BASE];
+                if let Ok(applied) = sys::set_pointer_speed(pct) {
+                    self.pointer_speed_pct = applied;
+                } else {
+                    self.pointer_speed_pct = pct;
+                }
+                self.show_toast("Pointer speed updated", self.tone_color(Tone::Accent));
+                false
+            }
+            settings_app::ID_USER_ADMIN_TOGGLE => {
+                if tel.session.admin_elevated != 0 {
+                    let _ = sys::user_drop_admin();
+                    tel.refresh();
+                    self.show_toast("Dropped admin elevation", self.tone_color(Tone::Caution));
+                } else if sys::user_elevate_admin("zirv", 300).is_ok() {
+                    tel.refresh();
+                    self.show_toast("Scoped 'admin' elevation active (5 min)", self.tone_color(Tone::Positive));
+                } else {
+                    self.show_toast("Use 'admin auth <pw>' in Terminal", self.tone_color(Tone::Caution));
+                }
+                false
+            }
+            settings_app::ID_USER_LOCK => {
+                login_overlay().lock();
+                true
+            }
+            settings_app::ID_OPEN_INSTALLER => {
+                installer_app().refresh();
+                self.raise_window(16);
+                true
+            }
+            settings_app::ID_OPEN_UPDATER => {
+                self.raise_window(15);
+                true
+            }
+            settings_app::ID_OPEN_STORE => {
+                self.raise_window(14);
                 true
             }
             settings_app::ID_GLASS_TOGGLE => {
@@ -2728,6 +3064,92 @@ impl Desktop {
                 }
                 false
             }
+            92 => {
+                // Network Time Sync (SNTP UDP :123)
+                let ok = sys::net_sntp_sync([216, 239, 35, 0])
+                    .map(|r| r.ok != 0)
+                    .unwrap_or(false)
+                    || sys::net_sntp_sync([129, 6, 15, 28])
+                        .map(|r| r.ok != 0)
+                        .unwrap_or(false);
+                tel.refresh();
+                if ok {
+                    self.show_toast("Clock synchronized via SNTP!", self.tone_color(Tone::Positive));
+                } else {
+                    self.show_toast("SNTP sync needs active internet", self.tone_color(Tone::Caution));
+                }
+                false
+            }
+            settings_app::ID_WIFI_POWER => {
+                let (msg, tone) = wireless_ui().toggle_wifi_power(&mut tel.wifi);
+                self.show_toast(msg, self.tone_color(tone));
+                false
+            }
+            settings_app::ID_WIFI_SCAN => {
+                let (msg, tone) = wireless_ui().scan_wifi(&mut tel.wifi);
+                self.show_toast(msg, self.tone_color(tone));
+                false
+            }
+            settings_app::ID_WIFI_DISCONNECT => {
+                let (msg, tone) = wireless_ui().disconnect_wifi(&mut tel.wifi);
+                self.show_toast(msg, self.tone_color(tone));
+                false
+            }
+            settings_app::ID_WIFI_FIELD_SSID => {
+                wireless_ui().active_field = 1;
+                false
+            }
+            settings_app::ID_WIFI_FIELD_PASS => {
+                wireless_ui().active_field = 2;
+                false
+            }
+            settings_app::ID_WIFI_TOGGLE_PASS => {
+                let ws = wireless_ui();
+                ws.show_password = !ws.show_password;
+                false
+            }
+            settings_app::ID_WIFI_CONNECT => {
+                let (msg, tone) = wireless_ui().connect_wifi(&mut tel.wifi, &mut tel.net);
+                self.show_toast(msg, self.tone_color(tone));
+                false
+            }
+            170..=185 => {
+                wireless_ui().select_ap(v - settings_app::ID_WIFI_AP_BASE);
+                false
+            }
+            settings_app::ID_BT_POWER => {
+                let (msg, tone) = wireless_ui().toggle_bt_power(&mut tel.bt);
+                self.show_toast(msg, self.tone_color(tone));
+                false
+            }
+            settings_app::ID_BT_SCAN => {
+                let (msg, tone) = wireless_ui().scan_bt(&mut tel.bt);
+                self.show_toast(msg, self.tone_color(tone));
+                false
+            }
+            settings_app::ID_BT_REFRESH => {
+                let (msg, tone) = wireless_ui().refresh_bt_status(&mut tel.bt);
+                self.show_toast(msg, self.tone_color(tone));
+                false
+            }
+            settings_app::ID_BT_CONNECT => {
+                let (msg, tone) = wireless_ui().connect_bt_selected(&mut tel.bt);
+                self.show_toast(msg, self.tone_color(tone));
+                false
+            }
+            settings_app::ID_BT_DISCONNECT => {
+                let (msg, tone) = wireless_ui().disconnect_bt_selected(&mut tel.bt);
+                self.show_toast(msg, self.tone_color(tone));
+                false
+            }
+            200..=215 => {
+                let idx = v - settings_app::ID_BT_DEV_BASE;
+                let ws = wireless_ui();
+                if idx < ws.bt_count {
+                    ws.selected_bt = Some(idx);
+                }
+                false
+            }
             _ => false,
         }
     }
@@ -2775,6 +3197,11 @@ impl Desktop {
             AppKind::Security => Ui::collect_focusables(&self.style, rect, |ui| security_app().view(ui)),
             AppKind::Calendar => Ui::collect_focusables(&self.style, rect, |ui| calendar_app().view(&tel.rtc, ui)),
             AppKind::Converter => Ui::collect_focusables(&self.style, rect, |ui| converter_app().view(ui)),
+            AppKind::Browser => Ui::collect_focusables(&self.style, rect, |ui| browser_app().view(ui)),
+            AppKind::Office => Ui::collect_focusables(&self.style, rect, |ui| office_app().view(ui)),
+            AppKind::Store => Ui::collect_focusables(&self.style, rect, |ui| store_app().view(ui)),
+            AppKind::Updater => Ui::collect_focusables(&self.style, rect, |ui| updater_app().view_with_mode(ui, tel.sys.live_media_mode != 0)),
+            AppKind::Installer => Ui::collect_focusables(&self.style, rect, |ui| installer_app().view(ui)),
             _ => ([WidgetId(0); 64], 0),
         }
     }
@@ -2881,6 +3308,37 @@ impl Desktop {
             AppKind::Converter => {
                 converter_app().handle_action(id);
             }
+            AppKind::Browser => {
+                let eff = browser_app().handle_action(id);
+                d = d.union(self.apply_app_effect(eff, sw, sh));
+            }
+            AppKind::Office => {
+                let eff = office_app().handle_action(id);
+                d = d.union(self.apply_app_effect(eff, sw, sh));
+            }
+            AppKind::Store => {
+                match store_app().handle_action(id) {
+                    StoreOutcome::Effect(eff) => {
+                        d = d.union(self.apply_app_effect(eff, sw, sh));
+                    }
+                    StoreOutcome::LaunchWindow(w, eff) => {
+                        self.raise_window(w);
+                        d = d
+                            .union(self.windows[w].bounds_with_shadow().expand(26))
+                            .union(self.apply_app_effect(eff, sw, sh))
+                            .union(tb_rect);
+                    }
+                }
+            }
+            AppKind::Updater => {
+                let eff = updater_app().handle_action(id, tel.sys.live_media_mode != 0);
+                d = d.union(self.apply_app_effect(eff, sw, sh));
+            }
+            AppKind::Installer => {
+                let eff = installer_app().handle_action(id);
+                tel.refresh();
+                d = d.union(self.apply_app_effect(eff, sw, sh));
+            }
             _ => {}
         }
         d
@@ -2912,6 +3370,49 @@ impl Desktop {
 
         self.mouse = ms;
         self.prev_buttons = ms.buttons;
+
+        // Top-priority full-screen Lock / Login Screen overlay
+        if login_overlay().locked {
+            match login_overlay().handle_mouse(ms.x, ms.y, left_down, sw, sh) {
+                LoginEvent::Unlocked(msg) => {
+                    tel.refresh();
+                    self.show_toast(msg, self.tone_color(Tone::Positive));
+                    return MouseAction::Damage(DirtyRect::full(sw, sh));
+                }
+                LoginEvent::Power(act) => return MouseAction::Power(act),
+                LoginEvent::Redraw => return MouseAction::Damage(DirtyRect::full(sw, sh)),
+                LoginEvent::None => return if moved { MouseAction::CursorOnly } else { MouseAction::None },
+            }
+        }
+
+        // Floating Run Dialog overlay (Super+R / Alt+F2)
+        if run_dialog().open {
+            let rr = run_dialog().rect(sw, sh, TASKBAR_H).expand(24);
+            match run_dialog().handle_mouse(ms.x, ms.y, left_down, sw, sh, TASKBAR_H) {
+                RunAction::Close => return MouseAction::Damage(rr),
+                RunAction::Redraw => return MouseAction::Damage(rr),
+                RunAction::LaunchApp(w) => {
+                    self.raise_window(w);
+                    return MouseAction::Damage(DirtyRect::full(sw, sh));
+                }
+                RunAction::OpenUrl(buf, n) => {
+                    let s = core::str::from_utf8(&buf[..n]).unwrap_or("zirv://home");
+                    browser_app().navigate(s, true);
+                    self.raise_window(12);
+                    return MouseAction::Damage(DirtyRect::full(sw, sh));
+                }
+                RunAction::RunShell(buf, n) => {
+                    let s = core::str::from_utf8(&buf[..n]).unwrap_or("");
+                    term.input_len = 0;
+                    let _ = term.paste_text(s);
+                    let _ = term.handle_key(KeyEvent { code: KeyCode::Enter, ascii: b'\n', modifiers: 0 });
+                    self.raise_window(0);
+                    tel.refresh();
+                    return MouseAction::Damage(DirtyRect::full(sw, sh));
+                }
+                RunAction::None => return if moved { MouseAction::CursorOnly } else { MouseAction::None },
+            }
+        }
 
         let tb_y = sh - TASKBAR_H;
         let tb_rect = DirtyRect::new(0, tb_y, sw, TASKBAR_H);
@@ -3311,6 +3812,11 @@ impl Desktop {
                             self.hover = self.hit_test_hover(px, py, sw, sh, notes, calc, net_ui, clock, games, taskmgr, tel);
                             return MouseAction::Damage(full);
                         }
+                        HoverTarget::StartLock => {
+                            self.set_start_open(false);
+                            login_overlay().lock();
+                            return MouseAction::Damage(full);
+                        }
                         HoverTarget::StartReboot => return MouseAction::Power(PowerAction::Reboot),
                         HoverTarget::StartShutdown => return MouseAction::Power(PowerAction::Shutdown),
                         _ => {}
@@ -3354,7 +3860,12 @@ impl Desktop {
                         );
                     }
                     HoverTarget::TaskbarNet => {
-                        self.settings_tab = SettingsTab::Network;
+                        let eth_online = tel.net.present != 0 && tel.net.link_up != 0 && tel.net.ip != [0; 4];
+                        self.settings_tab = if tel.wifi.present != 0 && !eth_online {
+                            SettingsTab::Wifi
+                        } else {
+                            SettingsTab::Network
+                        };
                         self.raise_window(3);
                         return MouseAction::Damage(full);
                     }
@@ -3551,6 +4062,51 @@ impl Desktop {
                             let rect = Rect::new(bx, by, bw, bh);
                             if let Some(id) = converter_app().hit_test(&self.style, rect, px, py) {
                                 converter_app().handle_action(id);
+                            }
+                        }
+                        AppKind::Browser => {
+                            let rect = Rect::new(bx, by, bw, bh);
+                            if let Some(id) = browser_app().hit_test(&self.style, rect, px, py) {
+                                let eff = browser_app().handle_action(id);
+                                damage = damage.union(self.apply_app_effect(eff, sw, sh));
+                            }
+                        }
+                        AppKind::Office => {
+                            let rect = Rect::new(bx, by, bw, bh);
+                            if let Some(id) = office_app().hit_test(&self.style, rect, px, py) {
+                                let eff = office_app().handle_action(id);
+                                damage = damage.union(self.apply_app_effect(eff, sw, sh));
+                            }
+                        }
+                        AppKind::Store => {
+                            let rect = Rect::new(bx, by, bw, bh);
+                            if let Some(id) = store_app().hit_test(&self.style, rect, px, py) {
+                                match store_app().handle_action(id) {
+                                    StoreOutcome::Effect(eff) => {
+                                        damage = damage.union(self.apply_app_effect(eff, sw, sh));
+                                    }
+                                    StoreOutcome::LaunchWindow(w, eff) => {
+                                        self.raise_window(w);
+                                        damage = damage
+                                            .union(self.windows[w].bounds_with_shadow().expand(26))
+                                            .union(self.apply_app_effect(eff, sw, sh));
+                                    }
+                                }
+                            }
+                        }
+                        AppKind::Updater => {
+                            let rect = Rect::new(bx, by, bw, bh);
+                            if let Some(id) = updater_app().hit_test(&self.style, rect, px, py) {
+                                let eff = updater_app().handle_action(id, tel.sys.live_media_mode != 0);
+                                damage = damage.union(self.apply_app_effect(eff, sw, sh));
+                            }
+                        }
+                        AppKind::Installer => {
+                            let rect = Rect::new(bx, by, bw, bh);
+                            if let Some(id) = installer_app().hit_test(&self.style, rect, px, py) {
+                                let eff = installer_app().handle_action(id);
+                                tel.refresh();
+                                damage = damage.union(self.apply_app_effect(eff, sw, sh));
                             }
                         }
                         _ => {}
@@ -3767,6 +4323,13 @@ impl Desktop {
         let tb_y = sh - TASKBAR_H;
         let pal = comp.palette();
 
+        // Full-screen Lock / Login Screen overlay takes over rendering cleanly
+        if login_overlay().locked {
+            login_overlay().render(comp, &tel.rtc);
+            comp.commit_frame(clip, self.mouse.x, self.mouse.y);
+            return;
+        }
+
         let (drag_slot, ghost) = match self.drag {
             DragState::DesktopIcon { slot, ox, oy, moved: true, .. } => {
                 (slot, Some((self.mouse.x - ox, self.mouse.y - oy)))
@@ -3982,6 +4545,53 @@ impl Desktop {
                     let kf = if is_focused { self.kbd_widget[idx] } else { None };
                     Ui::render_with_focus(comp, rect, hb, kf, |ui| converter_app().view(ui));
                 }
+                AppKind::Browser => {
+                    let hb = match self.hover {
+                        HoverTarget::BrowserWidget(id) => Some(id),
+                        _ => None,
+                    };
+                    let rect = Rect::new(bx, by, bw, bh);
+                    let kf = if is_focused { self.kbd_widget[idx] } else { None };
+                    Ui::render_with_focus(comp, rect, hb, kf, |ui| browser_app().view(ui));
+                }
+                AppKind::Office => {
+                    let hb = match self.hover {
+                        HoverTarget::OfficeWidget(id) => Some(id),
+                        _ => None,
+                    };
+                    let rect = Rect::new(bx, by, bw, bh);
+                    let kf = if is_focused { self.kbd_widget[idx] } else { None };
+                    Ui::render_with_focus(comp, rect, hb, kf, |ui| office_app().view(ui));
+                }
+                AppKind::Store => {
+                    let hb = match self.hover {
+                        HoverTarget::StoreWidget(id) => Some(id),
+                        _ => None,
+                    };
+                    let rect = Rect::new(bx, by, bw, bh);
+                    let kf = if is_focused { self.kbd_widget[idx] } else { None };
+                    Ui::render_with_focus(comp, rect, hb, kf, |ui| store_app().view(ui));
+                }
+                AppKind::Updater => {
+                    let hb = match self.hover {
+                        HoverTarget::UpdaterWidget(id) => Some(id),
+                        _ => None,
+                    };
+                    let rect = Rect::new(bx, by, bw, bh);
+                    let kf = if is_focused { self.kbd_widget[idx] } else { None };
+                    Ui::render_with_focus(comp, rect, hb, kf, |ui| {
+                        updater_app().view_with_mode(ui, tel.sys.live_media_mode != 0)
+                    });
+                }
+                AppKind::Installer => {
+                    let hb = match self.hover {
+                        HoverTarget::InstallerWidget(id) => Some(id),
+                        _ => None,
+                    };
+                    let rect = Rect::new(bx, by, bw, bh);
+                    let kf = if is_focused { self.kbd_widget[idx] } else { None };
+                    Ui::render_with_focus(comp, rect, hb, kf, |ui| installer_app().view(ui));
+                }
             }
         }
 
@@ -4006,6 +4616,11 @@ impl Desktop {
         // 5B. Floating Crystal Glass Clipboard Manager popup (Alt+V)
         if clipboard_mgr().open {
             clipboard_mgr().render(comp, clip, sw, sh, TASKBAR_H);
+        }
+
+        // 5C. Floating Crystal Glass Run Dialog (Super+R / Alt+F2)
+        if run_dialog().open {
+            run_dialog().render(comp, clip, sw, sh, TASKBAR_H);
         }
 
         // 6. Floating Crystal Glass notification toast
@@ -4123,23 +4738,25 @@ impl Desktop {
             return;
         }
 
-        // Header (ZirvOS Faceted Prism Emblem + dynamic white title glow + live counter)
+        // Header (ZirvOS Faceted Prism Emblem + v1.0 + orange BETA pill + live counter)
+        let title_str = "ZirvOS v1.0";
+        let zw = font_ui_15().measure_str(title_str);
         if comp.is_transparent() {
             let hdr_clip = DirtyRect::new(sm.x0 + 2, sm.y0 + 2, sm.width() - 4, 44);
-            let zw = font_ui_15().measure_str("ZirvOS");
             comp.draw_title_glow(sm.x0 + 48, sm.y0 + 16, zw, 16, hdr_clip, p, true);
         }
         comp.draw_zirvos_mark(sm.x0 + 16, sm.y0 + 12, 24, pal.accent, false);
         comp.draw_ui(
             sm.x0 + 48,
             sm.y0 + 16,
-            "ZirvOS",
+            title_str,
             if comp.is_transparent() { 0x0B1220 } else { pal.text_primary },
         );
+        comp.draw_beta_badge(sm.x0 + 48 + zw + 8, sm.y0 + 14);
         let open_n = self.windows.iter().filter(|w| w.open).count();
         let mut hb = [0u8; 40];
         let mut hw = BufWriter::new(&mut hb);
-        let _ = write!(hw, "{} running  |  12 apps", open_n);
+        let _ = write!(hw, "{} running  |  {} apps", open_n, NUM_APPS);
         if let Ok(s) = core::str::from_utf8(hw.as_bytes()) {
             let tw = font_ui_15().measure_str(s);
             comp.draw_ui(sm.x1 - 18 - tw, sm.y0 + 16, s, pal.text_muted);
@@ -4197,18 +4814,56 @@ impl Desktop {
             comp.draw_ui(x + 14, y + 6, label, if hov { pal.text_primary } else { pal.text_secondary });
         }
 
-        // Compact 2-column Crystal Glass App Grid (all 12 apps fit cleanly!)
-        let (list, n) = self.start_filtered();
+        // Instant Search Bar (#26) + live math evaluator above the 2-column App Grid
+        let (list, raw_n) = self.start_filtered();
+        let n = raw_n.min(12);
         let lx = sm.x0 + START_SIDEBAR_W + 12;
         let lw = START_W - START_SIDEBAR_W - 24;
+        let sb_y = sm.y0 + 58;
+        comp.fill_rounded_rect_r(lx, sb_y, lw, 32, 7, pal.well_bg, if comp.is_transparent() { 196 } else { 245 });
+        comp.stroke_rounded_rect_r(
+            lx,
+            sb_y,
+            lw,
+            32,
+            7,
+            if self.start_search_len > 0 { pal.accent } else { pal.divider },
+            if self.start_search_len > 0 { 225 } else { 175 },
+        );
+        let q = self.start_search_str();
+        if q.is_empty() {
+            comp.draw_ui_clipped(lx + 12, sb_y + 7, lx + lw - 12, "Type to search apps or calculate (e.g. 12*8)...", pal.text_muted);
+        } else {
+            let mut qb = [0u8; 40];
+            let mut qw = BufWriter::new(&mut qb);
+            let _ = write!(qw, "Search: {}_", q);
+            comp.draw_ui_clipped(
+                lx + 12,
+                sb_y + 7,
+                lx + lw - 92,
+                core::str::from_utf8(qw.as_bytes()).unwrap_or(q),
+                pal.text_primary,
+            );
+            if let Some(val) = eval_simple_math(q) {
+                let mut mb = [0u8; 32];
+                let mut mw = BufWriter::new(&mut mb);
+                let _ = write!(mw, "= {}", val);
+                let ms = core::str::from_utf8(mw.as_bytes()).unwrap_or("");
+                let mw_px = font_ui_15().measure_str(ms);
+                comp.draw_ui(lx + lw - mw_px - 10, sb_y + 7, ms, pal.positive);
+            }
+        }
+
+        // Compact 2-column Crystal Glass App Grid (up to 12 matched apps visible cleanly!)
         let gap = 10;
         let col_w = (lw - gap) / 2;
+        let grid_y0 = sm.y0 + 100;
         for (r, &slot) in list.iter().take(n).enumerate() {
             let (w_idx, icon, label, sub, _cat, col) = DESKTOP_APPS[slot];
             let c = (r % 2) as i32;
             let row = (r / 2) as i32;
             let rx = lx + c * (col_w + gap);
-            let ry = sm.y0 + 60 + row * START_ROW_H;
+            let ry = grid_y0 + row * START_ROW_H;
             let kbd_f = kbd_t == Some(HoverTarget::StartApp(r));
             let hov = self.start_open && (self.hover == HoverTarget::StartApp(r) || kbd_f);
             let running = self.windows[w_idx].open;
@@ -4246,29 +4901,42 @@ impl Desktop {
             }
             let icol = if pal.is_light { col } else { zirv_flux::blend_rgb_fast(col, 0xE2E8F0, 100) };
             if comp.is_transparent() {
-                comp.fill_rounded_rect_r(rx + 8, ry + 8, 32, 32, 8, 0x050A14, if pal.is_light { 34 } else { 76 });
-                comp.fill_rounded_rect_r(rx + 10, ry + 9, 28, 11, 5, 0xFFFFFF, 32);
-                comp.fill_rect_alpha(rx + 14, ry + 9, 20, 1, 0xFFFFFF, 120);
-                comp.stroke_rounded_rect_r(rx + 8, ry + 8, 32, 32, 8, if hov { icol } else { 0xFFFFFF }, if hov { 185 } else { 95 });
+                comp.fill_rounded_rect_r(rx + 8, ry + 7, 32, 32, 8, 0x050A14, if pal.is_light { 34 } else { 76 });
+                comp.fill_rounded_rect_r(rx + 10, ry + 8, 28, 11, 5, 0xFFFFFF, 32);
+                comp.fill_rect_alpha(rx + 14, ry + 8, 20, 1, 0xFFFFFF, 120);
+                comp.stroke_rounded_rect_r(rx + 8, ry + 7, 32, 32, 8, if hov { icol } else { 0xFFFFFF }, if hov { 185 } else { 95 });
             } else {
                 let ibg = if pal.is_light { 0xFFFFFF } else { 0x1E2534 };
-                comp.fill_rounded_rect_r(rx + 8, ry + 8, 32, 32, 8, ibg, 235);
-                comp.stroke_rounded_rect_r(rx + 8, ry + 8, 32, 32, 8, if hov { icol } else { pal.divider }, 165);
+                comp.fill_rounded_rect_r(rx + 8, ry + 7, 32, 32, 8, ibg, 235);
+                comp.stroke_rounded_rect_r(rx + 8, ry + 7, 32, 32, 8, if hov { icol } else { pal.divider }, 165);
             }
-            comp.draw_icon_18(icon, rx + 15, ry + 15, icol);
-            comp.draw_ui_clipped(rx + 48, ry + 6, rx + col_w - 18, label, pal.text_primary);
-            comp.draw_ui_clipped(rx + 48, ry + 24, rx + col_w - 10, sub, pal.text_muted);
+            comp.draw_icon_18(icon, rx + 15, ry + 14, icol);
+            comp.draw_ui_clipped(rx + 48, ry + 5, rx + col_w - 18, label, pal.text_primary);
+            comp.draw_ui_clipped(rx + 48, ry + 23, rx + col_w - 10, sub, pal.text_muted);
             if running {
                 comp.fill_circle_aa(rx + col_w - 11, ry + 14, 4, col, 245);
             } else if self.pinned_apps[w_idx] {
                 comp.fill_circle_aa(rx + col_w - 11, ry + 14, 3, pal.text_muted, 200);
             }
         }
+        if n == 0 {
+            comp.draw_ui(lx + 12, grid_y0 + 18, "No matching apps found.", pal.text_muted);
+        }
 
-        // Footer
+        // Footer (Shortcuts + Lock + Restart + Shut down)
         let fy = sm.y1 - 50;
         comp.fill_rect_alpha(sm.x0 + 1, sm.y1 - 58, sm.width() - 2, 1, 0xFFFFFF, 62);
-        comp.draw_ui_clipped(sm.x0 + 18, fy + 8, sm.x1 - 292, "Tab / Arrows + Enter  |  Alt+L theme", pal.text_muted);
+        comp.draw_ui_clipped(sm.x0 + 18, fy + 8, sm.x1 - 392, "Super+R Run  |  Super+L Lock", pal.text_muted);
+
+        let l_kbd = kbd_t == Some(HoverTarget::StartLock);
+        let l_hov = self.start_open && (self.hover == HoverTarget::StartLock || l_kbd);
+        comp.draw_clear_glass_button(sm.x1 - 384, fy, 96, 34, pal.btn_base, pal.accent, false, l_hov);
+        if l_kbd {
+            comp.stroke_rounded_rect_r(sm.x1 - 386, fy - 2, 100, 38, 8, pal.accent, 245);
+        }
+        comp.draw_icon_18(IconId::Hardware, sm.x1 - 374, fy + 8, pal.text_secondary);
+        comp.draw_ui(sm.x1 - 350, fy + 8, "Lock", pal.text_primary);
+
         let r_kbd = kbd_t == Some(HoverTarget::StartReboot);
         let r_hov = self.start_open && (self.hover == HoverTarget::StartReboot || r_kbd);
         comp.draw_clear_glass_button(sm.x1 - 280, fy, 128, 34, pal.btn_base, pal.accent, false, r_hov);
@@ -4478,9 +5146,11 @@ impl Desktop {
             tel.audio.volume_pct,
         );
 
-        let net_online = tel.net.present != 0 && tel.net.link_up != 0 && tel.net.ip != [0; 4];
+        let net_online = (tel.net.present != 0 && tel.net.link_up != 0 && tel.net.ip != [0; 4])
+            || (tel.wifi.present != 0 && tel.wifi.associated != 0);
         let net_hov = self.hover == HoverTarget::TaskbarNet;
-        let net_act = self.windows[3].is_visible() && self.settings_tab == SettingsTab::Network;
+        let net_act = self.windows[3].is_visible()
+            && matches!(self.settings_tab, SettingsTab::Network | SettingsTab::Wifi | SettingsTab::Bluetooth);
         if net_hov || net_act {
             comp.draw_clear_glass_button(sw - 248, tb_y + 8, 40, 34, pal.btn_base, pal.accent, net_act, net_hov);
         }
@@ -4615,7 +5285,7 @@ pub extern "sysv64" fn _start(_arg: u64) -> ! {
     tel.refresh();
 
     let term = unsafe { &mut *core::ptr::addr_of_mut!(TERMINAL) };
-    term.push_line("ZirvOS Terminal");
+    term.push_line("ZirvOS v1.0 Beta Terminal");
     term.push_line("Type 'help' or 'ping 10.0.2.2' to get started.");
 
     let notes = unsafe { &mut *core::ptr::addr_of_mut!(NOTES) };
@@ -4630,6 +5300,11 @@ pub extern "sysv64" fn _start(_arg: u64) -> ! {
     paint_app().init_canvas();
     security_app().refresh();
     calendar_app().sync_rtc(&tel.rtc);
+    browser_app().init_home();
+    office_app().init_defaults();
+    installer_app().refresh();
+    login_overlay().refresh_users();
+    zirv_3d::set_cpu_caps_flags(tel.caps.features);
 
     let mut comp = if tel.gpu.width > 0 && tel.gpu.height > 0 {
         let _ = sys::fb_takeover(true);
@@ -4643,9 +5318,10 @@ pub extern "sysv64" fn _start(_arg: u64) -> ! {
     let mut desktop = Desktop::new(sw, sh);
     desktop.reload_theme_file(true);
     desktop.load_persisted();
+    desktop.pointer_speed_pct = tel.caps.pointer_speed_pct.clamp(25, 300);
 
     sys::write_str("\n==================================================================\n");
-    sys::write_str("  ZirvUI v0.7 + ZirvFlux + ZirvSDK Centralized UI Engine Online\n");
+    sys::write_str("  ZirvOS v1.0 Beta | ZirvUI + ZirvFlux + ZirvSDK Engine Online\n");
     if desktop.style.loaded_from_file {
         sys::write_str("  UI Governance: /etc/ui/theme.conf LOADED (Crystal Glass)\n");
     } else {
@@ -4658,6 +5334,8 @@ pub extern "sysv64" fn _start(_arg: u64) -> ! {
         c.set_style(desktop.style);
         let _ = c.set_theme(desktop.theme_mode, desktop.accent_idx);
         let _ = c.set_wallpaper(desktop.wallpaper_idx);
+        let _ = c.set_font_style(desktop.font_style);
+        let _ = c.set_cursor_theme(desktop.cursor_theme);
         run_welcome_splash(c);
         desktop.render_region(c, DirtyRect::full(sw, sh), term, notes, calc, net_ui, clock, games, taskmgr, tel);
     }
@@ -4695,6 +5373,123 @@ pub extern "sysv64" fn _start(_arg: u64) -> ! {
         while let Ok(ev) = sys::console_read_key(false) {
             active_input = true;
             let tb_rect = DirtyRect::new(0, sh - TASKBAR_H, sw, TASKBAR_H);
+
+            // 0. Lock / Login Screen intercepts all keyboard input
+            if login_overlay().locked {
+                match login_overlay().handle_key(ev) {
+                    LoginEvent::Unlocked(msg) => {
+                        tel.refresh();
+                        desktop.show_toast(msg, desktop.tone_color(Tone::Positive));
+                        damage = DirtyRect::full(sw, sh);
+                    }
+                    LoginEvent::Power(act) => run_power_transition(&mut comp, act),
+                    LoginEvent::Redraw => damage = DirtyRect::full(sw, sh),
+                    LoginEvent::None => {}
+                }
+                continue;
+            }
+
+            // 1. Floating Run Dialog intercepts keyboard input when open
+            if run_dialog().open {
+                let rr = run_dialog().rect(sw, sh, TASKBAR_H).expand(24);
+                match run_dialog().handle_key(ev) {
+                    RunAction::Close | RunAction::Redraw => damage = damage.union(rr),
+                    RunAction::LaunchApp(w) => {
+                        desktop.raise_window(w);
+                        damage = DirtyRect::full(sw, sh);
+                    }
+                    RunAction::OpenUrl(buf, n) => {
+                        let s = core::str::from_utf8(&buf[..n]).unwrap_or("zirv://home");
+                        browser_app().navigate(s, true);
+                        desktop.raise_window(12);
+                        damage = DirtyRect::full(sw, sh);
+                    }
+                    RunAction::RunShell(buf, n) => {
+                        let s = core::str::from_utf8(&buf[..n]).unwrap_or("");
+                        term.input_len = 0;
+                        let _ = term.paste_text(s);
+                        let _ = term.handle_key(KeyEvent { code: KeyCode::Enter, ascii: b'\n', modifiers: 0 });
+                        desktop.raise_window(0);
+                        tel.refresh();
+                        damage = DirtyRect::full(sw, sh);
+                    }
+                    RunAction::None => {}
+                }
+                continue;
+            }
+
+            // 2. OEM Laptop Function & Media Keys (#29)
+            if matches!(
+                ev.code,
+                KeyCode::VolumeUp
+                    | KeyCode::VolumeDown
+                    | KeyCode::VolumeMute
+                    | KeyCode::BrightnessUp
+                    | KeyCode::BrightnessDown
+                    | KeyCode::KbdBacklight
+            ) {
+                match ev.code {
+                    KeyCode::VolumeUp => {
+                        audio_nudge_volume(tel, 10);
+                        desktop.show_toast("Volume +10%", desktop.tone_color(Tone::Accent));
+                    }
+                    KeyCode::VolumeDown => {
+                        audio_nudge_volume(tel, -10);
+                        desktop.show_toast("Volume -10%", desktop.tone_color(Tone::Accent));
+                    }
+                    KeyCode::VolumeMute => {
+                        audio_toggle_mute(tel);
+                        desktop.show_toast(
+                            if tel.audio.muted != 0 { "Audio Muted" } else { "Audio Unmuted" },
+                            desktop.tone_color(Tone::Accent),
+                        );
+                    }
+                    KeyCode::BrightnessUp => {
+                        let next = (tel.gpu.brightness_pct + 10).min(100);
+                        let _ = sys::display_set_mode(0, 0, 0, 0, next as u32);
+                        tel.refresh();
+                        desktop.show_toast("Brightness Increased", desktop.tone_color(Tone::Positive));
+                    }
+                    KeyCode::BrightnessDown => {
+                        let next = tel.gpu.brightness_pct.saturating_sub(10).max(20);
+                        let _ = sys::display_set_mode(0, 0, 0, 0, next as u32);
+                        tel.refresh();
+                        desktop.show_toast("Brightness Decreased", desktop.tone_color(Tone::Positive));
+                    }
+                    KeyCode::KbdBacklight => {
+                        desktop.show_toast("Keyboard Backlight Toggled", desktop.tone_color(Tone::Info));
+                    }
+                    _ => {}
+                }
+                damage = damage.union(tb_rect).union(desktop.toast_rect(sw, sh).expand(26));
+                continue;
+            }
+
+            // 3. Global Super+L (Lock Screen) and Super+R / Alt+F2 (Run Dialog)
+            if ev.code == KeyCode::Char
+                && (ev.modifiers & KeyEvent::MOD_SUPER) != 0
+                && (ev.ascii == b'l' || ev.ascii == b'L')
+            {
+                if desktop.start_open {
+                    desktop.set_start_open(false);
+                }
+                login_overlay().lock();
+                damage = DirtyRect::full(sw, sh);
+                continue;
+            }
+            if (ev.code == KeyCode::Char
+                && (ev.modifiers & KeyEvent::MOD_SUPER) != 0
+                && (ev.ascii == b'r' || ev.ascii == b'R'))
+                || (ev.code == KeyCode::F2 && (ev.modifiers & KeyEvent::MOD_ALT) != 0)
+            {
+                if desktop.start_open {
+                    desktop.set_start_open(false);
+                }
+                run_dialog().open_fresh();
+                damage = DirtyRect::full(sw, sh);
+                continue;
+            }
+
             if ev.code == KeyCode::Super {
                 if desktop.ctx_menu.open {
                     damage = damage.union(desktop.ctx_menu.rect());
@@ -4772,9 +5567,13 @@ pub extern "sysv64" fn _start(_arg: u64) -> ! {
                             if let Some(fi) = desktop.top_visible_window() {
                                 let pasted = match fi {
                                     0 => term.paste_text(txt),
+                                    3 if desktop.settings_tab == SettingsTab::Wifi => {
+                                        wireless_ui().paste_text(txt)
+                                    }
                                     4 => notes.paste_text(txt),
                                     5 => calc.paste_text(txt),
                                     11 => converter_app().paste_text(txt),
+                                    13 => office_app().paste_text(txt),
                                     _ => false,
                                 };
                                 if pasted {
@@ -4821,6 +5620,7 @@ pub extern "sysv64" fn _start(_arg: u64) -> ! {
                                     let s = core::str::from_utf8(&tmp[..n]).unwrap_or("");
                                     clipboard_mgr().copy(s)
                                 }
+                                13 => clipboard_mgr().copy(office_app().copy_text()),
                                 _ => false,
                             };
                             if copied {
@@ -4848,9 +5648,13 @@ pub extern "sysv64" fn _start(_arg: u64) -> ! {
                             if !txt.is_empty() {
                                 let pasted = match fi {
                                     0 => term.paste_text(txt),
+                                    3 if desktop.settings_tab == SettingsTab::Wifi => {
+                                        wireless_ui().paste_text(txt)
+                                    }
                                     4 => notes.paste_text(txt),
                                     5 => calc.paste_text(txt),
                                     11 => converter_app().paste_text(txt),
+                                    13 => office_app().paste_text(txt),
                                     _ => false,
                                 };
                                 if pasted {
@@ -5031,9 +5835,10 @@ pub extern "sysv64" fn _start(_arg: u64) -> ! {
                         .union(tb_rect);
                 }
             } else if desktop.start_open {
-                // Full keyboard navigation inside Start Menu (Tab / Shift+Tab / Arrows / Enter / Space)
+                // Full keyboard navigation + Instant Search (#26) inside Start Menu
                 let rev = (ev.modifiers & KeyEvent::MOD_SHIFT) != 0;
-                let (_, app_cnt) = desktop.start_filtered();
+                let (_, raw_cnt) = desktop.start_filtered();
+                let app_cnt = raw_cnt.min(12);
                 let cur_idx = desktop.kbd_start_idx.unwrap_or(0);
                 let sm_dmg = desktop.start_menu_rect(sh).expand(28).union(tb_rect);
                 match ev.code {
@@ -5059,6 +5864,13 @@ pub extern "sysv64" fn _start(_arg: u64) -> ! {
                         desktop.step_start_focus(step);
                         damage = damage.union(sm_dmg);
                     }
+                    KeyCode::Backspace => {
+                        if desktop.start_search_len > 0 {
+                            desktop.start_search_len -= 1;
+                            desktop.kbd_start_idx = Some(0);
+                            damage = damage.union(sm_dmg);
+                        }
+                    }
                     KeyCode::Enter => {
                         if let Some(target) = desktop.start_focus_target() {
                             match target {
@@ -5072,6 +5884,8 @@ pub extern "sysv64" fn _start(_arg: u64) -> ! {
                                             files_app().refresh();
                                         } else if w_idx == 9 {
                                             security_app().refresh();
+                                        } else if w_idx == 16 {
+                                            installer_app().refresh();
                                         }
                                         desktop.raise_window(w_idx);
                                         damage = damage
@@ -5095,6 +5909,11 @@ pub extern "sysv64" fn _start(_arg: u64) -> ! {
                                         .union(sm_dmg)
                                         .union(desktop.windows[3].bounds_with_shadow().expand(26));
                                 }
+                                HoverTarget::StartLock => {
+                                    desktop.set_start_open(false);
+                                    login_overlay().lock();
+                                    damage = DirtyRect::full(sw, sh);
+                                }
                                 HoverTarget::StartReboot => {
                                     run_power_transition(&mut comp, PowerAction::Reboot);
                                 }
@@ -5105,45 +5924,26 @@ pub extern "sysv64" fn _start(_arg: u64) -> ! {
                             }
                         }
                     }
-                    KeyCode::Char if ev.ascii == b' ' => {
-                        if let Some(target) = desktop.start_focus_target() {
-                            match target {
-                                HoverTarget::StartApp(r) => {
+                    KeyCode::Char if (ev.modifiers & (KeyEvent::MOD_CTRL | KeyEvent::MOD_ALT | KeyEvent::MOD_SUPER)) == 0 => {
+                        if (0x20..=0x7E).contains(&ev.ascii) {
+                            if ev.ascii == b' ' && desktop.start_search_len == 0 {
+                                // Space on empty search activates focused Start Menu item
+                                if let Some(HoverTarget::StartApp(r)) = desktop.start_focus_target() {
                                     let (list, n) = desktop.start_filtered();
                                     if r < n {
                                         let w_idx = DESKTOP_APPS[list[r]].0;
                                         desktop.set_start_open(false);
-                                        if w_idx == 2 {
-                                            files_app().refresh();
-                                        } else if w_idx == 9 {
-                                            security_app().refresh();
-                                        }
                                         desktop.raise_window(w_idx);
                                         damage = damage
                                             .union(sm_dmg)
                                             .union(desktop.windows[w_idx].bounds_with_shadow().expand(26));
                                     }
                                 }
-                                HoverTarget::StartCat(c) => {
-                                    desktop.start_cat = c;
-                                    desktop.kbd_start_idx = Some(0);
-                                    damage = damage.union(sm_dmg);
-                                }
-                                HoverTarget::StartQuick(q) => {
-                                    desktop.set_start_open(false);
-                                    desktop.settings_tab = START_QUICK[q].1;
-                                    desktop.raise_window(3);
-                                    damage = damage
-                                        .union(sm_dmg)
-                                        .union(desktop.windows[3].bounds_with_shadow().expand(26));
-                                }
-                                HoverTarget::StartReboot => {
-                                    run_power_transition(&mut comp, PowerAction::Reboot);
-                                }
-                                HoverTarget::StartShutdown => {
-                                    run_power_transition(&mut comp, PowerAction::Shutdown);
-                                }
-                                _ => {}
+                            } else if desktop.start_search_len < desktop.start_search.len() {
+                                desktop.start_search[desktop.start_search_len] = ev.ascii;
+                                desktop.start_search_len += 1;
+                                desktop.kbd_start_idx = Some(0);
+                                damage = damage.union(sm_dmg);
                             }
                         }
                     }
@@ -5172,6 +5972,8 @@ pub extern "sysv64" fn _start(_arg: u64) -> ! {
                                 files_app().refresh();
                             } else if w_idx == 9 {
                                 security_app().refresh();
+                            } else if w_idx == 16 {
+                                installer_app().refresh();
                             }
                             desktop.raise_window(w_idx);
                             damage = damage
@@ -5181,7 +5983,23 @@ pub extern "sysv64" fn _start(_arg: u64) -> ! {
                     }
                     _ => {}
                 }
-            } else if ev.code == KeyCode::Tab && desktop.windows[desktop.focused].is_visible() {
+            } else if desktop.focused == 3
+                && desktop.windows[3].is_visible()
+                && desktop.settings_tab == SettingsTab::Wifi
+                && wireless_ui().is_typing()
+            {
+                let (changed, toast) = wireless_ui().handle_key(ev, &mut tel.wifi, &mut tel.net);
+                if let Some((msg, tone)) = toast {
+                    desktop.show_toast(msg, desktop.tone_color(tone));
+                    damage = damage.union(desktop.toast_rect(sw, sh).expand(26));
+                }
+                if changed {
+                    damage = damage.union(desktop.windows[3].bounds_with_shadow());
+                }
+            } else if ev.code == KeyCode::Tab
+                && desktop.windows[desktop.focused].is_visible()
+                && desktop.focused != 16
+            {
                 // Universal ZirvSDK Tab / Shift+Tab focus cycling inside ANY focused app window!
                 let fi = desktop.focused;
                 let rev = (ev.modifiers & KeyEvent::MOD_SHIFT) != 0;
@@ -5190,16 +6008,20 @@ pub extern "sysv64" fn _start(_arg: u64) -> ! {
                 }
             } else if (ev.code == KeyCode::Enter || (ev.code == KeyCode::Char && ev.ascii == b' '))
                 && desktop.windows[desktop.focused].is_visible()
-                && !matches!(desktop.focused, 0 | 4 | 7)
+                && !matches!(desktop.focused, 0 | 4 | 7 | 12 | 13 | 16)
                 && desktop.kbd_widget[desktop.focused].is_some()
             {
-                // Activate keyboard-focused ZirvSDK widget (Settings, Task Manager, Files, Security, Clock, Calendar, Paint, Calc, Converter)
+                // Activate keyboard-focused ZirvSDK widget
                 let fi = desktop.focused;
                 if let Some(wid) = desktop.kbd_widget[fi] {
                     let act_dmg = desktop.activate_window_widget(
                         fi, wid, sw, sh, notes, calc, net_ui, clock, games, taskmgr, tel,
                     );
                     damage = damage.union(act_dmg);
+                }
+            } else if desktop.focused == 2 && desktop.windows[2].is_visible() {
+                if files_app().handle_key(ev) {
+                    damage = damage.union(desktop.windows[2].bounds_with_shadow());
                 }
             } else if desktop.focused == 4 && desktop.windows[4].is_visible() {
                 if notes.handle_key(ev) {
@@ -5212,6 +6034,22 @@ pub extern "sysv64" fn _start(_arg: u64) -> ! {
             } else if desktop.focused == 11 && desktop.windows[11].is_visible() {
                 if converter_app().handle_key(ev) {
                     damage = damage.union(desktop.windows[11].bounds_with_shadow());
+                }
+            } else if desktop.focused == 12 && desktop.windows[12].is_visible() {
+                if browser_app().handle_key(ev) {
+                    damage = damage.union(desktop.windows[12].bounds_with_shadow());
+                }
+            } else if desktop.focused == 13 && desktop.windows[13].is_visible() {
+                if office_app().handle_key(ev) {
+                    damage = damage.union(desktop.windows[13].bounds_with_shadow());
+                }
+            } else if desktop.focused == 14 && desktop.windows[14].is_visible() {
+                if store_app().handle_key(ev) {
+                    damage = damage.union(desktop.windows[14].bounds_with_shadow());
+                }
+            } else if desktop.focused == 16 && desktop.windows[16].is_visible() {
+                if installer_app().handle_key(ev) {
+                    damage = damage.union(desktop.windows[16].bounds_with_shadow());
                 }
             } else if desktop.focused == 7 && desktop.windows[7].is_visible() {
                 let gw = desktop.windows[7].w - 28;
@@ -5244,7 +6082,7 @@ pub extern "sysv64" fn _start(_arg: u64) -> ! {
             damage = DirtyRect::full(sw, sh);
         }
 
-        // Sync live centralized UI style, theme mode, accent color, wallpaper, cursor & transparency
+        // Sync live centralized UI style, theme mode, accent color, wallpaper, font, cursor & transparency
         if let Some(ref mut c) = comp {
             if *c.style() != desktop.style {
                 c.set_style(desktop.style);
@@ -5254,6 +6092,12 @@ pub extern "sysv64" fn _start(_arg: u64) -> ! {
                 damage = DirtyRect::full(sw, sh);
             }
             if c.set_wallpaper(desktop.wallpaper_idx) {
+                damage = DirtyRect::full(sw, sh);
+            }
+            if c.set_font_style(desktop.font_style) {
+                damage = DirtyRect::full(sw, sh);
+            }
+            if c.set_cursor_theme(desktop.cursor_theme) {
                 damage = DirtyRect::full(sw, sh);
             }
             if c.set_cursor_shape(desktop.cursor_shape()) && damage.is_empty() && !desktop.has_active_animations() {
@@ -5298,6 +6142,16 @@ pub extern "sysv64" fn _start(_arg: u64) -> ! {
             damage = damage.union(desktop.windows[6].bounds_with_shadow());
         }
 
+        // Live 30 FPS funky App Store & OTA Updater animations (zero CPU cost when closed/minimized)
+        let store_anim = desktop.windows[14].is_visible();
+        if store_anim && store_app().tick(now) {
+            damage = damage.union(desktop.windows[14].bounds_with_shadow());
+        }
+        let upd_anim = desktop.windows[15].is_visible();
+        if upd_anim && updater_app().tick(now) {
+            damage = damage.union(desktop.windows[15].bounds_with_shadow());
+        }
+
         if now.saturating_sub(last_refresh_ns) >= 1_000_000_000 {
             last_refresh_ns = now;
             tel.refresh();
@@ -5313,6 +6167,9 @@ pub extern "sysv64" fn _start(_arg: u64) -> ! {
                 }
             }
             damage = damage.union(DirtyRect::new(0, sh - TASKBAR_H, sw, TASKBAR_H));
+            if login_overlay().locked {
+                damage = DirtyRect::full(sw, sh);
+            }
             for &idx in &[1usize, 3, 6, 9, 10] {
                 if desktop.windows[idx].is_visible() {
                     damage = damage.union(desktop.windows[idx].bounds_with_shadow());

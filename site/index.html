@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8"/>
   <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
-  <title>ZirvOS — Pure-Rust Capability Operating System</title>
-  <meta name="description" content="ZirvOS is a minimalist, non-POSIX, capability-based x86_64 operating system written from scratch in 100% pure Rust with zero external crates."/>
+  <title>ZirvOS {{FULL}} — Fast, Clean Desktop Operating System</title>
+  <meta name="description" content="ZirvOS {{FULL}} is a fast, clean Crystal Glass desktop operating system with built-in web browser, office suite, app store, Wi-Fi, Bluetooth, and easy guided installer."/>
   <link rel="icon" type="image/svg+xml" href="favicon.svg"/>
   <link rel="icon" type="image/png" href="favicon.png"/>
   <link rel="stylesheet" href="styles.css"/>
@@ -15,14 +15,16 @@
       <a href="index.html" class="brand">
         <img src="logo.svg" alt="" class="brand-logo" width="28" height="28"/>
         <span>ZirvOS</span>
+        <span class="ver-tag">{{VER}}</span>
+        <span class="beta-badge">{{STAGE}}</span>
       </a>
       <nav class="nav" aria-label="Primary">
-        <a href="#architecture">Architecture</a>
-        <a href="#shell">Shell</a>
-        <a href="#downloads">Download</a>
+        <a href="#screenshots">Screenshots</a>
+        <a href="#features">Features</a>
+        <a href="#download">Download</a>
+        <a href="architecture.html">Architecture</a>
         <a href="docs.html">Docs</a>
         <a href="security.html">Security</a>
-        <a href="https://github.com/gauthamnair2005/ZirvOS/wiki" target="_blank" rel="noopener">Wiki</a>
       </nav>
       <div class="actions">
         <button class="btn-ghost" id="theme-toggle" type="button">Dark</button>
@@ -32,217 +34,207 @@
   </header>
 
   <main>
-    <!-- Ultra-Simple Hero -->
-    <section class="hero">
+    <!-- Welcoming Novice-Friendly Hero -->
+    <section class="hero-home">
       <div class="wrap">
-        <div class="eyebrow">
-          <span class="live-dot"></span>
-          <span id="hero-release-pill">v0.8.0 · x86_64 UEFI ISO · Native ASM Core &amp; Intel iGPU · 0 external crates</span>
+        <div class="hero-pill">
+          <span class="live-dot" aria-hidden="true"></span>
+          <span>Now available: ZirvOS {{VER}}</span>
+          <span class="beta-badge">{{STAGE}}</span>
+          <span>· Free &amp; Open Source</span>
         </div>
-        <h1>A pure-Rust capability operating system.</h1>
+
+        <h1>A fast, calm desktop made for everyday computing.<span class="beta-badge sup">{{STAGE}}</span></h1>
         <p class="hero-lead">
-          Non-POSIX hybrid x86_64 OS built from scratch with zero C code and zero third-party dependencies —
-          combining the Zirvium kernel (5 native x86_64 NASM core modules, Intel 10th-Gen+ iGPU, SMAP/SMEP/UMIP, USB xHCI Hubs &amp; Intel I2C-HID),
-          ZirvFS v2.0 AEAD + exFAT + RAM tmpfs, ZirvNet v1.0, Crystal Glass UI with Clipboard Manager, full keyboard Tab navigation, live resizing, and ZirvSDK.
+          ZirvOS brings a clean <strong>Crystal Glass</strong> desktop with everything ready from the first boot — web browsing, office documents, files with automatic saved copies, an animated App Store, Wi-Fi &amp; Bluetooth settings, and 8 built-in games.
         </p>
+
         <div class="btn-row">
-          <a class="btn btn-primary" id="hero-download-btn" href="https://github.com/gauthamnair2005/ZirvOS/releases/latest">
-            Download UEFI Image
-          </a>
-          <a class="btn btn-outline" href="docs.html">Documentation</a>
-          <a class="btn btn-outline" href="security.html">Security</a>
+          <a class="btn btn-primary" id="home-download-btn" href="https://github.com/gauthamnair2005/ZirvOS/releases/latest">Download ZirvOS {{FULL}}</a>
+          <a class="btn btn-outline" href="#screenshots">Explore {{VER}} Screenshots</a>
+          <a class="btn btn-outline" href="docs.html?doc=user-guide">Read User Guide</a>
         </div>
 
-        <div class="metrics">
-          <div class="metric">
-            <strong id="stat-footprint">2.08 MiB</strong>
-            <span>Complete OS (5 binaries)</span>
-          </div>
-          <div class="metric">
-            <strong id="stat-loc">56,365</strong>
-            <span id="stat-files">Pure Rust LOC · 114 files</span>
-          </div>
-          <div class="metric">
-            <strong class="ok">0 External</strong>
-            <span>Third-party crates or C</span>
-          </div>
-          <div class="metric">
-            <strong>64 TiB</strong>
-            <span>Higher-half direct map</span>
-          </div>
+        <div class="hero-shot-wrap">
+          <img
+            src="screenshots/desktop.png"
+            alt="ZirvOS {{FULL}} Crystal Glass desktop with Start Menu and instant app search"
+            data-lightbox-src="screenshots/desktop.png"
+            data-lightbox-cap="ZirvOS {{FULL}} — Crystal Glass Desktop, Start Menu &amp; Instant Search"
+          />
         </div>
       </div>
     </section>
 
-    <!-- Simple Pure HTML/CSS/JS Architecture -->
-    <section class="sec" id="architecture">
+    <!-- Interactive {{FULL}} Screenshot Showcase -->
+    <section class="sec" id="screenshots">
       <div class="wrap">
-        <h2>Architecture</h2>
-        <p class="sec-sub">Click any subsystem to inspect its role and memory boundary.</p>
+        <h2>See ZirvOS {{VER}}<span class="beta-badge inline-sup">{{STAGE}}</span> in Action</h2>
+        <p class="sec-sub">Real captures from the latest ZirvOS {{FULL}} release. Click any preview below or click the large image to zoom in full screen.</p>
 
-        <div class="stack">
-          <div class="tier">
-            <div class="tier-top">
-              <span>Ring-3 Userspace</span>
-              <span>0x0000_0000_0040_0000 – 0x0000_7FFF_FFFF_0000</span>
-            </div>
-            <div class="nodes">
-              <button class="node active" data-mod="zirvui" type="button"><strong>ZirvUI</strong><span>12 Apps · 8 Games</span></button>
-              <button class="node" data-mod="zirvsdk" type="button"><strong>ZirvSDK</strong><span>Centralized UI</span></button>
-              <button class="node" data-mod="zirvflux" type="button"><strong>ZirvFlux</strong><span>Crystal Glass</span></button>
-              <button class="node" data-mod="zirv3d" type="button"><strong>Zirv3D v2.0</strong><span>SSE2 PBR · Hi-Z</span></button>
-              <button class="node" data-mod="zirvshell" type="button"><strong>ZirvShell</strong><span>Pipes &amp; Disk CLI</span></button>
-            </div>
+        <div class="gallery-stage">
+          <div class="gallery-frame">
+            <img id="gallery-main-img" src="screenshots/desktop.png" alt="ZirvOS {{FULL}} Desktop"/>
+            <button class="gallery-nav-btn prev" id="gallery-prev" type="button" aria-label="Previous screenshot">&#8249;</button>
+            <button class="gallery-nav-btn next" id="gallery-next" type="button" aria-label="Next screenshot">&#8250;</button>
           </div>
-
-          <div class="bus"><span>SYSCALL / SYSRET · 42 Ops · Zero-Copy VMO &amp; IPC</span></div>
-
-          <div class="tier">
-            <div class="tier-top">
-              <span>Ring-0 Zirvium Kernel</span>
-              <span>0xFFFF_8000_0000_0000 – 0xFFFF_FFFF_FFFF_FFFF</span>
+          <div class="gallery-bar">
+            <div>
+              <strong id="gallery-title">Crystal Glass Desktop &amp; Start Menu</strong>
+              <span id="gallery-desc">Translucent glass taskbar, instant search across 17 built-in apps, light &amp; dark themes, and 9 scenic wallpapers.</span>
             </div>
-            <div class="nodes">
-              <button class="node" data-mod="kernel" type="button"><strong>Core &amp; ASM</strong><span>64 TiB · 5 NASM</span></button>
-              <button class="node" data-mod="caps" type="button"><strong>Capabilities</strong><span>CSpace · 11 Rights</span></button>
-              <button class="node" data-mod="zirvfs" type="button"><strong>ZirvFS v2.0</strong><span>AEAD · CoW · exFAT</span></button>
-              <button class="node" data-mod="zirvnet" type="button"><strong>ZirvNet v1.0</strong><span>IPv4 · DNS · TCP</span></button>
-              <button class="node" data-mod="drivers" type="button"><strong>Drivers</strong><span>Intel iGPU · xHCI · I2C</span></button>
-            </div>
-          </div>
-
-          <div class="bus"><span>PCIe · MMIO · DMA · ACPI</span></div>
-
-          <div class="tier">
-            <div class="tier-top">
-              <span>UEFI Firmware &amp; Hardware</span>
-              <span>BOOTX64.EFI · 10.5 KiB</span>
-            </div>
-            <div class="nodes">
-              <button class="node" data-mod="boot" type="button"><strong>UEFI Bootloader</strong><span>1G/2M Paging · GOP · ACPI MADT · ELF Loader</span></button>
-            </div>
+            <button class="btn-ghost" id="gallery-zoom-btn" type="button">Full Screen</button>
           </div>
         </div>
 
-        <div class="detail-bar" aria-live="polite">
-          <div class="detail-top">
-            <strong id="insp-title">ZirvUI Workstation</strong>
-            <span id="insp-badges">
-              <span class="tag">crates/zirv-ui</span>
-              <span class="tag">Ring-3</span>
-              <span class="tag">941.6 KiB</span>
-            </span>
-          </div>
-          <p id="insp-body">Crystal Glass desktop environment with circular Start Orb (Super key), universal keyboard Tab navigation, system-wide Clipboard Manager (Ctrl+C/X/V/A &amp; Alt+V), live 8-way resizing, 9 procedural &amp; scenic wallpapers, 12 everyday apps, and an 8-title Game Library.</p>
-          <a id="insp-link" href="docs.html?doc=user-guide">Read documentation →</a>
+        <div class="gallery-thumbs" id="gallery-thumbs" role="tablist" aria-label="ZirvOS {{FULL}} Screenshots">
+          <button class="gallery-thumb active" type="button" data-shot="0" role="tab" aria-selected="true">
+            <img src="screenshots/desktop.png" alt="Desktop and Start Menu"/>
+            <span>Desktop &amp; Menu</span>
+          </button>
+          <button class="gallery-thumb" type="button" data-shot="1" role="tab" aria-selected="false">
+            <img src="screenshots/app-store.png" alt="ZirvOS App Store"/>
+            <span>App Store</span>
+          </button>
+          <button class="gallery-thumb" type="button" data-shot="2" role="tab" aria-selected="false">
+            <img src="screenshots/zirv-office.png" alt="ZirvOffice Suite"/>
+            <span>ZirvOffice</span>
+          </button>
+          <button class="gallery-thumb" type="button" data-shot="3" role="tab" aria-selected="false">
+            <img src="screenshots/zirv-web.png" alt="ZirvWeb Browser"/>
+            <span>ZirvWeb Browser</span>
+          </button>
+          <button class="gallery-thumb" type="button" data-shot="4" role="tab" aria-selected="false">
+            <img src="screenshots/settings-wifi.png" alt="Wi-Fi and Wireless Settings"/>
+            <span>Wi-Fi &amp; Wireless</span>
+          </button>
+          <button class="gallery-thumb" type="button" data-shot="5" role="tab" aria-selected="false">
+            <img src="screenshots/settings-about.png" alt="Settings About ZirvOS {{FULL}}"/>
+            <span>System &amp; About</span>
+          </button>
         </div>
       </div>
     </section>
 
-    <!-- Minimal ZirvShell -->
-    <section class="sec" id="shell">
+    <!-- Everyday Built-In Features (Zero Jargon) -->
+    <section class="sec" id="features">
       <div class="wrap">
-        <h2>ZirvShell</h2>
-        <p class="sec-sub">Try disk administration, ZirvFS, networking, and pipe commands directly in the browser.</p>
+        <h2>Everything You Need, Right Out of the Box</h2>
+        <p class="sec-sub">No clutter, no ads, and no complicated setup — just open an app and start working or playing.</p>
 
-        <div class="shell">
-          <div class="shell-chips">
-            <button class="chip" data-cmd="lsblk" type="button">lsblk</button>
-            <button class="chip" data-cmd="dmesg | filter gpu" type="button">dmesg | filter gpu</button>
-            <button class="chip" data-cmd="fs info" type="button">fs info</button>
-            <button class="chip" data-cmd="fsck" type="button">fsck</button>
-            <button class="chip" data-cmd="net info" type="button">net info</button>
-            <button class="chip" data-cmd="http example.com /" type="button">http example.com /</button>
-            <button class="chip" data-cmd="dev list | filter intel" type="button">dev list | filter intel</button>
+        <div class="feature-grid">
+          <div class="feature-card">
+            <span class="feature-tag">Look &amp; Feel</span>
+            <h3>Crystal Glass Desktop</h3>
+            <p>Smooth translucent windows with rounded corners, light &amp; dark modes, 9 scenic wallpapers, custom accent colors, font styles, and smooth cursor themes.</p>
           </div>
-          <div class="shell-out" id="term-output" aria-live="polite"></div>
-          <form class="shell-form" id="term-form">
-            <span class="t-prompt">zirv&gt;</span>
-            <input id="term-input" type="text" autocomplete="off" spellcheck="false" placeholder="Type help, lsblk, fs info, net info, or clear"/>
-          </form>
+
+          <div class="feature-card">
+            <span class="feature-tag">Productivity</span>
+            <h3>ZirvOffice &amp; ZirvWeb</h3>
+            <p>Browse the web securely with ZirvWeb and create documents, spreadsheets, and slide decks in ZirvOffice — plus Notes, Calendar, Paint Studio, and Calculator.</p>
+          </div>
+
+          <div class="feature-card">
+            <span class="feature-tag">Discover</span>
+            <h3>Interactive App Store &amp; Updates</h3>
+            <p>Discover apps with animated previews, install packages with one click, and keep ZirvOS current with built-in System Updates — even in Live USB mode.</p>
+          </div>
+
+          <div class="feature-card">
+            <span class="feature-tag">Wireless</span>
+            <h3>Wi-Fi &amp; Bluetooth Settings</h3>
+            <p>Scan and connect to Wi-Fi networks, pair Bluetooth headphones or keyboards, adjust screen refresh rate and brightness, and tune pointer speed from Settings.</p>
+          </div>
+
+          <div class="feature-card">
+            <span class="feature-tag">Safety</span>
+            <h3>Private, Calm &amp; Protected</h3>
+            <p>System files stay locked against accidental edits, Files keeps automatic saved copies you can restore anytime, and multi-user sign-in protects each account.</p>
+          </div>
+
+          <div class="feature-card">
+            <span class="feature-tag">Play</span>
+            <h3>8 Built-In Games</h3>
+            <p>Take a break anytime with 3D racing and action games alongside timeless classics like 2048, Snake, Brick Breaker, Prism Blocks, Cyber Pong, and Mine Sweeper.</p>
+          </div>
         </div>
       </div>
     </section>
 
-    <!-- Download & Quick Boot -->
-    <section class="sec" id="downloads">
+    <!-- Simple 3-Step Download & Try It -->
+    <section class="sec" id="download">
       <div class="wrap">
-        <h2>Download &amp; Boot</h2>
-        <p class="sec-sub">Automated UEFI images and SHA-256 checksums published on every release.</p>
+        <h2>Try ZirvOS {{VER}}<span class="beta-badge inline-sup">{{STAGE}}</span> in Minutes</h2>
+        <p class="sec-sub">Run ZirvOS safely in Live mode without changing your existing files — and install it to your computer only when you want to.</p>
 
-        <div style="display:flex;justify-content:space-between;align-items:center;font-size:0.84rem;">
-          <strong>Binary Footprint</strong>
-          <span class="tag" id="fp-total-badge">2.04 MiB · v0.6.0</span>
+        <div class="steps-grid">
+          <div class="step-card">
+            <span class="step-num">1</span>
+            <h3>Download the Image</h3>
+            <p>Grab the latest <strong>ZirvOS {{FULL}}</strong> ISO image from GitHub Releases. It is compact and downloads in seconds.</p>
+          </div>
+          <div class="step-card">
+            <span class="step-num">2</span>
+            <h3>Boot via USB or VM</h3>
+            <p>Copy the ISO to a Ventoy USB drive (or flash with Rufus / BalenaEtcher) to try on a real laptop, or open it inside a virtual machine.</p>
+          </div>
+          <div class="step-card">
+            <span class="step-num">3</span>
+            <h3>Explore or Install</h3>
+            <p>Everything runs live immediately. Want to keep ZirvOS on your drive? Double-click <strong>Install OS</strong> on the desktop for the guided wizard.</p>
+          </div>
         </div>
-        <div class="fp-bar" id="footprint-bar"></div>
-        <div class="fp-legend" id="footprint-legend"></div>
 
-        <div class="two-col">
-          <div class="col-block">
-            <h3>Releases</h3>
-            <div id="releases-list">
-              <div class="rel-row">
-                <div><strong>v0.6.0</strong> <span class="tag">Latest</span></div>
-                <a class="pill-link" href="https://github.com/gauthamnair2005/ZirvOS/releases/latest">GitHub Releases</a>
-              </div>
-            </div>
-          </div>
-
-          <div class="col-block">
-            <h3>Quick Boot in QEMU</h3>
-            <div class="seg-group" role="tablist">
-              <button class="seg-btn active" data-host="win-ps1" type="button">Windows</button>
-              <button class="seg-btn" data-host="linux-kvm" type="button">Linux KVM</button>
-              <button class="seg-btn" data-host="linux-tcg" type="button">TCG</button>
-            </div>
-            <div class="code-block">
-              <button class="copy-btn" type="button" id="copy-qemu-btn">Copy</button>
-              <code id="qemu-cmd-out"></code>
-            </div>
-          </div>
+        <div class="btn-row">
+          <a class="btn btn-primary" href="https://github.com/gauthamnair2005/ZirvOS/releases/latest">Download Latest Release</a>
+          <a class="btn btn-outline" href="docs.html?doc=getting-started">Step-by-Step Setup Guide</a>
+          <a class="btn btn-outline" href="https://github.com/gauthamnair2005/ZirvOS/wiki" target="_blank" rel="noopener">Visit Community Wiki</a>
         </div>
       </div>
     </section>
 
-    <!-- Docs & Security -->
+    <!-- Dedicated Link for Developers & Technical Details -->
     <section class="sec">
       <div class="wrap">
-        <div class="three-col">
-          <div class="col-block">
-            <h3>Getting Started &amp; User Guide</h3>
-            <p>UEFI/QEMU booting, attaching SATA disks, ZirvUI workstation, and ZirvShell pipe workflows.</p>
-            <a href="docs.html?doc=getting-started">Read Getting Started →</a>
+        <div class="dev-banner">
+          <div>
+            <h3>Curious how ZirvOS works under the hood?</h3>
+            <p>Explore our dedicated technical page for system architecture diagrams, interactive command-line simulator, hardware driver details, build telemetry, and developer manuals.</p>
           </div>
-          <div class="col-block">
-            <h3>ZirvFS, ZirvNet &amp; Kernel ABI</h3>
-            <p>Deep-dive manuals covering CoW VCS storage, disk formatting, TCP/IP networking, and all 46 syscalls.</p>
-            <a href="docs.html?doc=zirvfs-guide">Explore Subsystem Manuals →</a>
-          </div>
-          <div class="col-block">
-            <h3>Security &amp; Threat Model</h3>
-            <p>Hardware ring isolation, Boot-ESP guard, CVSS disclosure SLAs, CodeQL, and zero-crate supply chain.</p>
-            <a href="security.html">Open Security Center →</a>
+          <div class="btn-row">
+            <a class="btn btn-primary" href="architecture.html">Explore Architecture</a>
+            <a class="btn btn-outline" href="docs.html?doc=developer-guide">Developer Docs</a>
           </div>
         </div>
       </div>
     </section>
   </main>
 
+  <!-- Full-Screen Lightbox Modal -->
+  <div class="lightbox" id="lightbox" hidden role="dialog" aria-modal="true" aria-label="Full screen screenshot preview">
+    <button class="lightbox-close" id="lightbox-close" type="button">Close (Esc)</button>
+    <img id="lightbox-img" src="" alt=""/>
+    <p class="lightbox-cap" id="lightbox-cap"></p>
+  </div>
+
   <footer class="footer">
     <div class="wrap footer-inner">
       <div class="footer-id">
         <img src="logo.svg" alt="" class="brand-logo sm" width="20" height="20"/>
-        <span>ZirvOS · Pure-Rust Non-POSIX OS</span>
+        <span>ZirvOS {{VER}} <span class="beta-badge">{{STAGE}}</span> · Free &amp; Open Source Desktop OS</span>
       </div>
       <div class="footer-links">
-        <a href="docs.html?doc=user-guide">Docs</a>
+        <a href="architecture.html">Architecture</a>
+        <a href="docs.html">Docs</a>
         <a href="security.html">Security</a>
-        <a href="https://github.com/gauthamnair2005/ZirvOS/releases">Releases</a>
+        <a href="https://github.com/gauthamnair2005/ZirvOS/wiki">Wiki</a>
         <a href="https://github.com/gauthamnair2005/ZirvOS">GitHub</a>
       </div>
     </div>
   </footer>
 
+  <script src="version.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

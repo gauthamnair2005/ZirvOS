@@ -18,8 +18,8 @@ pub mod ui;
 pub use app::{AppCategory, AppEffect, AppManifest, ZirvApp};
 pub use ui::{ButtonKind, Rect, Tone, Ui, WidgetId};
 pub use zirv_flux::{
-    IconId, ThemeMode, ThemePalette, UiStyleSpec, WallpaperPreset, ACCENT_PRESETS,
-    WALLPAPER_PRESETS,
+    CursorTheme, FontStyle, IconId, ThemeMode, ThemePalette, UiStyleSpec, WallpaperPreset,
+    ACCENT_PRESETS, WALLPAPER_PRESETS,
 };
 
 use zirv_shell::sys;

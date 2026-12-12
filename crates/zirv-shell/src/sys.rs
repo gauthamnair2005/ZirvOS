@@ -1400,3 +1400,316 @@ pub fn sec_entropy(dst: &mut [u8]) -> KResult<usize> {
     ))?;
     Ok(n as usize)
 }
+
+pub fn hardware_caps() -> KResult<zirvos_abi::CpuCaps> {
+    let mut caps = zirvos_abi::CpuCaps::default();
+    to_result(raw_syscall6(
+        Syscall::HardwareCaps,
+        &mut caps as *mut zirvos_abi::CpuCaps as u64,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ))?;
+    Ok(caps)
+}
+
+pub fn net_sntp_sync(server_ip: [u8; 4]) -> KResult<zirvos_abi::SntpResult> {
+    let mut res = zirvos_abi::SntpResult::default();
+    to_result(raw_syscall6(
+        Syscall::NetOp,
+        zirvos_abi::NetOp::SntpSync as u64,
+        u32::from_be_bytes(server_ip) as u64,
+        &mut res as *mut zirvos_abi::SntpResult as u64,
+        0,
+        0,
+        0,
+    ))?;
+    Ok(res)
+}
+
+pub fn net_https_get(
+    ip: [u8; 4],
+    port: u16,
+    host: &str,
+    path: &str,
+    timeout_ms: u16,
+    out: &mut [u8],
+) -> KResult<usize> {
+    let req = zirvos_abi::HttpGetRequest {
+        ip,
+        port,
+        timeout_ms,
+        host_ptr: host.as_ptr() as u64,
+        host_len: host.len() as u64,
+        path_ptr: path.as_ptr() as u64,
+        path_len: path.len() as u64,
+        out_ptr: out.as_mut_ptr() as u64,
+        out_cap: out.len() as u64,
+    };
+    let n = to_result(raw_syscall6(
+        Syscall::NetOp,
+        zirvos_abi::NetOp::HttpsGet as u64,
+        &req as *const zirvos_abi::HttpGetRequest as u64,
+        0,
+        0,
+        0,
+        0,
+    ))?;
+    Ok(n as usize)
+}
+
+pub fn wifi_status() -> KResult<zirvos_abi::WifiInfo> {
+    let mut info = zirvos_abi::WifiInfo::default();
+    to_result(raw_syscall6(
+        Syscall::NetOp,
+        zirvos_abi::NetOp::WifiStatus as u64,
+        &mut info as *mut zirvos_abi::WifiInfo as u64,
+        0,
+        0,
+        0,
+        0,
+    ))?;
+    Ok(info)
+}
+
+pub fn wifi_scan(out: &mut [zirvos_abi::WifiApRecord]) -> KResult<usize> {
+    let n = to_result(raw_syscall6(
+        Syscall::NetOp,
+        zirvos_abi::NetOp::WifiScan as u64,
+        out.as_mut_ptr() as u64,
+        out.len() as u64,
+        0,
+        0,
+        0,
+    ))?;
+    Ok(n as usize)
+}
+
+pub fn wifi_connect(ssid: &str, pass: &str) -> KResult<()> {
+    let mut req = zirvos_abi::WifiConnectRequest::default();
+    let sn = ssid.len().min(req.ssid.len());
+    req.ssid[..sn].copy_from_slice(&ssid.as_bytes()[..sn]);
+    let pn = pass.len().min(req.passphrase.len());
+    req.passphrase[..pn].copy_from_slice(&pass.as_bytes()[..pn]);
+    to_result(raw_syscall6(
+        Syscall::NetOp,
+        zirvos_abi::NetOp::WifiConnect as u64,
+        &req as *const zirvos_abi::WifiConnectRequest as u64,
+        0,
+        0,
+        0,
+        0,
+    ))?;
+    Ok(())
+}
+
+pub fn wifi_set_power(on: bool) -> KResult<()> {
+    to_result(raw_syscall6(
+        Syscall::NetOp,
+        zirvos_abi::NetOp::WifiPower as u64,
+        if on { 1 } else { 0 },
+        0,
+        0,
+        0,
+        0,
+    ))?;
+    Ok(())
+}
+
+pub fn wifi_disconnect() -> KResult<()> {
+    to_result(raw_syscall6(
+        Syscall::NetOp,
+        zirvos_abi::NetOp::WifiDisconnect as u64,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ))?;
+    Ok(())
+}
+
+pub fn bt_status() -> KResult<zirvos_abi::BtInfo> {
+    let mut info = zirvos_abi::BtInfo::default();
+    to_result(raw_syscall6(
+        Syscall::NetOp,
+        zirvos_abi::NetOp::BtStatus as u64,
+        &mut info as *mut zirvos_abi::BtInfo as u64,
+        0,
+        0,
+        0,
+        0,
+    ))?;
+    Ok(info)
+}
+
+pub fn bt_scan(out: &mut [zirvos_abi::BtDeviceRecord]) -> KResult<usize> {
+    let n = to_result(raw_syscall6(
+        Syscall::NetOp,
+        zirvos_abi::NetOp::BtScan as u64,
+        out.as_mut_ptr() as u64,
+        out.len() as u64,
+        0,
+        0,
+        0,
+    ))?;
+    Ok(n as usize)
+}
+
+pub fn bt_set_power(on: bool) -> KResult<()> {
+    to_result(raw_syscall6(
+        Syscall::NetOp,
+        zirvos_abi::NetOp::BtPower as u64,
+        if on { 1 } else { 0 },
+        0,
+        0,
+        0,
+        0,
+    ))?;
+    Ok(())
+}
+
+pub fn bt_connect(bd_addr: [u8; 6]) -> KResult<()> {
+    to_result(raw_syscall6(
+        Syscall::NetOp,
+        zirvos_abi::NetOp::BtConnect as u64,
+        bd_addr.as_ptr() as u64,
+        0,
+        0,
+        0,
+        0,
+    ))?;
+    Ok(())
+}
+
+pub fn bt_disconnect(bd_addr: [u8; 6]) -> KResult<()> {
+    to_result(raw_syscall6(
+        Syscall::NetOp,
+        zirvos_abi::NetOp::BtDisconnect as u64,
+        bd_addr.as_ptr() as u64,
+        0,
+        0,
+        0,
+        0,
+    ))?;
+    Ok(())
+}
+
+pub fn user_session() -> KResult<zirvos_abi::SessionInfo> {
+    let mut info = zirvos_abi::SessionInfo::default();
+    to_result(raw_syscall6(
+        Syscall::UserOp,
+        zirvos_abi::UserOp::SessionInfo as u64,
+        &mut info as *mut zirvos_abi::SessionInfo as u64,
+        0,
+        0,
+        0,
+        0,
+    ))?;
+    Ok(info)
+}
+
+pub fn user_list(out: &mut [zirvos_abi::UserRecord]) -> KResult<usize> {
+    let n = to_result(raw_syscall6(
+        Syscall::UserOp,
+        zirvos_abi::UserOp::ListUsers as u64,
+        out.as_mut_ptr() as u64,
+        out.len() as u64,
+        0,
+        0,
+        0,
+    ))?;
+    Ok(n as usize)
+}
+
+pub fn user_login(username: &str, password: &str) -> KResult<u32> {
+    let uid = to_result(raw_syscall6(
+        Syscall::UserOp,
+        zirvos_abi::UserOp::Login as u64,
+        username.as_ptr() as u64,
+        username.len() as u64,
+        password.as_ptr() as u64,
+        password.len() as u64,
+        0,
+    ))?;
+    Ok(uid as u32)
+}
+
+pub fn user_lock_or_logout(logout: bool) -> KResult<()> {
+    to_result(raw_syscall6(
+        Syscall::UserOp,
+        zirvos_abi::UserOp::LockOrLogout as u64,
+        if logout { 1 } else { 0 },
+        0,
+        0,
+        0,
+        0,
+    ))?;
+    Ok(())
+}
+
+pub fn user_elevate_admin(password: &str, ttl_secs: u64) -> KResult<u64> {
+    to_result(raw_syscall6(
+        Syscall::UserOp,
+        zirvos_abi::UserOp::ElevateAdmin as u64,
+        password.as_ptr() as u64,
+        password.len() as u64,
+        ttl_secs,
+        0,
+        0,
+    ))
+}
+
+pub fn user_drop_admin() -> KResult<()> {
+    to_result(raw_syscall6(
+        Syscall::UserOp,
+        zirvos_abi::UserOp::DropAdmin as u64,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ))?;
+    Ok(())
+}
+
+pub fn user_create(req: &zirvos_abi::UserCreateRequest) -> KResult<u32> {
+    let uid = to_result(raw_syscall6(
+        Syscall::UserOp,
+        zirvos_abi::UserOp::CreateUser as u64,
+        req as *const zirvos_abi::UserCreateRequest as u64,
+        0,
+        0,
+        0,
+        0,
+    ))?;
+    Ok(uid as u32)
+}
+
+pub fn user_delete(username: &str) -> KResult<()> {
+    to_result(raw_syscall6(
+        Syscall::UserOp,
+        zirvos_abi::UserOp::DeleteUser as u64,
+        username.as_ptr() as u64,
+        username.len() as u64,
+        0,
+        0,
+        0,
+    ))?;
+    Ok(())
+}
+
+pub fn set_pointer_speed(pct: u16) -> KResult<u16> {
+    let res = to_result(raw_syscall6(
+        Syscall::UserOp,
+        zirvos_abi::UserOp::SetPointerSpeed as u64,
+        pct as u64,
+        0,
+        0,
+        0,
+        0,
+    ))?;
+    Ok(res as u16)
+}

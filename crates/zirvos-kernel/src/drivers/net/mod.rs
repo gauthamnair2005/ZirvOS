@@ -10,11 +10,13 @@
 
 pub mod e1000;
 pub mod rtl8139;
+pub mod rtl8168;
 pub mod virtio_net;
 
 use crate::drivers::{self, DriverDomain, DriverInfo};
 use e1000::E1000Nic;
 use rtl8139::Rtl8139Nic;
+use rtl8168::Rtl8168Nic;
 use virtio_net::VirtioNetNic;
 
 /// Uniform hardware NIC driver contract consumed by **ZirvNet**.
@@ -33,13 +35,19 @@ pub enum ActiveNic {
     None,
     E1000(E1000Nic),
     Virtio(VirtioNetNic),
+    Rtl8168(Rtl8168Nic),
     Rtl8139(Rtl8139Nic),
+    Wifi,
 }
 
 impl NetDriver for ActiveNic {
     #[inline]
     fn is_present(&self) -> bool {
-        !matches!(self, ActiveNic::None)
+        match self {
+            ActiveNic::None => false,
+            ActiveNic::Wifi => crate::drivers::wifi::is_present(),
+            _ => true,
+        }
     }
 
     #[inline]
@@ -48,7 +56,9 @@ impl NetDriver for ActiveNic {
             ActiveNic::None => [0; 6],
             ActiveNic::E1000(n) => n.mac,
             ActiveNic::Virtio(n) => n.mac,
+            ActiveNic::Rtl8168(n) => n.mac,
             ActiveNic::Rtl8139(n) => n.mac,
+            ActiveNic::Wifi => crate::drivers::wifi::mac_addr(),
         }
     }
 
@@ -58,7 +68,9 @@ impl NetDriver for ActiveNic {
             ActiveNic::None => ("No Network Adapter", "none"),
             ActiveNic::E1000(n) => (n.adapter_name, "e1000-net"),
             ActiveNic::Virtio(_) => ("VirtIO Paravirtual Ethernet", "virtio-net"),
+            ActiveNic::Rtl8168(n) => (n.adapter_name, "rtl8168-net"),
             ActiveNic::Rtl8139(_) => ("Realtek RTL8139 Fast Ethernet", "rtl8139-net"),
+            ActiveNic::Wifi => (crate::drivers::wifi::chip_name(), "rtl8723de-wifi"),
         }
     }
 
@@ -73,7 +85,9 @@ impl NetDriver for ActiveNic {
             ActiveNic::None => (false, 0),
             ActiveNic::E1000(n) => n.link_status(),
             ActiveNic::Virtio(n) => n.link_status(),
+            ActiveNic::Rtl8168(n) => n.link_status(),
             ActiveNic::Rtl8139(n) => n.link_status(),
+            ActiveNic::Wifi => (crate::drivers::wifi::is_associated(), 150),
         }
     }
 
@@ -83,7 +97,9 @@ impl NetDriver for ActiveNic {
             ActiveNic::None => false,
             ActiveNic::E1000(n) => n.send_frame(frame),
             ActiveNic::Virtio(n) => n.send_frame(frame),
+            ActiveNic::Rtl8168(n) => n.send_frame(frame),
             ActiveNic::Rtl8139(n) => n.send_frame(frame),
+            ActiveNic::Wifi => crate::drivers::wifi::net_send_ethernet(frame),
         }
     }
 
@@ -93,7 +109,9 @@ impl NetDriver for ActiveNic {
             ActiveNic::None => None,
             ActiveNic::E1000(n) => n.poll_rx(out),
             ActiveNic::Virtio(n) => n.poll_rx(out),
+            ActiveNic::Rtl8168(n) => n.poll_rx(out),
             ActiveNic::Rtl8139(n) => n.poll_rx(out),
+            ActiveNic::Wifi => crate::drivers::wifi::net_poll_ethernet(out),
         }
     }
 }
@@ -102,7 +120,7 @@ impl NetDriver for ActiveNic {
 pub fn probe_primary_nic() -> ActiveNic {
     let devices = drivers::snapshot_devices();
 
-    // Prefer VirtIO-Net (paravirtual high-throughput), then Intel E1000/E1000e, then RTL8139.
+    // Prefer VirtIO-Net, then Intel E1000/E1000e, then Realtek RTL8168/8111 GbE, then RTL8139.
     for dev in &devices {
         if dev.class_code != 0x02 {
             continue;
@@ -119,6 +137,16 @@ pub fn probe_primary_nic() -> ActiveNic {
         }
         if let Some(n) = E1000Nic::probe(dev) {
             let nic = ActiveNic::E1000(n);
+            register_nic_driver(&nic);
+            return nic;
+        }
+    }
+    for dev in &devices {
+        if dev.class_code != 0x02 {
+            continue;
+        }
+        if let Some(n) = Rtl8168Nic::probe(dev) {
+            let nic = ActiveNic::Rtl8168(n);
             register_nic_driver(&nic);
             return nic;
         }

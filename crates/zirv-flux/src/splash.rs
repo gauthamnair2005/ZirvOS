@@ -611,6 +611,21 @@ impl FluxCompositor {
         self.commit_frame_no_cursor(clip);
     }
 
+    /// Render a crisp orange rounded **`BETA`** release badge at `(x, y)` and return its width in pixels.
+    pub fn draw_beta_badge(&mut self, x: i32, y: i32) -> i32 {
+        let label = "BETA";
+        let tw = crate::font_ui_15().measure_str(label);
+        let bw = tw + 12;
+        let bh = 19;
+        // Soft warm drop shadow + rich orange rounded pill with top specular highlight
+        self.fill_rounded_rect_r(x, y + 1, bw, bh, 5, 0x9A3412, 110);
+        self.fill_rounded_rect_r(x, y, bw, bh, 5, 0xEA580C, 250);
+        self.fill_rounded_rect_r(x + 1, y + 1, bw - 2, bh / 2, 4, 0xF97316, 220);
+        self.stroke_rounded_rect_r(x, y, bw, bh, 5, 0xFDBA74, 185);
+        self.draw_ui(x + 6, y + 2, label, 0xFFFFFF);
+        bw
+    }
+
     /// Render a minimal pitch-black **Shutting down / Restarting** screen with the animated
     /// buffer progress circle.
     pub fn render_power_screen(&mut self, is_reboot: bool, phase: usize, full_frame: bool) {

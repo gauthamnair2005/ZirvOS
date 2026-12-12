@@ -16,7 +16,9 @@ pub mod dns;
 pub mod eth;
 pub mod icmp;
 pub mod ipv4;
+pub mod sntp;
 pub mod tcp;
+pub mod tls13;
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -44,8 +46,8 @@ use ipv4::{
 use tcp::{build_tcp_segment, parse_tcp, TCP_ACK, TCP_FIN, TCP_PSH, TCP_RST, TCP_SYN};
 use zirvos_abi::status::{KResult, Status};
 use zirvos_abi::{
-    ArpEntryRecord, DnsCacheRecord, DnsResult, NetInfo, PingResult, RouteRecord, StaticNetConfig,
-    TcpProbeResult,
+    ArpEntryRecord, DnsCacheRecord, DnsResult, NetInfo, PingResult, RouteRecord, SntpResult,
+    StaticNetConfig, TcpProbeResult,
 };
 
 enum RxEvent {
@@ -55,6 +57,11 @@ enum RxEvent {
     Dns {
         dst_port: u16,
         reply: ParsedDnsReply,
+    },
+    Sntp {
+        dst_port: u16,
+        unix_secs: u64,
+        stratum: u8,
     },
     Tcp {
         src_ip: [u8; 4],
@@ -330,6 +337,14 @@ impl ZirvNetStack {
                             if let Some(reply) = parse_reply(udp_data) {
                                 return RxEvent::Dns { dst_port, reply };
                             }
+                        } else if src_port == sntp::NTP_PORT {
+                            if let Some((unix_secs, stratum)) = sntp::parse_sntp_reply(udp_data) {
+                                return RxEvent::Sntp {
+                                    dst_port,
+                                    unix_secs,
+                                    stratum,
+                                };
+                            }
                         }
                         RxEvent::None
                     }
@@ -465,6 +480,31 @@ pub fn info() -> NetInfo {
 /// Run full RFC 2131 DHCPv4 (`DISCOVER -> OFFER -> REQUEST -> ACK`) with automatic retransmission.
 pub fn dhcp_renew() -> KResult<()> {
     dhcp_renew_inner(true)
+}
+
+/// Bind `ActiveNic::Wifi` into **ZirvNet** when wired Ethernet is absent or has no link,
+/// and kick off DHCPv4 over the newly associated 802.11 Wi-Fi interface.
+pub fn attach_wifi_if_offline() {
+    let should_switch = {
+        let mut st = ZIRVNET.lock();
+        let wired_up = st.nic.is_present()
+            && !matches!(st.nic, ActiveNic::Wifi)
+            && st.nic.link_status().0
+            && st.ip != [0; 4];
+        if wired_up {
+            false
+        } else {
+            st.nic = ActiveNic::Wifi;
+            st.ip = [0; 4];
+            st.dhcp_ok = false;
+            st.arp.flush_dynamic();
+            st.rebuild_routes();
+            true
+        }
+    };
+    if should_switch {
+        let _ = dhcp_renew_inner(true);
+    }
 }
 
 fn dhcp_renew_inner(use_sched: bool) -> KResult<()> {
@@ -1280,6 +1320,296 @@ pub fn http_get(
             sched::sleep_ns(2_000_000);
         }
     }
+
+    if out.is_empty() {
+        Err(Status::TimedOut)
+    } else {
+        Ok(out)
+    }
+}
+
+/// RFC 5905 SNTP v4 Network Time Sync over UDP `:123`.
+/// Defaults to `162.159.200.1` (`time.cloudflare.com`) if `target_ip == [0; 4]`.
+pub fn sntp_sync(mut target_ip: [u8; 4]) -> KResult<SntpResult> {
+    if target_ip == [0; 4] {
+        target_ip = [162, 159, 200, 1];
+    }
+    let dst_mac = resolve_next_hop_mac(target_ip, true)?;
+    let start_ns = sched::monotonic_ns();
+    let deadline = start_ns + 2_500_000_000;
+    let pkt = sntp::build_sntp_request();
+
+    let src_port = {
+        let mut st = ZIRVNET.lock();
+        let sp = st.alloc_ephemeral_port();
+        let my_ip = st.ip;
+        if !st.send_udp_src(dst_mac, my_ip, target_ip, sp, sntp::NTP_PORT, &pkt) {
+            return Err(Status::Internal);
+        }
+        sp
+    };
+
+    while sched::monotonic_ns() < deadline {
+        let now = sched::monotonic_ns();
+        let ev = ZIRVNET.lock().poll_rx_once(now, None);
+        if let RxEvent::Sntp {
+            dst_port,
+            unix_secs,
+            stratum,
+        } = ev
+        {
+            if dst_port == src_port {
+                let rtt_us = ((now.saturating_sub(start_ns)) / 1_000).max(1) as u32;
+                crate::drivers::rtc::set_ntp_sync(unix_secs);
+                let rtc = sntp::unix_to_rtc(unix_secs);
+                return Ok(SntpResult {
+                    server_ip: target_ip,
+                    unix_secs,
+                    rtt_us,
+                    stratum,
+                    ok: 1,
+                    _pad: 0,
+                    rtc,
+                });
+            }
+        }
+        sched::sleep_ns(2_000_000);
+    }
+    Err(Status::TimedOut)
+}
+
+/// Real RFC 8446 **TLS 1.3** (`TLS_CHACHA20_POLY1305_SHA256`) HTTPS GET over ZirvNet TCP.
+/// Auto-resolves `host_hdr` via DNS when `target_ip == [0; 4]` and supports up to 16 KiB responses.
+pub fn https_get(
+    mut target_ip: [u8; 4],
+    mut port: u16,
+    host_hdr: &str,
+    path: &str,
+    timeout_ms: u32,
+    max_bytes: usize,
+) -> KResult<Vec<u8>> {
+    if port == 0 {
+        port = 443;
+    }
+    if target_ip == [0; 4] {
+        let res = dns_resolve_ex(host_hdr)?;
+        if res.ip_count == 0 {
+            return Err(Status::NotFound);
+        }
+        target_ip = res.ips[0];
+    }
+    if max_bytes == 0 {
+        return Err(Status::InvalidArg);
+    }
+
+    let dst_mac = resolve_next_hop_mac(target_ip, true)?;
+    let start_ns = sched::monotonic_ns();
+    let deadline = start_ns + (timeout_ms.clamp(1000, 12000) as u64) * 1_000_000;
+
+    // 1. TCP 3-way handshake
+    let (src_port, mut my_seq) = {
+        let mut st = ZIRVNET.lock();
+        let sp = st.alloc_ephemeral_port();
+        st.tcp_isn = st.tcp_isn.wrapping_add(91_009);
+        let isn = st.tcp_isn ^ (start_ns as u32);
+        if !st.send_tcp_raw(dst_mac, target_ip, sp, port, isn, 0, TCP_SYN, &[]) {
+            return Err(Status::Internal);
+        }
+        (sp, isn)
+    };
+
+    let mut peer_seq = 0u32;
+    let mut connected = false;
+    while sched::monotonic_ns() < deadline {
+        let now = sched::monotonic_ns();
+        let ev = ZIRVNET.lock().poll_rx_once(now, Some(src_port));
+        if let RxEvent::Tcp {
+            src_ip,
+            src_port: rport,
+            dst_port,
+            seq: rseq,
+            ack: rack,
+            flags,
+            ..
+        } = ev
+        {
+            if src_ip == target_ip && rport == port && dst_port == src_port {
+                if (flags & TCP_RST) != 0 {
+                    return Err(Status::PeerClosed);
+                }
+                if (flags & (TCP_SYN | TCP_ACK)) == (TCP_SYN | TCP_ACK) && rack == my_seq.wrapping_add(1) {
+                    my_seq = my_seq.wrapping_add(1);
+                    peer_seq = rseq.wrapping_add(1);
+                    connected = true;
+                    break;
+                }
+            }
+        }
+        sched::sleep_ns(2_000_000);
+    }
+    if !connected {
+        return Err(Status::TimedOut);
+    }
+
+    // 2. Build TLS 1.3 ClientHello using kernel DRBG entropy
+    let mut ent = [0u8; 64];
+    crate::security::random_bytes(&mut ent);
+    let mut tls = tls13::Tls13Client::new(&ent);
+    let ch_rec = tls.build_client_hello(host_hdr);
+
+    // Send TCP data helper (chunks at 1360 bytes)
+    let send_tcp_bytes = |data: &[u8], cur_seq: &mut u32, p_seq: u32| {
+        let mut off = 0usize;
+        while off < data.len() {
+            let take = (data.len() - off).min(1360);
+            let _ = ZIRVNET.lock().send_tcp_raw(
+                dst_mac,
+                target_ip,
+                src_port,
+                port,
+                *cur_seq,
+                p_seq,
+                TCP_ACK | TCP_PSH,
+                &data[off..off + take],
+            );
+            *cur_seq = cur_seq.wrapping_add(take as u32);
+            off += take;
+        }
+    };
+    send_tcp_bytes(&ch_rec, &mut my_seq, peer_seq);
+
+    // 3. Stream TLS records: ServerHello -> Encrypted Handshake -> Client Finished + HTTPS GET -> AppData
+    let cap = max_bytes.min(16384);
+    let mut raw_stream: Vec<u8> = Vec::with_capacity(4096);
+    let mut hs_buf: Vec<u8> = Vec::with_capacity(2048);
+    let mut out: Vec<u8> = Vec::with_capacity(cap.min(4096));
+    let mut sent_http = false;
+    let mut last_rx_ns = sched::monotonic_ns();
+
+    while sched::monotonic_ns() < deadline && out.len() < cap {
+        let now = sched::monotonic_ns();
+        let ev = ZIRVNET.lock().poll_rx_once(now, Some(src_port));
+        let mut closed = false;
+        if let RxEvent::Tcp {
+            src_ip,
+            src_port: rport,
+            dst_port,
+            seq: rseq,
+            flags,
+            payload_len,
+            payload,
+            ..
+        } = ev
+        {
+            if src_ip == target_ip && rport == port && dst_port == src_port {
+                if payload_len > 0 && rseq == peer_seq {
+                    raw_stream.extend_from_slice(&payload[..payload_len]);
+                    peer_seq = peer_seq.wrapping_add(payload_len as u32);
+                    last_rx_ns = now;
+                    let _ = ZIRVNET.lock().send_tcp_raw(
+                        dst_mac,
+                        target_ip,
+                        src_port,
+                        port,
+                        my_seq,
+                        peer_seq,
+                        TCP_ACK,
+                        &[],
+                    );
+                }
+                if (flags & (TCP_FIN | TCP_RST)) != 0 {
+                    closed = true;
+                }
+            }
+        } else {
+            if !out.is_empty() && now.saturating_sub(last_rx_ns) > 450_000_000 {
+                break;
+            }
+            sched::sleep_ns(2_000_000);
+        }
+
+        // Parse complete TLS records from `raw_stream`
+        while raw_stream.len() >= 5 {
+            let rtype = raw_stream[0];
+            let rlen = u16::from_be_bytes([raw_stream[3], raw_stream[4]]) as usize;
+            if raw_stream.len() < 5 + rlen {
+                break;
+            }
+            let hdr: [u8; 5] = [raw_stream[0], raw_stream[1], raw_stream[2], raw_stream[3], raw_stream[4]];
+            let body: Vec<u8> = raw_stream[5..5 + rlen].to_vec();
+            raw_stream.drain(0..5 + rlen);
+
+            if rtype == 20 {
+                // ChangeCipherSpec (TLS 1.3 middlebox compat) — ignore
+                continue;
+            } else if rtype == 21 {
+                // Plaintext Alert
+                closed = true;
+                break;
+            } else if rtype == 22 {
+                // Plaintext ServerHello
+                if !tls.process_server_hello(&body) {
+                    return Err(Status::IntegrityError);
+                }
+            } else if rtype == 23 {
+                let Some((inner_type, pt)) = tls.decrypt_record(&hdr, &body) else {
+                    return Err(Status::IntegrityError);
+                };
+                if inner_type == 22 {
+                    hs_buf.extend_from_slice(&pt);
+                    while hs_buf.len() >= 4 {
+                        let mlen = ((hs_buf[1] as usize) << 16)
+                            | ((hs_buf[2] as usize) << 8)
+                            | (hs_buf[3] as usize);
+                        if hs_buf.len() < 4 + mlen {
+                            break;
+                        }
+                        let msg: Vec<u8> = hs_buf[..4 + mlen].to_vec();
+                        hs_buf.drain(0..4 + mlen);
+                        if let Some(cfin) = tls.feed_handshake_msg(&msg) {
+                            send_tcp_bytes(&cfin, &mut my_seq, peer_seq);
+                            if !sent_http && tls.is_app_ready() {
+                                let req_path = if path.is_empty() { "/" } else { path };
+                                let mut req = Vec::with_capacity(256);
+                                req.extend_from_slice(b"GET ");
+                                req.extend_from_slice(req_path.as_bytes());
+                                req.extend_from_slice(b" HTTP/1.1\r\nHost: ");
+                                req.extend_from_slice(host_hdr.as_bytes());
+                                req.extend_from_slice(
+                                    b"\r\nUser-Agent: ZirvOS/1.0-Beta\r\nAccept: */*\r\nConnection: close\r\n\r\n",
+                                );
+                                let enc_req = tls.encrypt_record(23, &req);
+                                send_tcp_bytes(&enc_req, &mut my_seq, peer_seq);
+                                sent_http = true;
+                            }
+                        }
+                    }
+                } else if inner_type == 23 {
+                    let take = pt.len().min(cap - out.len());
+                    out.extend_from_slice(&pt[..take]);
+                } else if inner_type == 21 {
+                    // Encrypted close_notify alert
+                    closed = true;
+                    break;
+                }
+            }
+        }
+
+        if closed {
+            break;
+        }
+    }
+
+    let _ = ZIRVNET.lock().send_tcp_raw(
+        dst_mac,
+        target_ip,
+        src_port,
+        port,
+        my_seq,
+        peer_seq,
+        TCP_ACK | TCP_FIN,
+        &[],
+    );
 
     if out.is_empty() {
         Err(Status::TimedOut)

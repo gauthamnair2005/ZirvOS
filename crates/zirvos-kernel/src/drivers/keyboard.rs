@@ -43,6 +43,7 @@ struct KeyboardState {
     lalt: bool,
     ralt: bool,
     super_down: bool,
+    super_combo_used: bool,
     caps_down: bool,
     num_down: bool,
     scroll_down: bool,
@@ -53,6 +54,7 @@ struct KeyboardState {
     pause_skip: u8,
     serial_esc: u8, // 0 = normal, 1 = saw ESC (0x1B), 2 = saw CSI '['
     prev_hid_gui: bool,
+    hid_gui_combo_used: bool,
     prev_hid_keys: [u8; 6],
     ring: [KeyEvent; RING_CAP],
     head: usize,
@@ -70,6 +72,7 @@ impl KeyboardState {
             lalt: false,
             ralt: false,
             super_down: false,
+            super_combo_used: false,
             caps_down: false,
             num_down: false,
             scroll_down: false,
@@ -80,6 +83,7 @@ impl KeyboardState {
             pause_skip: 0,
             serial_esc: 0,
             prev_hid_gui: false,
+            hid_gui_combo_used: false,
             prev_hid_keys: [0; 6],
             ring: [EMPTY_KEY; RING_CAP],
             head: 0,
@@ -128,6 +132,9 @@ impl KeyboardState {
         }
         if self.alt() {
             m |= KeyEvent::MOD_ALT;
+        }
+        if self.super_down || self.prev_hid_gui {
+            m |= KeyEvent::MOD_SUPER;
         }
         m
     }
@@ -180,7 +187,16 @@ impl KeyboardState {
                 } else if code == 0x38 {
                     self.ralt = false;
                 } else if code == 0x5B || code == 0x5C {
+                    let was_standalone = self.super_down && !self.super_combo_used;
                     self.super_down = false;
+                    self.super_combo_used = false;
+                    if was_standalone {
+                        self.push(KeyEvent {
+                            code: KeyCode::Super,
+                            modifiers: self.modifiers(),
+                            ascii: 0,
+                        });
+                    }
                 }
                 return;
             }
@@ -196,16 +212,15 @@ impl KeyboardState {
                 0x5B | 0x5C => {
                     if !self.super_down {
                         self.super_down = true;
-                        self.push(KeyEvent {
-                            code: KeyCode::Super,
-                            modifiers: self.modifiers(),
-                            ascii: 0,
-                        });
+                        self.super_combo_used = false;
                     }
                     return;
                 }
                 0x35 => {
                     // Extended Numpad '/'
+                    if self.super_down {
+                        self.super_combo_used = true;
+                    }
                     self.push(KeyEvent {
                         code: KeyCode::Char,
                         modifiers: self.modifiers(),
@@ -219,10 +234,27 @@ impl KeyboardState {
                 0x4D => KeyCode::Right,
                 0x47 => KeyCode::Home,
                 0x4F => KeyCode::End,
+                0x49 => KeyCode::PageUp,
+                0x51 => KeyCode::PageDown,
+                0x52 => KeyCode::Insert,
                 0x53 => KeyCode::Delete,
+                0x37 => KeyCode::PrintScreen,
                 0x1C => KeyCode::Enter,
+                // OEM Laptop / USB Multimedia & ACPI Function Scancodes (HP, Dell, Lenovo, Generic)
+                0x30 => KeyCode::VolumeUp,
+                0x2E => KeyCode::VolumeDown,
+                0x20 => KeyCode::VolumeMute,
+                0x22 => KeyCode::MediaPlayPause,
+                0x19 => KeyCode::MediaNext,
+                0x10 => KeyCode::MediaPrev,
+                0x24 => KeyCode::MediaStop,
+                0x6C | 0x21 => KeyCode::BrightnessDown,
+                0x65 | 0x1E => KeyCode::BrightnessUp,
                 _ => return,
             };
+            if self.super_down {
+                self.super_combo_used = true;
+            }
             self.push(KeyEvent {
                 code: key,
                 modifiers: self.modifiers(),
@@ -286,12 +318,28 @@ impl KeyboardState {
             return;
         }
 
+        if self.super_down {
+            self.super_combo_used = true;
+        }
         let mods = self.modifiers();
         match code {
             0x01 => self.push(KeyEvent { code: KeyCode::Escape, modifiers: mods, ascii: 0 }),
             0x0E => self.push(KeyEvent { code: KeyCode::Backspace, modifiers: mods, ascii: 0 }),
             0x0F => self.push(KeyEvent { code: KeyCode::Tab, modifiers: mods, ascii: 0 }),
             0x1C => self.push(KeyEvent { code: KeyCode::Enter, modifiers: mods, ascii: 0 }),
+            // Function row F1..F12 (HP/Dell/Lenovo & standard AT Set-1)
+            0x3B => self.push(KeyEvent { code: KeyCode::F1, modifiers: mods, ascii: 0 }),
+            0x3C => self.push(KeyEvent { code: KeyCode::F2, modifiers: mods, ascii: 0 }),
+            0x3D => self.push(KeyEvent { code: KeyCode::F3, modifiers: mods, ascii: 0 }),
+            0x3E => self.push(KeyEvent { code: KeyCode::F4, modifiers: mods, ascii: 0 }),
+            0x3F => self.push(KeyEvent { code: KeyCode::F5, modifiers: mods, ascii: 0 }),
+            0x40 => self.push(KeyEvent { code: KeyCode::F6, modifiers: mods, ascii: 0 }),
+            0x41 => self.push(KeyEvent { code: KeyCode::F7, modifiers: mods, ascii: 0 }),
+            0x42 => self.push(KeyEvent { code: KeyCode::F8, modifiers: mods, ascii: 0 }),
+            0x43 => self.push(KeyEvent { code: KeyCode::F9, modifiers: mods, ascii: 0 }),
+            0x44 => self.push(KeyEvent { code: KeyCode::F10, modifiers: mods, ascii: 0 }),
+            0x57 => self.push(KeyEvent { code: KeyCode::F11, modifiers: mods, ascii: 0 }),
+            0x58 => self.push(KeyEvent { code: KeyCode::F12, modifiers: mods, ascii: 0 }),
             // Numpad cluster (0x47..=0x53): emits digits when NumLock ON, nav keys when NumLock OFF
             0x4A => self.push(KeyEvent { code: KeyCode::Char, modifiers: mods, ascii: b'-' }),
             0x4E => self.push(KeyEvent { code: KeyCode::Char, modifiers: mods, ascii: b'+' }),
@@ -359,15 +407,20 @@ impl KeyboardState {
         let shift = self.shift();
         let gui = (mod_byte & 0x88) != 0; // Bit 3 = Left GUI (Super), Bit 7 = Right GUI (Super)
 
-        let mods = self.modifiers();
-        if gui && !self.prev_hid_gui {
+        if !gui && self.prev_hid_gui && !self.hid_gui_combo_used {
+            self.prev_hid_gui = false;
             self.push(KeyEvent {
                 code: KeyCode::Super,
-                modifiers: mods,
+                modifiers: self.modifiers(),
                 ascii: 0,
             });
+        } else {
+            if gui && !self.prev_hid_gui {
+                self.hid_gui_combo_used = false;
+            }
+            self.prev_hid_gui = gui;
         }
-        self.prev_hid_gui = gui;
+        let mods = self.modifiers();
         let keys = &report[2..8];
 
         // Ignore rollover error reports (all 0x01)
@@ -382,6 +435,9 @@ impl KeyboardState {
             // Emit key-down events only on newly pressed keys (not present in previous report)
             if self.prev_hid_keys.contains(&usage) {
                 continue;
+            }
+            if gui {
+                self.hid_gui_combo_used = true;
             }
             match usage {
                 0x39 => {
@@ -400,13 +456,32 @@ impl KeyboardState {
                 0x29 => self.push(KeyEvent { code: KeyCode::Escape, modifiers: mods, ascii: 0 }),
                 0x2A => self.push(KeyEvent { code: KeyCode::Backspace, modifiers: mods, ascii: 0 }),
                 0x2B => self.push(KeyEvent { code: KeyCode::Tab, modifiers: mods, ascii: 0 }),
+                0x3A => self.push(KeyEvent { code: KeyCode::F1, modifiers: mods, ascii: 0 }),
+                0x3B => self.push(KeyEvent { code: KeyCode::F2, modifiers: mods, ascii: 0 }),
+                0x3C => self.push(KeyEvent { code: KeyCode::F3, modifiers: mods, ascii: 0 }),
+                0x3D => self.push(KeyEvent { code: KeyCode::F4, modifiers: mods, ascii: 0 }),
+                0x3E => self.push(KeyEvent { code: KeyCode::F5, modifiers: mods, ascii: 0 }),
+                0x3F => self.push(KeyEvent { code: KeyCode::F6, modifiers: mods, ascii: 0 }),
+                0x40 => self.push(KeyEvent { code: KeyCode::F7, modifiers: mods, ascii: 0 }),
+                0x41 => self.push(KeyEvent { code: KeyCode::F8, modifiers: mods, ascii: 0 }),
+                0x42 => self.push(KeyEvent { code: KeyCode::F9, modifiers: mods, ascii: 0 }),
+                0x43 => self.push(KeyEvent { code: KeyCode::F10, modifiers: mods, ascii: 0 }),
+                0x44 => self.push(KeyEvent { code: KeyCode::F11, modifiers: mods, ascii: 0 }),
+                0x45 => self.push(KeyEvent { code: KeyCode::F12, modifiers: mods, ascii: 0 }),
+                0x46 => self.push(KeyEvent { code: KeyCode::PrintScreen, modifiers: mods, ascii: 0 }),
+                0x49 => self.push(KeyEvent { code: KeyCode::Insert, modifiers: mods, ascii: 0 }),
                 0x4A => self.push(KeyEvent { code: KeyCode::Home, modifiers: mods, ascii: 0 }),
+                0x4B => self.push(KeyEvent { code: KeyCode::PageUp, modifiers: mods, ascii: 0 }),
                 0x4C => self.push(KeyEvent { code: KeyCode::Delete, modifiers: mods, ascii: 0 }),
                 0x4D => self.push(KeyEvent { code: KeyCode::End, modifiers: mods, ascii: 0 }),
+                0x4E => self.push(KeyEvent { code: KeyCode::PageDown, modifiers: mods, ascii: 0 }),
                 0x4F => self.push(KeyEvent { code: KeyCode::Right, modifiers: mods, ascii: 0 }),
                 0x50 => self.push(KeyEvent { code: KeyCode::Left, modifiers: mods, ascii: 0 }),
                 0x51 => self.push(KeyEvent { code: KeyCode::Down, modifiers: mods, ascii: 0 }),
                 0x52 => self.push(KeyEvent { code: KeyCode::Up, modifiers: mods, ascii: 0 }),
+                0x7F => self.push(KeyEvent { code: KeyCode::VolumeMute, modifiers: mods, ascii: 0 }),
+                0x80 => self.push(KeyEvent { code: KeyCode::VolumeUp, modifiers: mods, ascii: 0 }),
+                0x81 => self.push(KeyEvent { code: KeyCode::VolumeDown, modifiers: mods, ascii: 0 }),
                 _ => {
                     if let Some(ch) = hid_usage_to_ascii(usage, shift, self.caps_lock) {
                         self.push(KeyEvent {

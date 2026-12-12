@@ -11,6 +11,7 @@ const ASM_MODULES: &[&str] = &[
     "asm/ap_trampoline.asm",
     "asm/hw_io.asm",
     "asm/fb_blit.asm",
+    "asm/cpu_probe.asm",
 ];
 
 fn find_nasm() -> PathBuf {

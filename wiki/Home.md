@@ -1,12 +1,12 @@
 <p align="center">
-  <img src="https://raw.githubusercontent.com/gauthamnair2005/ZirvOS/main/docs/assets/hero-banner.svg" alt="ZirvOS — Pure-Rust Non-POSIX Capability Operating System" width="100%"/>
+  <img src="https://raw.githubusercontent.com/gauthamnair2005/ZirvOS/main/docs/assets/hero-banner.svg" alt="ZirvOS v1.0 Beta" width="100%"/>
 </p>
 
 # ZirvOS Wiki
 
 Welcome to the official **ZirvOS** documentation wiki — synchronized directly from the canonical manuals in `/docs` and `SECURITY.md`.
 
-**ZirvOS `v0.7.x`** is a non-POSIX, capability-based hybrid x86_64 operating system written from scratch in **pure Rust &amp; native x86_64 NASM assembly** (`0` external crates · `0` C code) featuring the rounded **Crystal Glass (`ZirvGlass`)** UI engine, circular **Crystal Start Orb** (`Windows`/`Super` key), universal keyboard **`Tab` UI navigation**, system-wide **Clipboard Manager** (`Ctrl+C`/`X`/`V`/`A` + `Alt+V` popup), centralized `/etc/ui/theme.conf` &amp; **ZirvSDK** declarative app framework, live 8-way window resizing &amp; maximize/restore toggling, 9 procedural &amp; native-HD scenic wallpapers, native **Intel 10th-Gen+ iGPU** driver (`UHD 610`–`Xe`), pure-black boot splash with the geometric **ZirvOS Tri-Facet Crystal Core** emblem and dual-orbital buffer circle, 12 everyday apps &amp; 8 games, Merkle-sealed Read-Only **ZirvFS v2.0** ISO root + RAM `tmpfs` + `exFAT` + ChaCha20-Poly1305 AEAD, and bare-metal USB xHCI Hub/hot-plug + Intel LPSS I2C-HID + PS/2 input drivers.
+**ZirvOS `v1.0 Beta`** is a non-POSIX, capability-based hybrid x86_64 operating system written from scratch in **pure Rust &amp; native x86_64 NASM assembly** (`0` external crates · `0` C code) featuring the rounded **Crystal Glass (`ZirvGlass`)** UI engine, circular **Crystal Start Orb** (`Windows`/`Super` key), universal keyboard **`Tab` UI navigation**, system-wide **Clipboard Manager** (`Ctrl+C`/`X`/`V`/`A` + `Alt+V` popup), centralized `/etc/ui/theme.conf` &amp; **ZirvSDK** declarative app framework, live 8-way window resizing &amp; maximize/restore toggling, 9 procedural &amp; native-HD scenic wallpapers, native **Intel 10th-Gen+ iGPU** driver (`UHD 610`–`Xe`), pure-black boot splash with the geometric **ZirvOS Tri-Facet Crystal Core** emblem and dual-orbital buffer circle, 12 everyday apps &amp; 8 games, Merkle-sealed Read-Only **ZirvFS v2.0** ISO root + RAM `tmpfs` + `exFAT` + ChaCha20-Poly1305 AEAD, and bare-metal USB xHCI Hub/hot-plug + Intel LPSS I2C-HID + PS/2 input drivers.
 
 ---
 
@@ -33,13 +33,13 @@ Welcome to the official **ZirvOS** documentation wiki — synchronized directly 
 | :--- | :--- |
 | [[Architecture and Syscall ABI]] | 9 workspace crates, canonical 64-bit VM + UC MMIO arena, UEFI ISO boot, xAPIC-UC/x2APIC, SMP, USB xHCI / Intel I2C-HID &amp; full Syscall ABI |
 | [[Developer and Kernel Manual]] | Deep kernel internals, page tables, `IrqSpinLock` discipline, driver authoring &amp; build system |
-| [[Roadmap and Contributing]] | Zero-crate invariant, `unsafe` audit rules, PR checklist &amp; `v0.8+` milestones |
+| [[Roadmap and Contributing]] | Zero-crate invariant, `unsafe` audit rules, PR checklist &amp; post-Beta milestones |
 
 ### Security &amp; Governance
 | Page | Description |
 | :--- | :--- |
 | [[Security Architecture and Threat Model]] | Trust domains, `SMEP`/`SMAP`/`UMIP`/`NXE`/`SWAPGS`, ChaCha20-Poly1305 AEAD, Sealed RootFS Merkle verify, Audit Ring &amp; threat matrix |
-| [[Security Policy]] | Supported versions (`v0.7.x`/`v0.6.x`), private vulnerability reporting, CVSS SLAs, Safe Harbor &amp; `SHA256SUMS.txt` |
+| [[Security Policy]] | Supported versions (`v1.0 Beta`/`v0.8.x`), private vulnerability reporting, CVSS SLAs, Safe Harbor &amp; `SHA256SUMS.txt` |
 
 ---
 

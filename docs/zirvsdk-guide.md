@@ -1,6 +1,6 @@
 # ZirvSDK & Centralized Crystal Glass UI Architecture
 
-**ZirvOS `v0.7.0`** introduces a centralized, file-governed graphical design system (**ZirvFlux Crystal Glass** / `ZirvGlass`) paired with **ZirvSDK** (`crates/zirv-sdk`), a pure-Rust `#![no_std]` declarative UI framework with **0 external crates**.
+**ZirvOS `v1.0 Beta`** includes a centralized, file-governed graphical design system (**ZirvFlux Crystal Glass** / `ZirvGlass`) paired with **ZirvSDK** (`crates/zirv-sdk`), a pure-Rust `#![no_std]` declarative UI framework with **0 external crates**.
 
 Applications describe **what** content and semantic actions they expose, while ZirvOS centrally governs **how** every surface, spacing token, animation duration, glass refraction strength, theme mode, wallpaper, and accent color renders. When ZirvOS evolves its visual language or updates `/etc/ui/theme.conf`, every system and third-party app built with `zirv-sdk` upgrades automatically without changing a single line of app code.
 

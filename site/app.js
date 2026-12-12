@@ -1,410 +1,580 @@
-/* ZirvOS Minimalist Website Runtime — Pure Vanilla JS (Zero Dependencies, Zero SVG) */
-(() => {
+/* ZirvOS Website Interactive Runtime (Zero external dependencies, zero inline SVG) */
+(function () {
+  "use strict";
+
   const REPO = "gauthamnair2005/ZirvOS";
-  const FALLBACK_MANIFEST = {
-    version: "v0.7.0",
-    commit: "main",
-    total_bytes: 2150000,
-    binaries: {
-      "ZIRVUI.ELF": 1190280,
-      "ZIRVIUM.ELF": 698720,
-      "ZIRVSHELL.ELF": 233840,
-      "INIT.ELF": 30128,
-      "BOOTX64.EFI": 11776,
-    },
-    codebase: { crate_count: 9, rs_files: 112, loc: 53000, external_crates: 0 },
-  };
+  const page = document.body.dataset.page || "home";
+  const V = window.ZIRVOS_VERSION || { fill: (s) => s, tag: "v1.0-beta", iso: "zirvos-v1.0-beta.iso" };
 
-  /* ---------------- Theme Toggle ---------------- */
-  const root = document.documentElement;
-  root.setAttribute("data-theme", localStorage.getItem("zirvos-theme-v3") || "light");
+  initTheme();
+  initCopy();
 
-  const themeBtn = document.getElementById("theme-toggle");
-  const syncThemeBtn = () => {
-    if (themeBtn) themeBtn.textContent = root.getAttribute("data-theme") === "dark" ? "Light" : "Dark";
-  };
-  syncThemeBtn();
-  themeBtn?.addEventListener("click", () => {
-    const next = root.getAttribute("data-theme") === "dark" ? "light" : "dark";
-    root.setAttribute("data-theme", next);
-    localStorage.setItem("zirvos-theme-v3", next);
-    syncThemeBtn();
-  });
-
-  /* ---------------- Copy Buttons ---------------- */
-  document.querySelectorAll("[data-copy-target]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const target = document.getElementById(btn.dataset.copyTarget);
-      if (!target) return;
-      navigator.clipboard?.writeText(target.textContent || "");
-      const prev = btn.textContent;
-      btn.textContent = "Copied";
-      setTimeout(() => (btn.textContent = prev), 1400);
-    });
-  });
-
-  const page = document.body.dataset.page;
   if (page === "home") {
+    initGallery();
+    initLightbox();
+  }
+  if (page === "architecture") {
     initArchitecture();
     initShell();
     initQemuBuilder();
     loadTelemetryAndReleases();
-  } else if (page === "docs") {
+  }
+  if (page === "docs") {
     initDocs();
+  }
+
+  /* ==================== THEME ==================== */
+  function initTheme() {
+    const root = document.documentElement;
+    const btn = document.getElementById("theme-toggle");
+    const saved = localStorage.getItem("zirvos-theme");
+    const initial =
+      saved === "dark" || saved === "light"
+        ? saved
+        : window.matchMedia?.("(prefers-color-scheme: dark)").matches
+          ? "dark"
+          : "light";
+
+    const apply = (mode) => {
+      root.setAttribute("data-theme", mode);
+      if (btn) btn.textContent = mode === "dark" ? "Light" : "Dark";
+    };
+    apply(initial);
+
+    btn?.addEventListener("click", () => {
+      const next = root.getAttribute("data-theme") === "dark" ? "light" : "dark";
+      localStorage.setItem("zirvos-theme", next);
+      apply(next);
+    });
+  }
+
+  /* ==================== COPY BUTTONS ==================== */
+  function initCopy() {
+    document.querySelectorAll("[data-copy-target]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const el = document.getElementById(btn.dataset.copyTarget);
+        if (!el) return;
+        navigator.clipboard?.writeText(el.textContent.trim()).then(() => {
+          const orig = btn.textContent;
+          btn.textContent = "Copied";
+          setTimeout(() => (btn.textContent = orig), 1400);
+        });
+      });
+    });
+  }
+
+  /* ==================== NOVICE HOMEPAGE SCREENSHOT GALLERY ==================== */
+  function initGallery() {
+    const SHOTS = [
+      {
+        src: "screenshots/desktop.png",
+        title: "Crystal Glass Desktop & Start Menu",
+        desc: "Translucent glass taskbar, instant search across 17 built-in apps, light & dark themes, and 9 scenic wallpapers.",
+      },
+      {
+        src: "screenshots/app-store.png",
+        title: "Interactive ZirvOS App Store",
+        desc: "Animated spotlight banner, customizable color vibes, screenshot previews, and one-click app & update management.",
+      },
+      {
+        src: "screenshots/zirv-office.png",
+        title: "Built-In ZirvOffice Suite",
+        desc: "Create documents in ZirvWrite, crunch formulas in ZirvSheets, and design presentations in ZirvSlides.",
+      },
+      {
+        src: "screenshots/zirv-web.png",
+        title: "ZirvWeb Browser",
+        desc: "Clean, fast built-in web browser with secure HTTPS browsing and built-in quick bookmarks.",
+      },
+      {
+        src: "screenshots/settings-wifi.png",
+        title: "Easy Wi-Fi & Bluetooth Settings",
+        desc: "Connect to Wi-Fi networks, pair Bluetooth accessories, and tune display refresh rate and pointer speed in clicks.",
+      },
+      {
+        src: "screenshots/settings-about.png",
+        title: "System Overview & About",
+        desc: "See your computer summary, storage, network status, and ZirvOS {{FULL}} release details at a glance.",
+      },
+    ];
+
+    const mainImg = document.getElementById("gallery-main-img");
+    const titleEl = document.getElementById("gallery-title");
+    const descEl = document.getElementById("gallery-desc");
+    const prevBtn = document.getElementById("gallery-prev");
+    const nextBtn = document.getElementById("gallery-next");
+    const zoomBtn = document.getElementById("gallery-zoom-btn");
+    const thumbs = Array.from(document.querySelectorAll("#gallery-thumbs .gallery-thumb"));
+    if (!mainImg || !thumbs.length) return;
+
+    let current = 0;
+    const select = (idx) => {
+      current = (idx + SHOTS.length) % SHOTS.length;
+      const s = SHOTS[current];
+      mainImg.src = s.src;
+      mainImg.alt = s.title;
+      if (titleEl) titleEl.textContent = V.fill(s.title);
+      if (descEl) descEl.textContent = V.fill(s.desc);
+      thumbs.forEach((btn, i) => {
+        const active = i === current;
+        btn.classList.toggle("active", active);
+        btn.setAttribute("aria-selected", active ? "true" : "false");
+      });
+    };
+
+    thumbs.forEach((btn) => {
+      btn.addEventListener("click", () => select(Number(btn.dataset.shot || 0)));
+    });
+    prevBtn?.addEventListener("click", () => select(current - 1));
+    nextBtn?.addEventListener("click", () => select(current + 1));
+
+    const openCurrent = () => {
+      const s = SHOTS[current];
+      openLightbox(s.src, V.fill(`${s.title} — ${s.desc}`));
+    };
+    mainImg.addEventListener("click", openCurrent);
+    zoomBtn?.addEventListener("click", openCurrent);
+  }
+
+  function openLightbox(src, caption) {
+    const box = document.getElementById("lightbox");
+    const img = document.getElementById("lightbox-img");
+    const cap = document.getElementById("lightbox-cap");
+    if (!box || !img) return;
+    img.src = src;
+    img.alt = caption || "";
+    if (cap) cap.textContent = caption || "";
+    box.hidden = false;
+  }
+
+  function initLightbox() {
+    const box = document.getElementById("lightbox");
+    const closeBtn = document.getElementById("lightbox-close");
+    if (!box) return;
+
+    document.querySelectorAll("[data-lightbox-src]").forEach((el) => {
+      el.addEventListener("click", () => {
+        openLightbox(el.dataset.lightboxSrc, el.dataset.lightboxCap || el.alt || "");
+      });
+    });
+
+    const close = () => {
+      box.hidden = true;
+    };
+    closeBtn?.addEventListener("click", close);
+    box.addEventListener("click", (e) => {
+      if (e.target === box) close();
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && !box.hidden) close();
+    });
   }
 
   /* ==================== ARCHITECTURE INSPECTOR ==================== */
   function initArchitecture() {
-    const info = {
+    const DETAILS = {
       zirvui: {
-        title: "ZirvUI Workstation",
-        badges: ["crates/zirv-ui", "Ring-3", "Clipboard · Tab Nav · 12 Apps"],
-        body: "Crystal Glass desktop environment with circular Start Orb (Windows/Super key), universal keyboard Tab navigation, system-wide Clipboard Manager (Ctrl+C/X/V/A & Alt+V), live 8-way resizing, 9 procedural & scenic wallpapers, 12 everyday apps, and an 8-title Game Library.",
-        link: "docs.html?doc=user-guide",
-      },
-      zirvsdk: {
-        title: "ZirvSDK Centralized UI Framework",
-        badges: ["crates/zirv-sdk", "#![no_std]", "Tab Focus · /etc/ui/theme.conf"],
-        body: "Declarative single-source Ui::hit_test + Ui::render application SDK with built-in keyboard Tab focus rings. Developers describe content and semantic intent while ZirvOS centrally governs layout tokens, glass effects, and hot-reloadable themes.",
-        link: "docs.html?doc=zirvsdk-guide",
+        title: "ZirvUI Desktop",
+        crate: "crates/zirv-ui",
+        ring: "Ring 3",
+        desc: "Default Crystal Glass desktop with circular Start Orb, instant Start Menu search, Run Dialog (Alt+F2), Lock/Login screen, ZirvWeb browser, ZirvOffice suite, animated App Store (.zapp), OTA Updater (.zupd), LiveCD Installer, Wi-Fi & Bluetooth Settings, 9 wallpapers, and 8 games.",
+        doc: "docs.html?doc=user-guide",
       },
       zirvflux: {
-        title: "ZirvFlux Crystal Glass Compositor",
-        badges: ["crates/zirv-flux", "9 Wallpapers", "60 FPS Eased"],
-        body: "Ring-3 VMO-backed ARGB32 compositor with 2-pass blurred frosted glass, 4 native-HD scenic landscape renderers (Pine Forest, River Valley, Lush Meadow, Alpine Lake), dynamic resize cursors, and pure-black boot splash.",
-        link: "docs.html?doc=zirvsdk-guide",
+        title: "ZirvFlux & ZirvSDK",
+        crate: "crates/zirv-flux + zirv-sdk",
+        ring: "Ring 3",
+        desc: "Centralized Crystal Glass compositor (/etc/ui/theme.conf hot-reload), 2-pass blurred translucent VMO backdrop, dirty-rectangle blitting, anti-aliased fonts, cursor themes, 60 FPS animations, and declarative single-source ZirvSDK layout/hit-testing.",
+        doc: "docs.html?doc=zirvsdk-guide",
       },
       zirv3d: {
-        title: "Zirv3D v2.0 Engine",
-        badges: ["crates/zirv-3d", "#![no_std]", "SSE2 + PAT-WC"],
-        body: "Inline-ASM SSE2 math and 4-pixel SIMD Z-buffered rasterizer, Cook-Torrance PBR, 16×16 Hi-Z occlusion pyramid, mipmapped procedural atlas, Auto-DRS, HDR Bloom, and ACES tone mapping.",
-        link: "docs.html?doc=developer-guide",
+        title: "Zirv3D v2.0 PBR Engine",
+        crate: "crates/zirv-3d",
+        ring: "Ring 3",
+        desc: "Freestanding #![no_std] 3D PBR pipeline with Cook-Torrance shading, 16x16 Hi-Z occlusion, mipmapped procedural textures, HDR Bloom + ACES tone mapping, runtime SSE2/SSE4.2/optional-AVX2 dispatch, Auto-DRS, and PAT-WC / VirtIO-GPU presentation.",
+        doc: "docs.html?doc=user-guide#6-games-library-zirv3d-v20",
+      },
+      zirvweb: {
+        title: "ZirvWeb & ZirvOffice",
+        crate: "crates/zirv-ui",
+        ring: "Ring 3",
+        desc: "Zero-heap HTML5/CSS/ZirvJS browser running directly over Ring-0 TLS 1.3 (X25519 + ChaCha20-Poly1305) alongside the native ZirvOffice Suite (ZirvWrite, ZirvSheets with live formula evaluation, and ZirvSlides).",
+        doc: "docs.html?doc=user-guide",
       },
       zirvshell: {
-        title: "ZirvShell & Ring-3 Init",
-        badges: ["crates/zirv-shell", "crates/zirvos-init", "257.8 KiB"],
-        body: "Non-POSIX structured command & native kernel Pipe shell — includes mkfs.zirvfs, mkfs.fat32, GPT part/fdisk, lsblk, blkid, df, mount, fsck, and network diagnostics.",
-        link: "docs.html?doc=zirvshell-reference",
+        title: "ZirvShell",
+        crate: "crates/zirv-shell",
+        ring: "Ring 3",
+        desc: "Non-POSIX command shell connecting commands over native kernel Pipe handles (|), covering storage, ZirvFS snapshots, Wi-Fi/BT, TLS/SNTP, multi-user admin elevation, CPU capability inspection, and security audits.",
+        doc: "docs.html?doc=zirvshell-reference",
       },
-      kernel: {
-        title: "Zirvium Kernel — Native x86_64 NASM Core, Memory & SMP",
-        badges: ["crates/zirvos-kernel", "5 NASM ELF64 Modules", "64 TiB HHDM"],
-        body: "64 TiB Higher-Half Direct Map (1 GiB / 2 MiB huge pages), dedicated UC MMIO & PAT-WC VRAM arenas, 5 hand-written x86_64 NASM modules (SMAP-safe ISR traps, SYSCALL/o64 sysret + FXSAVE, 16→32→64-bit SMP AP trampoline, fenced MMIO/DMA/PCI, movnti VRAM blitter), calibrated TSC timing, and 250 Hz LAPIC preemption.",
-        link: "docs.html?doc=architecture-reference",
+      init: {
+        title: "zirvos-init Verifier",
+        crate: "crates/zirvos-init",
+        ring: "Ring 3",
+        desc: "First Ring-3 capability task spawned by Zirvium; verifies VMO memory mappings, generational handle rights attenuation, Channel IPC, and async Port/Timer delivery before launching ZirvUI.",
+        doc: "docs.html?doc=architecture-reference",
       },
       caps: {
-        title: "CSpace Capabilities & Syscalls",
-        badges: ["crates/zirvos-abi", "46 Syscalls", "11 Rights"],
-        body: "Unforgeable 32-bit generational Handle capabilities across Task, Thread, Channel, Vmo, Port, Timer, Pipe, Irq, and Mmio objects with rights attenuation and USER_ADDR_MAX validation.",
-        link: "docs.html?doc=architecture-reference",
+        title: "Zirvium Kernel, Capabilities & Multi-User",
+        crate: "crates/zirvos-kernel",
+        ring: "Ring 0",
+        desc: "Generational 32-bit capability handles (index + generation) defending against ABA replay, 11-bit rights attenuation, PBKDF2-HMAC-SHA256 multi-user auth, scoped 'admin' elevation, 250 Hz SMP scheduler, and Ring-0 Security Audit Ring.",
+        doc: "docs.html?doc=security-architecture",
+      },
+      mm: {
+        title: "64 TiB Memory & 6 NASM x86_64 Modules",
+        crate: "crates/zirvos-kernel/src/arch",
+        ring: "Ring 0",
+        desc: "64 TiB HHDM via 1 GiB/2 MiB pages, UC MMIO arena, segregated slab + buddy allocator, and 6 native NASM ELF64 modules including cpu_caps.asm (runtime SSE2/SSE4.2/ERMS/optional-AVX2 prober safe on Pentium Gold 6405U).",
+        doc: "docs.html?doc=developer-guide",
       },
       zirvfs: {
-        title: "ZirvFS v1.0 Filesystem",
-        badges: ["zirvos-kernel/src/zirvfs", "CRC32C + SHA-256", "CoW + VCS"],
-        body: "Copy-on-Write filesystem with 4-way mirrored atomic Uberblocks, per-file immutable versions, O(1) commits/branches/rollbacks, Mirror2 & 3+1 XOR self-healing, SSD wear leveling + TRIM, HDD C-LOOK seek sorting, and GPT/FAT32/ZirvFS formatters.",
-        link: "docs.html?doc=zirvfs-guide",
+        title: "ZirvFS v2.0 & Multi-Filesystem VFS",
+        crate: "crates/zirvos-kernel/src/zirvfs",
+        ring: "Ring 0",
+        desc: "Copy-on-Write versioned ZirvFS v2.0 with CRC32C + SHA-256 Merkle sealing, ChaCha20-Poly1305 AEAD, Mirror2 & 3+1 XOR parity, WORM ACLs, RAM tmpfs, plus native FAT32, exFAT, ext4, NTFS (RO), and Btrfs (RO) drivers.",
+        doc: "docs.html?doc=zirvfs-guide",
       },
       zirvnet: {
-        title: "ZirvNet v1.0 TCP/IP Stack",
-        badges: ["zirvos-kernel/src/zirvnet", "RFC 791/792/793/1035/2131"],
-        body: "Hardware-agnostic NetDriver stack implementing Ethernet II, ARP, IPv4 + CIDR LPM routing + lo0 loopback, ICMP ping/traceroute, DHCPv4, cached DNS, and live TCP + HTTP/1.1 GET.",
-        link: "docs.html?doc=zirvnet-guide",
+        title: "ZirvNet TCP/IP, TLS 1.3 & SNTP",
+        crate: "crates/zirvos-kernel/src/zirvnet",
+        ring: "Ring 0",
+        desc: "Modular RFC-compliant IPv4 stack (Ethernet II, ARP, CIDR LPM, ICMP, UDP, DHCPv4, DNS, TCP), pure-Rust TLS 1.3 (X25519 + HKDF-SHA256 + ChaCha20-Poly1305) HTTPS client, and UDP SNTP network time sync.",
+        doc: "docs.html?doc=zirvnet-guide",
+      },
+      wireless: {
+        title: "Realtek RTL8723DE Wi-Fi & USB Bluetooth HCI",
+        crate: "crates/zirvos-kernel/src/drivers/{wifi,bt_hci}.rs",
+        ring: "Ring 0",
+        desc: "Full PCIe Realtek RTL8723DE (10EC:D723) 802.11n Wi-Fi driver (EFUSE MAC, 8051 MCU, PTA BT-coex, DMA rings, WPA2-PSK 4-way handshake + CCMP) paired with USB xHCI Bluetooth HCI 4.2/5.x (BR/EDR Inquiry, BLE Scan, SSP Just-Works, ACL/L2CAP).",
+        doc: "docs.html?doc=zirvnet-guide",
       },
       drivers: {
-        title: "Bare-Metal Intel iGPU, USB xHCI, I2C-HID & PCIe Drivers",
-        badges: ["Intel 10th-Gen+ iGPU", "xHCI Hubs · I2C-HID", "VirtIO · AHCI · HDA"],
-        body: "Native Intel Gen9.5–Xe iGPU driver (UHD 610 GT1 GGC stolen VRAM, PAT-WC, PIPE_FRMCOUNT VBlank, eDP PWM), full USB 3.x xHCI with Hubs & live hot-plugging, shared HID report parser, Intel LPSS DesignWare I2C-HID & hardened PS/2 8042 input, VirtIO-GPU 1.0, Intel HDA Audio, and AHCI 1.x SATA.",
-        link: "docs.html?doc=developer-guide",
+        title: "Hardware & Bare-Metal Laptop Drivers",
+        crate: "crates/zirvos-kernel/src/drivers",
+        ring: "Ring 0",
+        desc: "NVMe 1.4 PCIe, AHCI SATA, Intel 10th-Gen+ iGPU (UHD 610–Xe), VirtIO-GPU 1.0, Bochs VBE, Intel E1000e, RTL8168/RTL8139, xHCI USB 3.x + Hubs, Intel LPSS I2C-HID & generic Touchpad, OEM F-key matrix, and Intel HDA / AC97.",
+        doc: "docs.html?doc=architecture-reference",
       },
       boot: {
-        title: "Pure-Rust UEFI Bootloader",
-        badges: ["crates/zirvos-boot", "x86_64-unknown-uefi", "10.5 KiB"],
-        body: "Zero-dependency PE32+ UEFI loader configuring 1 GiB/2 MiB 64 TiB HHDM page tables, discovering GOP & ACPI RSDP, loading all ELFs from ESP, exiting Boot Services, and jumping to higher-half _start.",
-        link: "docs.html?doc=architecture-reference",
+        title: "BOOTX64.EFI UEFI Loader",
+        crate: "crates/zirvos-boot",
+        ring: "UEFI",
+        desc: "Pure-Rust UEFI boot manager for El Torito ISO and FAT32 ESP: verifies sealed rootfs.zirvfs against rootfs.sha256, negotiates 32bpp GOP display, builds 64 TiB 1G/2M page tables, and hands BootInfo to Zirvium.",
+        doc: "docs.html?doc=getting-started",
       },
     };
 
-    const tEl = document.getElementById("insp-title");
-    const bEl = document.getElementById("insp-badges");
-    const pEl = document.getElementById("insp-body");
-    const lEl = document.getElementById("insp-link");
-    if (!tEl || !bEl || !pEl || !lEl) return;
+    const nodes = document.querySelectorAll("[data-arch]");
+    const tEl = document.getElementById("arch-title");
+    const cEl = document.getElementById("arch-crate");
+    const rEl = document.getElementById("arch-ring");
+    const dEl = document.getElementById("arch-desc");
+    const lEl = document.getElementById("arch-doc-link");
 
-    document.querySelectorAll("[data-mod]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const d = info[btn.dataset.mod];
-        if (!d) return;
-        document.querySelectorAll("[data-mod]").forEach((b) => b.classList.toggle("active", b === btn));
-        tEl.textContent = d.title;
-        bEl.textContent = "";
-        d.badges.forEach((txt) => {
-          const s = document.createElement("span");
-          s.className = "tag";
-          s.textContent = txt;
-          s.style.marginRight = "6px";
-          bEl.appendChild(s);
-        });
-        pEl.textContent = d.body;
-        lEl.href = d.link;
-      });
-    });
+    const select = (key) => {
+      const info = DETAILS[key];
+      if (!info) return;
+      nodes.forEach((n) => n.classList.toggle("active", n.dataset.arch === key));
+      if (tEl) tEl.textContent = info.title;
+      if (cEl) cEl.textContent = info.crate;
+      if (rEl) rEl.textContent = info.ring;
+      if (dEl) dEl.textContent = info.desc;
+      if (lEl) lEl.setAttribute("href", info.doc);
+    };
+
+    nodes.forEach((n) => n.addEventListener("click", () => select(n.dataset.arch)));
   }
 
-  /* ==================== ZIRVSHELL SIMULATOR ==================== */
+  /* ==================== INTERACTIVE ZIRVSHELL ==================== */
   function initShell() {
-    const out = document.getElementById("term-output");
-    const form = document.getElementById("term-form");
-    const input = document.getElementById("term-input");
+    const out = document.getElementById("shell-output");
+    const form = document.getElementById("shell-form");
+    const input = document.getElementById("shell-input");
     if (!out || !form || !input) return;
 
-    const responses = {
-      help: [
-        "ZirvShell v0.7 — Non-POSIX Structured Pipe Shell",
-        "Disk & FS : lsblk | blkid | df | fsck | fs info | fs wear | fs io",
-        "Network   : net info | ping <host> | dns <host> | http <host>",
-        "System    : sys info | dmesg | dev list | clear",
-        "Pipes     : <cmd> | filter <pat> | reject <pat> | count | head [n]",
-      ].join("\n"),
-      dmesg: [
-        "[  OK  ] Timing: TSC calibrated at 2411 MHz",
-        "[ps2]  AUX Port 2 mouse/touchpad=true (wheel=true)",
-        "[xhci] 00:14.0 8086:02ed online (16 ports, CSZ=64B, scratchpads=16)",
-        "[i2c]  00:15.0 8086:02e8 DesignWare BAR0=0x4010000000 comp=0x44570140",
-        "[gpu]  Intel UHD Graphics 610 (Comet Lake-U GT1) [intel-igpu] (1920x1080x32bpp, stolen=64 MiB, PAT-WC=true, UMA=true)",
-        "[smp]  Multi-core bring-up complete: 4/4 CPU core(s) online (BSP LAPIC=0)",
-      ].join("\n"),
-      lsblk: [
-        "IDX NAME         SIZE MEDIA       RO  FSTYPE         MOUNTPOINT   LABEL",
-        "0   ramblk0     16MiB RAM-Disk    rw  ZirvFS v1.0    -            ZirvFS-Root",
-        "1   sata0      504MiB HDD-7200rpm ro  UEFI-ESP       [BOOT-ESP]   ZIRVOS-BOOT",
-        "2   sata1       32MiB HDD-7200rpm rw  ZirvFS v1.0    zirvfs://    satavault",
-      ].join("\n"),
-      blkid: [
-        '/dev/ramblk0 (idx=0): TYPE="ZirvFS v1.0" UBERBLOCKS=4/4 TXG=7',
-        '/dev/sata0   (idx=1): TYPE="UEFI-ESP" LABEL="ZIRVOS-BOOT" [PROTECTED-BOOT-ESP]',
-        '/dev/sata1   (idx=2): TYPE="ZirvFS v1.0" LABEL="satavault" UBERBLOCKS=4/4 TXG=18',
-      ].join("\n"),
-      df: "sata1  zirvfs  32768Ki total  48Ki used  32720Ki avail  0%  zirvfs://",
-      fsck: "[fsck.zirvfs] sata1 ('satavault') · 4/4 Uberblocks · CLEAN (Corruptions=1, Self-Healed=1, Unrecoverable=0)",
-      "fs info": [
-        "Volume : satavault on sata1 (32768 KiB, 4 KiB CoW blocks)",
-        "Policy : Parity (3+1 XOR) | HDD-Optimized (C-LOOK) | TRIM=ON",
-        "VCS    : Branch 'main' | Commit #2 | TXG 18 | Merkle b81b721bc8f02aa2",
-      ].join("\n"),
-      "fs wear": "Health=100% | 512 x 64KiB erase groups | min=0 max=1 spread=1 | WAF=2.40x | TRIM Reclaimed=3",
-      "fs io": "Profile=HDD-Optimized | C-LOOK Seek Saved=32% | Cache Hit=97% | Read-Ahead=adaptive",
-      "sys info": "ZirvOS 0.4 | Zirvium x86_64 (64 TiB HHDM · 4 SMP cores · 250 Hz · 0 ext crates · 1.82 MiB)",
-      "net info": "ZirvNet 1.0 | e1000-net UP 1000 Mbps | IPv4 10.0.2.15/24 [DHCP] | GW 10.0.2.2 | DNS 1.1.1.1",
-      "dev list": [
-        "00:00.0  8086:9B71  Bridge:Host        pci-bus",
-        "00:02.0  8086:9B21  Display:Intel-iGPU intel-igpu",
-        "00:14.0  8086:02ED  USB:xHCI           xhci-usb-hid",
-        "00:15.0  8086:02E8  Serial:I2C         intel-i2c-hid",
-        "00:17.0  8086:02D3  Storage:AHCI-SATA  ahci-sata",
-        "00:1F.3  8086:02C8  Audio:HDA          hda-audio",
-      ].join("\n"),
-    };
-
-    const runStage = (cmd, pipeIn) => {
-      const trimmed = cmd.trim();
-      const parts = trimmed.split(/\s+/);
-      const head = (parts[0] || "").toLowerCase();
-      if (head === "clear") return "__CLEAR__";
-      if (head === "filter") {
-        const pat = (parts[1] || "").toLowerCase();
-        return pipeIn.split("\n").filter((l) => l.toLowerCase().includes(pat)).join("\n");
-      }
-      if (head === "reject") {
-        const pat = (parts[1] || "").toLowerCase();
-        return pipeIn.split("\n").filter((l) => !l.toLowerCase().includes(pat)).join("\n");
-      }
-      if (head === "count") {
-        const lines = pipeIn ? pipeIn.split("\n").filter(Boolean).length : 0;
-        return `lines=${lines}  bytes=${pipeIn.length}`;
-      }
-      if (head === "head") return pipeIn.split("\n").slice(0, parseInt(parts[1] || "5", 10)).join("\n");
-      if (head === "ping") return `PING ${parts[1] || "1.1.1.1"}: 64 bytes ttl=64 time=1.42 ms (0% loss)`;
-      if (head === "dns") return `DNS A ${parts[1] || "example.com"} -> 172.66.147.243 (cached)`;
-      if (head === "http") return `GET ${parts[2] || "/"} http://${parts[1] || "example.com"} -> HTTP/1.1 200 OK (4.00 ms)`;
-      return responses[trimmed.toLowerCase()] || `Unknown command '${trimmed}'. Type 'help'.`;
-    };
-
-    const append = (prefix, text, cls) => {
+    const appendLine = (text, cls) => {
       const div = document.createElement("div");
-      if (prefix) {
-        const p = document.createElement("span");
-        p.className = "t-prompt";
-        p.textContent = prefix;
-        div.appendChild(p);
-      }
-      const m = document.createElement("span");
-      m.className = cls || "t-dim";
-      m.textContent = text;
-      div.appendChild(m);
+      if (cls) div.className = cls;
+      div.textContent = V.fill(text);
       out.appendChild(div);
       out.scrollTop = out.scrollHeight;
     };
 
-    const exec = (raw) => {
-      const line = raw.trim();
-      if (!line) return;
-      append("zirv> ", line, "t-cmd");
-      let acc = "";
-      for (const st of line.split("|").map((s) => s.trim()).filter(Boolean)) {
-        acc = runStage(st, acc);
-        if (acc === "__CLEAR__") {
-          out.textContent = "";
-          return;
-        }
+    const run = (raw) => {
+      const cmd = raw.trim();
+      if (!cmd) return;
+
+      const row = document.createElement("div");
+      const p = document.createElement("span");
+      p.className = "t-prompt";
+      p.textContent = "zirv> ";
+      const c = document.createElement("span");
+      c.className = "t-cmd";
+      c.textContent = cmd;
+      row.append(p, c);
+      out.appendChild(row);
+
+      if (cmd === "clear") {
+        out.textContent = "";
+        return;
       }
-      append("", acc + "\n", "t-dim");
+
+      const [base] = cmd.split("|").map((s) => s.trim());
+      let lines = [];
+
+      if (base === "help" || base === "?") {
+        lines = [
+          "ZirvShell {{FULL}} — Non-POSIX Capability Shell (Native Kernel Pipes)",
+          "  sys info | caps | sec status | lsblk | mount",
+          "  wifi status | wifi scan | bt status | bt scan | net info",
+          "  fs info | fs scrub | mkfs.zirvfs | mkfs.exfat | mkfs.fat32",
+          "  whoami | admin <cmd> | clear",
+        ];
+      } else if (base === "sys info") {
+        lines = [
+          "OS:      ZirvOS {{FULL}} (Zirvium Kernel {{KERNEL}} x86_64)",
+          "Memory:  4096 MiB RAM (64 TiB HHDM · 1 GiB/2 MiB paging)",
+          "CPU:     4/4 cores online · AVX2 non-mandatory (runtime CpuCaps)",
+          "Desktop: Crystal Glass (ZirvFlux + ZirvSDK v2) · 1920x1080 @ 60Hz",
+        ];
+      } else if (base === "caps") {
+        lines = [
+          "[caps] Runtime NASM Hardware Capability Prober:",
+          "  Tier:   Tier-1 SSE4.2 + HW-CRC32C (Pentium Gold 6405U / Nehalem+ safe)",
+          "  SIMD:   SSE2=true SSE4.1=true SSE4.2=true CRC32C-HW=true AVX2=optional",
+          "  Blit:   PAT-WC + movnti streaming enabled | GPU: Crystal Glass Ready",
+        ];
+      } else if (base === "wifi status" || base === "wifi scan") {
+        lines = [
+          "Wi-Fi Driver: Realtek RTL8723DE PCIe (10EC:D723) 802.11n + BT-Coex",
+          "Capabilities: EFUSE MAC, 8051 MCU, DMA RXQ/MGQ/BEQ, WPA2-PSK CCMP",
+          "State:        Ready (Use Settings -> Wi-Fi or 'wifi connect <ssid> <pass>')",
+        ];
+      } else if (base === "bt status" || base === "bt scan") {
+        lines = [
+          "Bluetooth:    USB xHCI Bluetooth HCI 4.2/5.x + Realtek BT FW Loader",
+          "Profiles:     BR/EDR Inquiry + EIR, BLE Scan, SSP Just-Works, ACL/L2CAP",
+          "State:        Powered ON | Use Settings -> Bluetooth or 'bt scan'",
+        ];
+      } else if (base === "fs info") {
+        lines = [
+          "Volume:  ZirvOS-RootFS (ZirvFS v2.0 CoW, Merkle-Sealed RO) + /mnt/live",
+          "Drivers: ZirvFS v2.0 (ChaCha20-Poly1305 AEAD), FAT32, exFAT, ext4, NTFS RO, Btrfs RO",
+          "Health:  0 corrupted blocks · 4-way mirrored Uberblocks · 100% verified",
+        ];
+      } else if (base === "net info") {
+        lines = [
+          "NIC:     Intel 82574L Gigabit Ethernet (e1000e) · 1000 Mbps · LINK UP",
+          "IPv4:    10.0.2.15/24 · Gateway 10.0.2.2 · DNS 10.0.2.3 (DHCPv4)",
+          "TLS 1.3: Pure-Rust X25519 + HKDF-SHA256 + ChaCha20-Poly1305 Ready",
+        ];
+      } else if (base === "lsblk") {
+        lines = [
+          "NAME     BUS   SIZE       FS         MOUNT",
+          "nvme0n1  NVMe  128 MiB    zirvfs     /mnt/zirvos (CoW + AEAD)",
+          "sata0    AHCI  64 MiB     exfat      /mnt/sata0",
+          "ramblk0  RAM   16 MiB     zirvfs     /mnt/live (Mirror2)",
+        ];
+      } else if (base === "sec status") {
+        lines = [
+          "CPU Guards:  SMEP=ON  SMAP=ON  UMIP=ON  NXE=ON  SWAPGS=ON",
+          "Auth & Priv: Multi-User PBKDF2-HMAC-SHA256 | Scoped 'admin' Elevation",
+          "Storage/Net: Sealed RO RootFS Merkle OK | ZirvFS AEAD | TLS 1.3 Active",
+        ];
+      } else if (base === "whoami") {
+        lines = ["uid=1000 user=zirv role=Admin (elevated=false, use 'admin <cmd>')"];
+      } else {
+        lines = [`Simulated shell: '${base}' not recognized. Try 'help', 'sys info', 'caps', 'wifi status', or 'bt status'.`];
+      }
+
+      if (cmd.includes("| count")) lines = [`count: ${lines.length} line(s)`];
+      lines.forEach((l) => appendLine(l, l.startsWith("Health:") || l.startsWith("TLS") ? "t-ok" : "t-dim"));
+      appendLine("", "");
     };
 
-    exec("lsblk");
+    appendLine("ZirvOS {{FULL}} · ZirvShell Interactive Preview (type 'help' or click a command above)", "t-dim");
+    appendLine("", "");
+    run("sys info");
+
     form.addEventListener("submit", (e) => {
       e.preventDefault();
-      exec(input.value);
+      run(input.value);
       input.value = "";
     });
-    document.querySelectorAll("[data-cmd]").forEach((btn) => {
-      btn.addEventListener("click", () => exec(btn.dataset.cmd));
+    document.querySelectorAll("#shell-presets [data-cmd]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        run(btn.dataset.cmd);
+        input.focus();
+      });
     });
   }
 
-  /* ==================== QEMU COMMAND ==================== */
+  /* ==================== QEMU COMMAND BUILDER ==================== */
   function initQemuBuilder() {
-    const outEl = document.getElementById("qemu-cmd-out");
-    const copyBtn = document.getElementById("copy-qemu-btn");
-    if (!outEl) return;
+    const cmdEl = document.getElementById("qemu-cmd");
+    if (!cmdEl) return;
+    let os = "linux";
+    let gpu = "std";
 
-    const cmds = {
-      "win-ps1": ".\\scripts\\build.ps1 -Release -RunQemu -Ram 4G -Smp 4 -VramMb 128",
-      "linux-kvm": [
-        "qemu-system-x86_64 -machine q35 -enable-kvm -cpu host -smp 4 -m 4G \\",
-        "  -vga std -global VGA.vgamem_mb=128 -netdev user,id=net0 -device e1000e,netdev=net0 \\",
-        "  -device intel-hda -device hda-duplex -device virtio-tablet-pci \\",
-        "  -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE.fd \\",
-        "  -drive format=raw,file=zirvos-uefi.img",
-      ].join("\n"),
-      "linux-tcg": [
-        "qemu-system-x86_64 -machine q35 -accel tcg,thread=multi -cpu qemu64,+smep,+pdpe1gb -smp 4 -m 4G \\",
-        "  -vga std -global VGA.vgamem_mb=128 -netdev user,id=net0 -device e1000e,netdev=net0 \\",
-        "  -device intel-hda -device hda-duplex -device virtio-tablet-pci \\",
-        "  -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE.fd \\",
-        "  -drive format=raw,file=zirvos-uefi.img",
-      ].join("\n"),
+    const render = () => {
+      const ovmf =
+        os === "windows"
+          ? "D:\\qemu\\share\\edk2-x86_64-code.fd"
+          : os === "macos"
+            ? "/opt/homebrew/share/qemu/edk2-x86_64-code.fd"
+            : "/usr/share/OVMF/OVMF_CODE.fd";
+      const accel =
+        os === "linux"
+          ? "-enable-kvm -cpu host"
+          : os === "windows"
+            ? "-accel tcg,thread=multi -cpu Nehalem"
+            : "-cpu Nehalem";
+      const gpuArg =
+        gpu === "virtio"
+          ? "-vga none -device virtio-vga"
+          : "-vga std -global VGA.vgamem_mb=128";
+      const extraDisk =
+        gpu === "disk"
+          ? "\n  -drive file=zirvos_nvme.img,format=raw,if=none,id=nvme0 -device nvme,serial=ZIRV01,drive=nvme0 \\\n  -device ahci,id=ahci0 -drive file=data.img,format=raw,if=none,id=d0 -device ide-hd,drive=d0,bus=ahci0.0 \\"
+          : "";
+
+      cmdEl.textContent =
+        `qemu-system-x86_64 -machine q35 ${accel} -smp 4 -m 4G \\\n` +
+        `  ${gpuArg} \\\n` +
+        `  -netdev user,id=net0 -device e1000e,netdev=net0 \\\n` +
+        `  -device intel-hda -device hda-duplex -device qemu-xhci -device virtio-tablet-pci \\` +
+        extraDisk +
+        `\n  -drive if=pflash,format=raw,readonly=on,file=${ovmf} \\\n` +
+        `  -cdrom ${V.iso}`;
     };
 
-    outEl.textContent = cmds["win-ps1"];
-    document.querySelectorAll("[data-host]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        document.querySelectorAll("[data-host]").forEach((b) => b.classList.toggle("active", b === btn));
-        outEl.textContent = cmds[btn.dataset.host] || cmds["win-ps1"];
+    document.querySelectorAll("#qemu-os .seg-btn").forEach((b) => {
+      b.addEventListener("click", () => {
+        os = b.dataset.os;
+        document.querySelectorAll("#qemu-os .seg-btn").forEach((x) => x.classList.toggle("active", x === b));
+        render();
       });
     });
-    copyBtn?.addEventListener("click", () => {
-      navigator.clipboard?.writeText(outEl.textContent || "");
-      copyBtn.textContent = "Copied";
-      setTimeout(() => (copyBtn.textContent = "Copy"), 1400);
+    document.querySelectorAll("#qemu-gpu .seg-btn").forEach((b) => {
+      b.addEventListener("click", () => {
+        gpu = b.dataset.gpu;
+        document.querySelectorAll("#qemu-gpu .seg-btn").forEach((x) => x.classList.toggle("active", x === b));
+        render();
+      });
     });
+    render();
   }
 
-  /* ==================== LIVE TELEMETRY & RELEASES ==================== */
+  /* ==================== LIVE TELEMETRY & GITHUB RELEASES ==================== */
   async function loadTelemetryAndReleases() {
-    let manifest = FALLBACK_MANIFEST;
     try {
-      const r = await fetch("data/manifest.json");
-      if (r.ok) manifest = await r.json();
+      const res = await fetch("data/manifest.json", { cache: "no-store" });
+      if (res.ok) renderManifest(await res.json());
     } catch {}
-    renderManifest(manifest);
 
+    const listEl = document.getElementById("releases-list");
     try {
-      const res = await fetch(`https://api.github.com/repos/${REPO}/releases?per_page=3`, {
-        headers: { Accept: "application/vnd.github+json" },
-      });
-      if (!res.ok) return;
-      const releases = await res.json();
-      if (!Array.isArray(releases) || !releases.length) return;
+      const r = await fetch(`https://api.github.com/repos/${REPO}/releases?per_page=5`);
+      if (!r.ok) throw new Error();
+      const releases = await r.json();
+      if (!Array.isArray(releases) || !releases.length) throw new Error();
 
       const latest = releases[0];
       const pill = document.getElementById("hero-release-pill");
-      if (pill) pill.textContent = `${latest.tag_name} · x86_64 UEFI · 0 external crates`;
-
-      const safeHttps = (u) => (typeof u === "string" && u.startsWith("https://github.com/")) ? u : `https://github.com/${REPO}/releases`;
-      const imgAsset = (latest.assets || []).find((a) => a.name.endsWith("-uefi.img.gz")) || (latest.assets || [])[0];
-      const dlBtn = document.getElementById("hero-download-btn");
-      if (dlBtn && imgAsset) {
-        dlBtn.href = safeHttps(imgAsset.browser_download_url);
-        dlBtn.textContent = `Download ${latest.tag_name} (${(imgAsset.size / 1024).toFixed(0)} KB)`;
+      if (pill && latest.tag_name) {
+        pill.textContent = `${latest.tag_name} · x86_64 UEFI · Pure Rust & NASM · 0 external crates`;
       }
 
-      const listEl = document.getElementById("releases-list");
+      const iso = (latest.assets || []).find((a) => a.name.endsWith(".iso")) || (latest.assets || []).find((a) => a.name.endsWith(".img.gz"));
+      const dlBtn = document.getElementById("hero-download-btn");
+      if (dlBtn && iso && /^https:\/\/github\.com\//.test(iso.browser_download_url)) {
+        dlBtn.href = iso.browser_download_url;
+        dlBtn.textContent = `Download ${latest.tag_name} ISO`;
+      }
+
       if (listEl) {
         listEl.textContent = "";
-        releases.forEach((rel, idx) => {
+        releases.slice(0, 4).forEach((rel) => {
           const row = document.createElement("div");
           row.className = "rel-row";
+
           const left = document.createElement("div");
-          const a = document.createElement("a");
-          a.href = safeHttps(rel.html_url);
-          a.target = "_blank";
-          a.rel = "noopener";
-          a.style.fontWeight = "600";
-          a.textContent = String(rel.tag_name || "");
-          left.appendChild(a);
-          if (idx === 0) {
-            const tag = document.createElement("span");
-            tag.className = "tag";
-            tag.style.marginLeft = "6px";
-            tag.textContent = "Latest";
-            left.appendChild(tag);
-          }
-          const dt = document.createElement("div");
-          dt.style.fontSize = "0.75rem";
-          dt.style.color = "var(--dim)";
+          const link = document.createElement("a");
+          link.href = /^https:\/\/github\.com\//.test(rel.html_url || "") ? rel.html_url : `https://github.com/${REPO}/releases`;
+          link.target = "_blank";
+          link.rel = "noopener";
+          const st = document.createElement("strong");
+          st.textContent = rel.tag_name;
+          link.appendChild(st);
+          const dt = document.createElement("span");
+          dt.style.cssText = "color:var(--dim);font-size:0.78rem;margin-left:8px;";
           dt.textContent = (rel.published_at || "").slice(0, 10);
-          left.appendChild(dt);
+          left.append(link, dt);
 
           const assets = document.createElement("div");
           assets.className = "rel-assets";
-          (rel.assets || []).slice(0, 3).forEach((as) => {
-            const p = document.createElement("a");
-            p.className = "pill-link";
-            p.href = safeHttps(as.browser_download_url);
-            p.textContent = as.name.replace(`zirvos-${rel.tag_name}-`, "");
-            assets.appendChild(p);
-          });
+          (rel.assets || [])
+            .filter((a) => /\.(iso|img\.gz|zip|zupd)$|SHA256SUMS\.txt$/.test(a.name))
+            .slice(0, 4)
+            .forEach((a) => {
+              if (!/^https:\/\/github\.com\//.test(a.browser_download_url || "")) return;
+              const pillLink = document.createElement("a");
+              pillLink.className = "pill-link";
+              pillLink.href = a.browser_download_url;
+              pillLink.textContent = a.name.endsWith(".iso")
+                ? ".iso"
+                : a.name.endsWith(".img.gz")
+                  ? "uefi.img.gz"
+                  : a.name.endsWith(".zupd")
+                    ? ".zupd"
+                    : a.name.endsWith(".zip")
+                      ? "esp.zip"
+                      : "SHA256";
+              assets.appendChild(pillLink);
+            });
 
-          row.appendChild(left);
-          row.appendChild(assets);
+          row.append(left, assets);
           listEl.appendChild(row);
         });
       }
-    } catch {}
+    } catch {
+      if (listEl) {
+        listEl.textContent = "";
+        const a = document.createElement("a");
+        a.href = `https://github.com/${REPO}/releases`;
+        a.textContent = "View all releases on GitHub →";
+        listEl.appendChild(a);
+      }
+    }
   }
 
   function renderManifest(m) {
-    const total = m.total_bytes || FALLBACK_MANIFEST.total_bytes;
-    const mib = (total / 1048576).toFixed(2);
-    const setText = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
-    setText("stat-footprint", `${mib} MiB`);
-    setText("fp-total-badge", `${mib} MiB · ${m.version || "v0.6.0"}`);
+    const bins = m.binaries || {};
+    const total = m.total_bytes || Object.values(bins).reduce((a, b) => a + b, 0);
+    const set = (id, val) => {
+      const el = document.getElementById(id);
+      if (el) el.textContent = val;
+    };
+
+    if (total > 0) set("m-footprint", `${(total / (1024 * 1024)).toFixed(2)} MiB`);
     if (m.codebase) {
-      setText("stat-loc", Number(m.codebase.loc).toLocaleString());
-      setText("stat-files", `Pure Rust LOC · ${m.codebase.rs_files} files`);
+      set("m-crates", String(m.codebase.external_crates ?? 0));
+      set("m-loc", Number(m.codebase.loc || 0).toLocaleString());
+      set("m-files", `Pure-Rust LOC (${m.codebase.rs_files || 0} files)`);
     }
 
-    const bins = m.binaries || FALLBACK_MANIFEST.binaries;
     const items = [
       { name: "ZIRVUI.ELF", bytes: bins["ZIRVUI.ELF"] || 0, color: "#1d4ed8" },
       { name: "ZIRVIUM.ELF", bytes: bins["ZIRVIUM.ELF"] || 0, color: "#334155" },
       { name: "ZIRVSHELL.ELF", bytes: bins["ZIRVSHELL.ELF"] || 0, color: "#047857" },
       { name: "INIT.ELF", bytes: bins["INIT.ELF"] || 0, color: "#0f766e" },
-      { name: "BOOTX64.EFI", bytes: bins["BOOTX64.EFI"] || 0, color: "#b45309" },
+      { name: "BOOTX64.EFI", bytes: bins["BOOTX64.EFI"] || 0, color: "#ea580c" },
     ];
     const bar = document.getElementById("footprint-bar");
     const leg = document.getElementById("footprint-legend");
-    if (bar && leg) {
+    if (bar && leg && total > 0) {
       bar.textContent = "";
       leg.textContent = "";
       items.forEach((it) => {
@@ -461,6 +631,7 @@
       if (!doc) return;
       document.querySelectorAll("[data-doc-id]").forEach((b) => b.classList.toggle("active", b.dataset.docId === doc.id));
       contentEl.innerHTML = doc.html;
+      V.apply?.(contentEl);
 
       contentEl.querySelectorAll("pre").forEach((pre) => {
         const btn = document.createElement("button");

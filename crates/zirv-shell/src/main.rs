@@ -112,7 +112,7 @@ fn panic(_info: &PanicInfo) -> ! {
 #[link_section = ".text.boot"]
 pub extern "sysv64" fn _start(_arg: u64) -> ! {
     sys::thread_sleep(150_000_000);
-    sys::write_str("\nZirvShell v0.3 (Recovery Fallback Console) — type 'help'\n");
+    sys::write_str("\nZirvShell v1.0 Beta (Recovery Fallback Console) — type 'help'\n");
 
     let mut line_buf = [0u8; MAX_LINE];
     loop {

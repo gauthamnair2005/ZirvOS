@@ -306,7 +306,7 @@ fn execute_stage(
 
     match args[0] {
         "help" | "?" => {
-            let _ = writeln!(out, "ZirvShell v0.3 — Non-POSIX Terminal App (Native Zirvium Pipes)");
+            let _ = writeln!(out, "ZirvShell v1.0 Beta — Non-POSIX Terminal App (Native Zirvium Pipes)");
             let _ = writeln!(out, "System & Hardware:");
             let _ = writeln!(out, "  sys info                 Zirvium kernel, CPU, RAM (64 TiB arch), heap");
             let _ = writeln!(out, "  sys clock                CMOS RTC UTC wall-clock + monotonic ns");
@@ -344,6 +344,9 @@ fn execute_stage(
             let _ = writeln!(out, "  fs scrub|corrupt <f>|wear|io|mode|redundancy|sync");
             let _ = writeln!(out, "Security & Audit Subsystem:");
             let _ = writeln!(out, "  sec status|audit|verify|random   SMAP/SMEP/AEAD/RootFS Merkle & audit log");
+            let _ = writeln!(out, "  caps | ntp | https <host> [p]    Runtime CPU/GPU caps, SNTP time, TLS 1.3 HTTPS");
+            let _ = writeln!(out, "  wifi | bt | pkg | update         Wi-Fi/BT status, .zapp/.zupd & GitHub OTA");
+            let _ = writeln!(out, "  whoami | users | login | admin   Multi-user accounts & scoped admin elevation");
             let _ = writeln!(out, "Non-POSIX Object Store (store://):");
             let _ = writeln!(out, "  store list | read <k> | write <k> <v> | delete <k>");
             let _ = writeln!(out, "Capabilities, Pipes & Utilities:");
@@ -352,10 +355,23 @@ fn execute_stage(
             let _ = writeln!(out, "  filter <pat> | reject <pat> | count | head [n] | tail [n] | upper | lower | tee <k>");
         }
         "sys" => cmd_sys(&args[1..argc], out),
+        "caps" => cmd_caps(out),
         "dev" => cmd_dev(&args[1..argc], out),
         "dmesg" => cmd_fs(&["cat", "/run/boot.log"], stage, out),
         "gpu" => cmd_gpu(&args[1..argc], out),
         "net" => cmd_net(&args[1..argc], out),
+        "ntp" => cmd_ntp(&args[1..argc], out),
+        "https" => cmd_https(&args[1..argc], out),
+        "wifi" => cmd_wifi(&args[1..argc], out),
+        "bt" | "bluetooth" => cmd_bt(&args[1..argc], out),
+        "whoami" => cmd_whoami(out),
+        "users" => cmd_users(out),
+        "login" => cmd_login(&args[1..argc], out),
+        "useradd" => cmd_useradd(&args[1..argc], out),
+        "userdel" => cmd_userdel(&args[1..argc], out),
+        "admin" => cmd_admin(&args[1..argc], out),
+        "pkg" | "zapp" => cmd_pkg(&args[1..argc], out),
+        "update" | "ota" => cmd_update(&args[1..argc], out),
         "ping" => cmd_ping(&args[1..argc], out),
         "dns" | "nslookup" => cmd_dns(&args[1..argc], out),
         "arp" => cmd_arp(&args[1..argc], out),
@@ -3108,6 +3124,583 @@ fn cmd_part(args: &[&str], out: &mut BufWriter<'_>) {
         }
         _ => {
             let _ = writeln!(out, "usage: part <list|init|add> <disk> ...");
+        }
+    }
+}
+
+fn cmd_caps(out: &mut BufWriter<'_>) {
+    match sys::hardware_caps() {
+        Ok(c) => {
+            let f = c.features;
+            let _ = writeln!(out, "ZirvOS Runtime Hardware Capability Probe (Non-Mandatory AVX2):");
+            let _ = writeln!(out, "  CPU SIMD Tier : {} (tier={})", cstr_trim(&c.cpu_tier_name), c.simd_tier);
+            let _ = writeln!(
+                out,
+                "  ISA Features  : SSE2={} SSSE3={} SSE4.1={} SSE4.2={} CRC32C-HW={} ERMS={}",
+                (f & zirvos_abi::CpuFeatFlags::SSE2) != 0,
+                (f & zirvos_abi::CpuFeatFlags::SSSE3) != 0,
+                (f & zirvos_abi::CpuFeatFlags::SSE4_1) != 0,
+                (f & zirvos_abi::CpuFeatFlags::SSE4_2) != 0,
+                c.crc32_hw_active != 0,
+                c.erms_active != 0
+            );
+            let _ = writeln!(
+                out,
+                "  Extended ISA  : AVX={} AVX2={} FMA3={} AVX512F={} AES-NI={} SHA-NI={} XCR0={:#x}",
+                (f & zirvos_abi::CpuFeatFlags::AVX) != 0,
+                (f & zirvos_abi::CpuFeatFlags::AVX2) != 0,
+                (f & zirvos_abi::CpuFeatFlags::FMA3) != 0,
+                (f & zirvos_abi::CpuFeatFlags::AVX512F) != 0,
+                (f & zirvos_abi::CpuFeatFlags::AES_NI) != 0,
+                (f & zirvos_abi::CpuFeatFlags::SHA_NI) != 0,
+                c.xcr0
+            );
+            let _ = writeln!(
+                out,
+                "  Caches        : Line={}B | L1D={} KiB | L2={} KiB | L3={} KiB",
+                c.cache_line_bytes, c.l1d_kb, c.l2_kb, c.l3_kb
+            );
+            let _ = writeln!(
+                out,
+                "  Display/EDID  : {} | Monitor='{}' (max {}Hz, {}x{}mm)",
+                cstr_trim(&c.gpu_tier_name),
+                cstr_trim(&c.monitor_name),
+                c.edid_max_hz,
+                c.edid_width_mm,
+                c.edid_height_mm
+            );
+            let tp_name = match c.touchpad_kind {
+                1 => "PS/2 Standard",
+                2 => "PS/2 Synaptics",
+                3 => "PS/2 ELAN",
+                4 => "PS/2 ALPS",
+                5 => "Intel LPSS I2C-HID",
+                6 => "USB HID",
+                _ => "None",
+            };
+            let _ = writeln!(
+                out,
+                "  Platform HW   : NVMe={} | Wi-Fi={} | Bluetooth={} | Touchpad={} | Pointer={}%",
+                c.nvme_count,
+                c.wifi_present != 0,
+                c.bt_present != 0,
+                tp_name,
+                c.pointer_speed_pct
+            );
+        }
+        Err(e) => {
+            let _ = writeln!(out, "[caps] Query failed: {:?}", e);
+        }
+    }
+}
+
+fn cmd_ntp(args: &[&str], out: &mut BufWriter<'_>) {
+    let ip = if let Some(&s) = args.first() {
+        parse_ipv4(s).unwrap_or([0; 4])
+    } else {
+        [0; 4]
+    };
+    match sys::net_sntp_sync(ip) {
+        Ok(res) => {
+            let _ = writeln!(
+                out,
+                "[ntp] Synced with {}.{}.{}.{} (stratum={}, rtt={} us): {:04}-{:02}-{:02} {:02}:{:02}:{:02} UTC",
+                res.server_ip[0],
+                res.server_ip[1],
+                res.server_ip[2],
+                res.server_ip[3],
+                res.stratum,
+                res.rtt_us,
+                res.rtc.year,
+                res.rtc.month,
+                res.rtc.day,
+                res.rtc.hour,
+                res.rtc.minute,
+                res.rtc.second
+            );
+        }
+        Err(e) => {
+            let _ = writeln!(out, "[ntp] SNTP sync failed: {:?}", e);
+        }
+    }
+}
+
+fn cmd_https(args: &[&str], out: &mut BufWriter<'_>) {
+    let Some(&host) = args.first() else {
+        let _ = writeln!(out, "usage: https <host> [path]");
+        return;
+    };
+    let path = args.get(1).copied().unwrap_or("/");
+    let mut buf = [0u8; 4096];
+    match sys::net_https_get([0; 4], 443, host, path, 6000, &mut buf) {
+        Ok(n) => {
+            let _ = writeln!(out, "[tls1.3] HTTPS GET https://{}{} -> {} bytes:", host, path, n);
+            let txt = core::str::from_utf8(&buf[..n.min(1024)]).unwrap_or("<binary>");
+            let _ = writeln!(out, "{}", txt);
+        }
+        Err(e) => {
+            let _ = writeln!(out, "[tls1.3] HTTPS GET https://{}{} failed: {:?}", host, path, e);
+        }
+    }
+}
+
+fn parse_bd_addr(s: &str) -> Option<[u8; 6]> {
+    let mut bytes = [0u8; 6];
+    let mut idx = 0usize;
+    for part in s.split(':') {
+        if idx >= 6 || part.len() != 2 {
+            return None;
+        }
+        let v = u8::from_str_radix(part, 16).ok()?;
+        // Display order XX:YY:ZZ:AA:BB:CC -> little-endian Bluetooth BD_ADDR [CC, BB, AA, ZZ, YY, XX]
+        bytes[5 - idx] = v;
+        idx += 1;
+    }
+    if idx == 6 { Some(bytes) } else { None }
+}
+
+fn cmd_wifi(args: &[&str], out: &mut BufWriter<'_>) {
+    match args.first().copied().unwrap_or("status") {
+        "on" | "enable" => match sys::wifi_set_power(true) {
+            Ok(()) => {
+                let _ = writeln!(out, "[wifi] Radio powered ON.");
+            }
+            Err(e) => {
+                let _ = writeln!(out, "[wifi] Power ON failed: {:?}", e);
+            }
+        },
+        "off" | "disable" => match sys::wifi_set_power(false) {
+            Ok(()) => {
+                let _ = writeln!(out, "[wifi] Radio powered OFF.");
+            }
+            Err(e) => {
+                let _ = writeln!(out, "[wifi] Power OFF failed: {:?}", e);
+            }
+        },
+        "disconnect" | "down" => match sys::wifi_disconnect() {
+            Ok(()) => {
+                let _ = writeln!(out, "[wifi] Disconnected.");
+            }
+            Err(e) => {
+                let _ = writeln!(out, "[wifi] Disconnect failed: {:?}", e);
+            }
+        },
+        "scan" => {
+            let mut aps = [zirvos_abi::WifiApRecord::default(); 16];
+            match sys::wifi_scan(&mut aps) {
+                Ok(0) => {
+                    let _ = writeln!(out, "[wifi] No 802.11 access points scanned (check radio/firmware/adapter).");
+                }
+                Ok(n) => {
+                    let _ = writeln!(out, "  {:<24} {:<4} {:<6} {}", "SSID", "CH", "SIG", "SECURITY");
+                    for ap in &aps[..n] {
+                        let sec = match ap.security {
+                            0 => "Open",
+                            2 => "WPA3",
+                            _ => "WPA2-PSK",
+                        };
+                        let _ = writeln!(
+                            out,
+                            "  {:<24} {:<4} {:<5}% {}",
+                            cstr_trim(&ap.ssid),
+                            ap.channel,
+                            ap.signal_pct,
+                            sec
+                        );
+                    }
+                }
+                Err(e) => {
+                    let _ = writeln!(out, "[wifi] Scan failed: {:?}", e);
+                }
+            }
+        }
+        "connect" => {
+            if args.len() < 2 {
+                let _ = writeln!(out, "usage: wifi connect <ssid> [passphrase]");
+                return;
+            }
+            let pass = args.get(2).copied().unwrap_or("");
+            match sys::wifi_connect(args[1], pass) {
+                Ok(()) => {
+                    let _ = writeln!(out, "[wifi] Connected to '{}'", args[1]);
+                }
+                Err(e) => {
+                    let _ = writeln!(out, "[wifi] Connect '{}' failed: {:?}", args[1], e);
+                }
+            }
+        }
+        _ => match sys::wifi_status() {
+            Ok(w) => {
+                let _ = writeln!(
+                    out,
+                    "[wifi] {} ({:04x}:{:04x}) | present={} radio={} fw={} dma={} coex={} assoc={}",
+                    cstr_trim(&w.chip_name),
+                    w.vendor_id,
+                    w.device_id,
+                    w.present != 0,
+                    w.radio_enabled != 0,
+                    w.firmware_loaded != 0,
+                    w.dma_ready != 0,
+                    w.bt_coex_active != 0,
+                    w.associated != 0
+                );
+                let _ = writeln!(
+                    out,
+                    "       MAC {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x} | SSID='{}' CH={} SIG={}% | {}",
+                    w.mac[0], w.mac[1], w.mac[2], w.mac[3], w.mac[4], w.mac[5],
+                    cstr_trim(&w.ssid),
+                    w.channel,
+                    w.signal_pct,
+                    cstr_trim(&w.status_note)
+                );
+                let _ = writeln!(out, "       usage: wifi <status|on|off|scan|connect <ssid> [pass]|disconnect>");
+            }
+            Err(e) => {
+                let _ = writeln!(out, "[wifi] Status error: {:?}", e);
+            }
+        },
+    }
+}
+
+fn cmd_bt(args: &[&str], out: &mut BufWriter<'_>) {
+    match args.first().copied().unwrap_or("status") {
+        "on" | "enable" => match sys::bt_set_power(true) {
+            Ok(()) => {
+                let _ = writeln!(out, "[bt] Bluetooth radio powered ON (discoverable + connectable).");
+            }
+            Err(e) => {
+                let _ = writeln!(out, "[bt] Power ON failed: {:?}", e);
+            }
+        },
+        "off" | "disable" => match sys::bt_set_power(false) {
+            Ok(()) => {
+                let _ = writeln!(out, "[bt] Bluetooth radio powered OFF.");
+            }
+            Err(e) => {
+                let _ = writeln!(out, "[bt] Power OFF failed: {:?}", e);
+            }
+        },
+        "connect" | "pair" => {
+            let Some(addr) = args.get(1).and_then(|s| parse_bd_addr(s)) else {
+                let _ = writeln!(out, "usage: bt connect <XX:XX:XX:XX:XX:XX>");
+                return;
+            };
+            match sys::bt_connect(addr) {
+                Ok(()) => {
+                    let _ = writeln!(out, "[bt] Connected & paired with {}", args[1]);
+                }
+                Err(e) => {
+                    let _ = writeln!(out, "[bt] Connect {} failed: {:?}", args[1], e);
+                }
+            }
+        }
+        "disconnect" => {
+            let Some(addr) = args.get(1).and_then(|s| parse_bd_addr(s)) else {
+                let _ = writeln!(out, "usage: bt disconnect <XX:XX:XX:XX:XX:XX>");
+                return;
+            };
+            match sys::bt_disconnect(addr) {
+                Ok(()) => {
+                    let _ = writeln!(out, "[bt] Disconnected {}", args[1]);
+                }
+                Err(e) => {
+                    let _ = writeln!(out, "[bt] Disconnect {} failed: {:?}", args[1], e);
+                }
+            }
+        }
+        "scan" => {
+            let mut devs = [zirvos_abi::BtDeviceRecord::default(); 16];
+            match sys::bt_scan(&mut devs) {
+                Ok(0) => {
+                    let _ = writeln!(out, "[bt] No nearby/paired Bluetooth devices found.");
+                }
+                Ok(n) => {
+                    let _ = writeln!(out, "  {:<18} {:<20} {:<8} {}", "BD_ADDR", "NAME", "RSSI", "STATE");
+                    for d in &devs[..n] {
+                        let nm = cstr_trim(&d.name);
+                        let st = if (d.connected & zirvos_abi::BT_DEV_CONNECTED) != 0 {
+                            "Connected"
+                        } else if (d.connected & zirvos_abi::BT_DEV_PAIRED) != 0 {
+                            "Paired"
+                        } else if (d.connected & zirvos_abi::BT_DEV_BLE) != 0 {
+                            "BLE"
+                        } else {
+                            "Available"
+                        };
+                        let _ = writeln!(
+                            out,
+                            "  {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x} {:<20} {:>4} dBm {}",
+                            d.bd_addr[5], d.bd_addr[4], d.bd_addr[3], d.bd_addr[2], d.bd_addr[1], d.bd_addr[0],
+                            if nm.is_empty() { "(unnamed)" } else { nm },
+                            d.rssi,
+                            st
+                        );
+                    }
+                }
+                Err(e) => {
+                    let _ = writeln!(out, "[bt] Scan error: {:?}", e);
+                }
+            }
+        }
+        _ => match sys::bt_status() {
+            Ok(b) => {
+                let _ = writeln!(
+                    out,
+                    "[bt] {} ({:04x}:{:04x}) | present={} powered={} fw={} HCI v{} paired={}",
+                    cstr_trim(&b.controller_name),
+                    b.vendor_id,
+                    b.product_id,
+                    b.present != 0,
+                    b.powered != 0,
+                    b.fw_loaded != 0,
+                    b.hci_version,
+                    b.paired_count
+                );
+                let _ = writeln!(
+                    out,
+                    "     BD_ADDR {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x} | usage: bt <status|on|off|scan|connect <addr>|disconnect <addr>>",
+                    b.bd_addr[5], b.bd_addr[4], b.bd_addr[3], b.bd_addr[2], b.bd_addr[1], b.bd_addr[0]
+                );
+            }
+            Err(e) => {
+                let _ = writeln!(out, "[bt] Status error: {:?}", e);
+            }
+        },
+    }
+}
+
+fn cmd_whoami(out: &mut BufWriter<'_>) {
+    if let Ok(s) = sys::user_session() {
+        let role = zirvos_abi::UserRole::from_u8(s.role).as_str();
+        let _ = writeln!(
+            out,
+            "{} (uid={}, role={}, home={}, admin_elevated={} [{}s])",
+            cstr_trim(&s.username),
+            s.uid,
+            role,
+            cstr_trim(&s.home_path),
+            s.admin_elevated != 0,
+            s.elevation_remaining_secs
+        );
+    }
+}
+
+fn cmd_users(out: &mut BufWriter<'_>) {
+    let mut list = [zirvos_abi::UserRecord::default(); 16];
+    if let Ok(n) = sys::user_list(&mut list) {
+        let _ = writeln!(out, "UID   USERNAME         ROLE       HOME");
+        for u in &list[..n] {
+            let _ = writeln!(
+                out,
+                "{:<5} {:<16} {:<10} {}",
+                u.uid,
+                cstr_trim(&u.username),
+                zirvos_abi::UserRole::from_u8(u.role).as_str(),
+                cstr_trim(&u.home_path)
+            );
+        }
+    }
+}
+
+fn cmd_login(args: &[&str], out: &mut BufWriter<'_>) {
+    let Some(&u) = args.first() else {
+        let _ = writeln!(out, "usage: login <username> [password]");
+        return;
+    };
+    let p = args.get(1).copied().unwrap_or("");
+    match sys::user_login(u, p) {
+        Ok(uid) => {
+            let _ = writeln!(out, "[auth] Signed in as '{}' (uid={})", u, uid);
+        }
+        Err(e) => {
+            let _ = writeln!(out, "[auth] Login failed: {:?}", e);
+        }
+    }
+}
+
+fn cmd_useradd(args: &[&str], out: &mut BufWriter<'_>) {
+    if args.len() < 2 {
+        let _ = writeln!(out, "usage: useradd <username> <password> [admin|standard]");
+        return;
+    }
+    let mut req = zirvos_abi::UserCreateRequest::default();
+    req.username = copy_fixed_shell::<24>(args[0]);
+    req.display_name = copy_fixed_shell::<32>(args[0]);
+    req.password = copy_fixed_shell::<48>(args[1]);
+    req.role = if args.get(2).copied() == Some("admin") {
+        zirvos_abi::UserRole::Admin as u8
+    } else {
+        zirvos_abi::UserRole::Standard as u8
+    };
+    match sys::user_create(&req) {
+        Ok(uid) => {
+            let _ = writeln!(out, "[users] Created user '{}' (uid={})", args[0], uid);
+        }
+        Err(Status::AccessDenied) => {
+            let _ = writeln!(out, "[users] AccessDenied: elevate first with 'admin auth <password>'");
+        }
+        Err(e) => {
+            let _ = writeln!(out, "[users] Failed: {:?}", e);
+        }
+    }
+}
+
+fn cmd_userdel(args: &[&str], out: &mut BufWriter<'_>) {
+    let Some(&u) = args.first() else {
+        let _ = writeln!(out, "usage: userdel <username>");
+        return;
+    };
+    match sys::user_delete(u) {
+        Ok(()) => {
+            let _ = writeln!(out, "[users] Deleted user '{}'", u);
+        }
+        Err(Status::AccessDenied) => {
+            let _ = writeln!(out, "[users] AccessDenied: elevate first with 'admin auth <password>'");
+        }
+        Err(e) => {
+            let _ = writeln!(out, "[users] Failed: {:?}", e);
+        }
+    }
+}
+
+fn cmd_admin(args: &[&str], out: &mut BufWriter<'_>) {
+    match args.first().copied().unwrap_or("status") {
+        "auth" | "elevate" => {
+            let pass = args.get(1).copied().unwrap_or("");
+            match sys::user_elevate_admin(pass, 300) {
+                Ok(ttl) => {
+                    let _ = writeln!(
+                        out,
+                        "[admin] Scoped Admin capability token granted ({}s TTL, audited in Ring-0).",
+                        ttl
+                    );
+                }
+                Err(e) => {
+                    let _ = writeln!(out, "[admin] Elevation denied: {:?}", e);
+                }
+            }
+        }
+        "drop" | "revoke" => {
+            let _ = sys::user_drop_admin();
+            let _ = writeln!(out, "[admin] Scoped Admin capability token dropped.");
+        }
+        _ => {
+            if let Ok(s) = sys::user_session() {
+                if s.admin_elevated != 0 {
+                    let _ = writeln!(
+                        out,
+                        "[admin] ACTIVE for '{}' ({}s remaining). Use 'admin drop' to revoke.",
+                        cstr_trim(&s.username),
+                        s.elevation_remaining_secs
+                    );
+                } else {
+                    let _ = writeln!(
+                        out,
+                        "[admin] Inactive for '{}'. Run 'admin auth <password>' to mint a scoped capability token.",
+                        cstr_trim(&s.username)
+                    );
+                }
+            }
+        }
+    }
+}
+
+fn cmd_pkg(args: &[&str], out: &mut BufWriter<'_>) {
+    match args.first().copied().unwrap_or("list") {
+        "verify" => {
+            let Some(&path) = args.get(1) else {
+                let _ = writeln!(out, "usage: pkg verify <path.zapp>");
+                return;
+            };
+            let mut buf = [0u8; 4096];
+            match sys::fs_read(path, &mut buf) {
+                Ok(n) => {
+                    if let Some(hdr) = zirvos_abi::ZappHeader::parse(&buf[..n]) {
+                        let _ = writeln!(
+                            out,
+                            "[zapp] VALID '{}' v{} by {} (perms={:#x}, payload={} B)",
+                            cstr_trim(&hdr.app_id),
+                            cstr_trim(&hdr.version),
+                            cstr_trim(&hdr.author),
+                            hdr.perms,
+                            hdr.payload_len
+                        );
+                    } else {
+                        let _ = writeln!(out, "[zapp] Invalid or corrupted .zapp header");
+                    }
+                }
+                Err(e) => {
+                    let _ = writeln!(out, "[zapp] Read '{}' failed: {:?}", path, e);
+                }
+            }
+        }
+        _ => {
+            let _ = writeln!(out, "ZirvApp (.zapp) Package Manager (Provider: GitHub Releases)");
+            let _ = writeln!(out, "  pkg verify <path.zapp>   Inspect & verify a signed .zapp bundle");
+            let _ = writeln!(out, "  Open the 'App Store' app on the desktop to browse & install .zapp apps.");
+        }
+    }
+}
+
+fn cmd_update(args: &[&str], out: &mut BufWriter<'_>) {
+    match args.first().copied().unwrap_or("check") {
+        "check" => {
+            let _ = writeln!(out, "[ota] Querying GitHub Releases (api.github.com/repos/gauthamnair2005/ZirvOS/releases/latest)...");
+            let mut buf = [0u8; 4096];
+            match sys::net_https_get(
+                [0; 4],
+                443,
+                "api.github.com",
+                "/repos/gauthamnair2005/ZirvOS/releases/latest",
+                5000,
+                &mut buf,
+            ) {
+                Ok(n) => {
+                    let txt = core::str::from_utf8(&buf[..n]).unwrap_or("");
+                    if let Some(idx) = txt.find("\"tag_name\"") {
+                        let tail = &txt[idx..txt.len().min(idx + 40)];
+                        let _ = writeln!(out, "[ota] GitHub Release response received ({} B): {}", n, tail);
+                    } else {
+                        let _ = writeln!(out, "[ota] Connected via TLS 1.3 ({} B received).", n);
+                    }
+                }
+                Err(e) => {
+                    let _ = writeln!(
+                        out,
+                        "[ota] GitHub check offline/timeout ({:?}). Local .zupd updates supported via 'update verify <file>'.",
+                        e
+                    );
+                }
+            }
+        }
+        "verify" => {
+            let Some(&path) = args.get(1) else {
+                let _ = writeln!(out, "usage: update verify <path.zupd>");
+                return;
+            };
+            let mut buf = [0u8; 4096];
+            match sys::fs_read(path, &mut buf) {
+                Ok(n) => {
+                    if let Some(hdr) = zirvos_abi::ZupdHeader::parse(&buf[..n]) {
+                        let _ = writeln!(
+                            out,
+                            "[zupd] VALID target={} commit={} live_ram_ok={} payload={} B",
+                            cstr_trim(&hdr.target_version),
+                            cstr_trim(&hdr.build_commit),
+                            (hdr.component_flags & zirvos_abi::ZUPD_LIVE_RAM_COMPAT) != 0,
+                            hdr.payload_len
+                        );
+                    } else {
+                        let _ = writeln!(out, "[zupd] Invalid .zupd bundle");
+                    }
+                }
+                Err(e) => {
+                    let _ = writeln!(out, "[zupd] Read '{}' failed: {:?}", path, e);
+                }
+            }
+        }
+        _ => {
+            let _ = writeln!(out, "usage: update <check|verify <file.zupd>>");
         }
     }
 }
