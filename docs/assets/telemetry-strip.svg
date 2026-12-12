@@ -69,7 +69,7 @@
     <text x="16" y="0" class="leg">ZIRVUI.ELF 1462.0 KiB</text>
 
     <rect x="216" y="-9" width="10" height="10" rx="2" fill="#334155"/>
-    <text x="232" y="0" class="leg">ZIRVIUM.ELF 964.2 KiB</text>
+    <text x="232" y="0" class="leg">ZIRVIUM.ELF 964.3 KiB</text>
 
     <rect x="444" y="-9" width="10" height="10" rx="2" fill="#047857"/>
     <text x="460" y="0" class="leg">ZIRVSHELL.ELF 289.8 KiB</text>
