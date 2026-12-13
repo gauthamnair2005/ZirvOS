@@ -36,7 +36,7 @@
   <g transform="translate(40, 48)">
     <rect width="246" height="68" rx="9" fill="#F8FAFC" stroke="#E2E8F0"/>
     <text x="16" y="22" class="lbl">LATEST RELEASE</text>
-    <text x="16" y="52" class="val" fill="#1D4ED8">v1.2</text><rect x="86" y="32" width="54" height="22" rx="6" fill="#EA580C"/><text x="113" y="47" text-anchor="middle" font-family="Inter,Segoe UI,sans-serif" font-size="11.5" font-weight="800" letter-spacing="0.8" fill="#FFFFFF">BETA</text>
+    <text x="16" y="52" class="val" fill="#1D4ED8">v1.4</text><rect x="86" y="32" width="54" height="22" rx="6" fill="#EA580C"/><text x="113" y="47" text-anchor="middle" font-family="Inter,Segoe UI,sans-serif" font-size="11.5" font-weight="800" letter-spacing="0.8" fill="#FFFFFF">BETA</text>
   </g>
   <g transform="translate(304, 48)">
     <rect width="246" height="68" rx="9" fill="#F8FAFC" stroke="#E2E8F0"/>
@@ -69,7 +69,7 @@
     <text x="16" y="0" class="leg">ZIRVUI.ELF 1528.5 KiB</text>
 
     <rect x="216" y="-9" width="10" height="10" rx="2" fill="#334155"/>
-    <text x="232" y="0" class="leg">ZIRVIUM.ELF 1191.1 KiB</text>
+    <text x="232" y="0" class="leg">ZIRVIUM.ELF 1191.2 KiB</text>
 
     <rect x="444" y="-9" width="10" height="10" rx="2" fill="#047857"/>
     <text x="460" y="0" class="leg">ZIRVSHELL.ELF 298.0 KiB</text>
