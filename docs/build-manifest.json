@@ -1,35 +1,33 @@
 {
-  "version": "v1.2-beta",
-  "commit": "8a7b0eb",
-  "profile": "release",
-  "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)",
-  "built_at_utc": "2026-12-13T06:27:21Z",
-  "binaries": {
-    "BOOTX64.EFI": 11776,
-    "ZIRVIUM.ELF": 1203232,
-    "INIT.ELF": 30128,
-    "ZIRVSHELL.ELF": 305120,
-    "ZIRVUI.ELF": 1502376,
-    "rootfs.zirvfs": 2039808,
-    "zirvos.iso": 8435712
-  },
-  "total_bytes": 3052632,
-  "codebase": {
-    "crates": [
-      "zirv-3d",
-      "zirv-flux",
-      "zirv-sdk",
-      "zirv-shell",
-      "zirv-ui",
-      "zirvos-abi",
-      "zirvos-boot",
-      "zirvos-init",
-      "zirvos-kernel"
-    ],
-    "crate_count": 9,
-    "rs_files": 145,
-    "loc": 84232,
-    "external_crates": 0,
-    "icon_count": 15
-  }
+    "version":  "v1.2-beta",
+    "commit":  "8a7b0eb",
+    "profile":  "release",
+    "rustc":  "rustc 1.100.0 (0ef1bc386 2026-11-09)",
+    "built_at_utc":  "2026-12-13T09:04:41Z",
+    "binaries":  {
+                     "BOOTX64.EFI":  11776,
+                     "ZIRVIUM.ELF":  1219720,
+                     "INIT.ELF":  30112,
+                     "ZIRVSHELL.ELF":  305120,
+                     "ZIRVUI.ELF":  1515368
+                 },
+    "total_bytes":  3082096,
+    "codebase":  {
+                     "crates":  [
+                                    "zirv-3d",
+                                    "zirv-flux",
+                                    "zirvos-abi",
+                                    "zirvos-boot",
+                                    "zirvos-init",
+                                    "zirvos-kernel",
+                                    "zirv-sdk",
+                                    "zirv-shell",
+                                    "zirv-ui"
+                                ],
+                     "crate_count":  9,
+                     "rs_files":  145,
+                     "loc":  85339,
+                     "external_crates":  0,
+                     "icon_count":  15
+                 }
 }

@@ -5,7 +5,6 @@ use core::fmt::Write;
 use zirv_flux::font_ui_15;
 use zirv_sdk::{
     ButtonKind, CursorTheme, FontStyle, IconId, Rect, ThemeMode, Tone, Ui, UiStyleSpec, WidgetId,
-    ACCENT_PRESETS, WALLPAPER_PRESETS,
 };
 use zirv_shell::{cstr_trim, sys, BufWriter};
 use zirvos_abi::{
@@ -297,11 +296,21 @@ impl WirelessUiState {
                 ("No Wi-Fi adapter found", Tone::Caution)
             }
             Err(zirvos_abi::status::Status::AccessDenied) => {
-                self.set_wifi_msg("Incorrect password. Please double-check and try again.");
+                let note = cstr_trim(&tel_wifi.status_note);
+                if !note.is_empty() {
+                    self.set_wifi_msg(note);
+                } else {
+                    self.set_wifi_msg("Incorrect password. Please double-check and try again.");
+                }
                 ("Incorrect Wi-Fi password", Tone::Danger)
             }
             Err(_) => {
-                self.set_wifi_msg("Could not connect to that network. Check signal and try again.");
+                let note = cstr_trim(&tel_wifi.status_note);
+                if !note.is_empty() {
+                    self.set_wifi_msg(note);
+                } else {
+                    self.set_wifi_msg("Could not connect to that network. Check signal and try again.");
+                }
                 ("Could not connect", Tone::Danger)
             }
         }
@@ -408,11 +417,9 @@ impl WirelessUiState {
         if let Ok(b) = sys::bt_status() {
             *tel_bt = b;
         }
-        if let Ok(n) = sys::bt_scan(&mut self.bt_devs) {
-            self.bt_count = n;
-        }
         match res {
             Ok(()) => {
+                self.bt_devs[sel].connected |= BT_DEV_CONNECTED | BT_DEV_PAIRED;
                 self.set_bt_msg("Device paired and connected!");
                 ("Device connected", Tone::Positive)
             }
@@ -658,12 +665,10 @@ pub fn hit_test_settings(
 pub fn view_settings(data: &SettingsViewData, ui: &mut Ui) {
     let h = ui.remaining_height().max(340);
     ui.split_fixed_left(
-        166,
+        172,
         h,
         |left| {
-            left.card_fill(|c| {
-                c.sidebar_nav(&SETTINGS_NAV, data.tab as usize, ID_NAV_BASE);
-            });
+            left.sidebar_nav(&SETTINGS_NAV, data.tab as usize, ID_NAV_BASE);
         },
         |right| match data.tab {
             SettingsTab::Personalize => view_personalize(data, right),
@@ -688,19 +693,31 @@ fn view_personalize(data: &SettingsViewData, ui: &mut Ui) {
     let is_dark = data.theme_mode == ThemeMode::Dark;
     let hw_ok = data.gpu.transparency_supported != 0;
     let glass_on = hw_ok && data.gpu.transparency_enabled != 0;
-    ui.button_row_h(
-        30,
+    ui.chip_grid(
         &[
-            (WidgetId(ID_DARK_MODE), "Dark", ButtonKind::Secondary, is_dark),
-            (WidgetId(ID_LIGHT_MODE), "Light", ButtonKind::Secondary, !is_dark),
-            (
-                WidgetId(ID_GLASS_TOGGLE),
-                if !hw_ok { "Glass N/A" } else if glass_on { "Glass: On" } else { "Glass: Off" },
-                ButtonKind::Secondary,
-                glass_on,
-            ),
-            (WidgetId(ID_RELOAD_THEME), "Reload", ButtonKind::Subtle, false),
+            (WidgetId(ID_DARK_MODE), "Dark Theme", is_dark),
+            (WidgetId(ID_LIGHT_MODE), "Light Theme", !is_dark),
         ],
+        2,
+        Tone::Accent,
+    );
+    ui.split_h(
+        68,
+        36,
+        |l| {
+            l.toggle_button(
+                WidgetId(ID_GLASS_TOGGLE),
+                if !hw_ok { "Crystal Glass (Unavailable)" } else { "Crystal Glass Transparency" },
+                glass_on,
+                l.width(),
+            );
+        },
+        |r| {
+            r.button_row_h(
+                32,
+                &[(WidgetId(ID_RELOAD_THEME), "Reload Theme", ButtonKind::Secondary, false)],
+            );
+        },
     );
 
     ui.section_title("Wallpaper", Tone::Secondary);
@@ -726,18 +743,6 @@ fn view_personalize(data: &SettingsViewData, ui: &mut Ui) {
         (WidgetId(ID_CURSOR_BASE + 3), "Large XL", data.cursor_theme == CursorTheme::HighContrastLarge),
     ];
     ui.chip_grid(&cur_chips, 4, Tone::Positive);
-
-    let mut summary = [0u8; 96];
-    let mut sw = BufWriter::new(&mut summary);
-    let _ = write!(
-        sw,
-        "{}  |  {}  |  {}  |  {}",
-        WALLPAPER_PRESETS[data.wallpaper_idx % WALLPAPER_PRESETS.len()].name,
-        ACCENT_PRESETS[data.accent_idx % ACCENT_PRESETS.len()].name,
-        data.font_style.name(),
-        data.cursor_theme.name(),
-    );
-    ui.text(core::str::from_utf8(sw.as_bytes()).unwrap_or(""), Tone::Muted);
 }
 
 fn view_display(data: &SettingsViewData, ui: &mut Ui) {
@@ -960,23 +965,29 @@ fn view_wifi(data: &SettingsViewData, ui: &mut Ui) {
         },
     );
 
-    ui.button_row(&[
-        (
-            WidgetId(ID_WIFI_POWER),
-            if radio_on { "Wi-Fi: On" } else { "Wi-Fi: Off" },
-            ButtonKind::Secondary,
-            radio_on,
-        ),
-        (WidgetId(ID_WIFI_SCAN), "Scan Networks", ButtonKind::Primary, false),
-        (
-            WidgetId(ID_WIFI_DISCONNECT),
-            "Disconnect",
-            if connected { ButtonKind::Danger } else { ButtonKind::Subtle },
-            false,
-        ),
-    ]);
+    ui.split_h(
+        48,
+        38,
+        |l| {
+            l.toggle_button(WidgetId(ID_WIFI_POWER), "Wi-Fi Radio", radio_on, l.width());
+        },
+        |r| {
+            r.button_row_h(
+                36,
+                &[
+                    (WidgetId(ID_WIFI_SCAN), "Scan Networks", ButtonKind::Primary, false),
+                    (
+                        WidgetId(ID_WIFI_DISCONNECT),
+                        "Disconnect",
+                        if connected { ButtonKind::Danger } else { ButtonKind::Subtle },
+                        false,
+                    ),
+                ],
+            );
+        },
+    );
 
-    ui.card(156, |c| {
+    ui.card(148, |c| {
         c.section_title("Available Networks", Tone::Accent);
         let show = ws.ap_count.min(3);
         for i in 0..show {
@@ -1017,54 +1028,41 @@ fn view_wifi(data: &SettingsViewData, ui: &mut Ui) {
     ui.card_fill(|c| {
         c.section_title("Join a Network", Tone::Secondary);
 
-        let mut sb = [0u8; 56];
-        let mut sw = BufWriter::new(&mut sb);
-        let ssid_s = ws.ssid_str();
-        let _ = write!(
-            sw,
-            "Network Name: {}{}",
-            if ssid_s.is_empty() && ws.active_field != 1 { "<click to enter>" } else { ssid_s },
-            if ws.active_field == 1 { "_" } else { "" }
-        );
-        c.list_row(
+        c.input_field(
             WidgetId(ID_WIFI_FIELD_SSID),
-            core::str::from_utf8(sw.as_bytes()).unwrap_or("Network Name:"),
-            if ws.active_field == 1 { "Typing" } else { "Edit" },
+            "Network Name",
+            ws.ssid_str(),
+            "Select a network or click to type...",
             ws.active_field == 1,
         );
 
         let mut pb = [0u8; 64];
         let mut pw = BufWriter::new(&mut pb);
-        let _ = write!(pw, "Password: ");
-        if ws.pass_len == 0 && ws.active_field != 2 {
-            let _ = write!(pw, "<click to enter>");
-        } else if ws.show_password {
+        if ws.show_password {
             let _ = write!(pw, "{}", ws.pass_str());
         } else {
-            for _ in 0..ws.pass_len.min(28) {
+            for _ in 0..ws.pass_len.min(32) {
                 let _ = write!(pw, "*");
             }
         }
-        if ws.active_field == 2 {
-            let _ = write!(pw, "_");
-        }
-        c.list_row(
+        c.input_field(
             WidgetId(ID_WIFI_FIELD_PASS),
-            core::str::from_utf8(pw.as_bytes()).unwrap_or("Password:"),
-            if ws.active_field == 2 { "Typing" } else { "Edit" },
+            "Password",
+            core::str::from_utf8(pw.as_bytes()).unwrap_or(""),
+            "Enter Wi-Fi password...",
             ws.active_field == 2,
         );
 
         c.button_row_h(
-            30,
+            32,
             &[
                 (
                     WidgetId(ID_WIFI_TOGGLE_PASS),
                     if ws.show_password { "Hide Password" } else { "Show Password" },
                     ButtonKind::Secondary,
-                    ws.show_password,
+                    false,
                 ),
-                (WidgetId(ID_WIFI_CONNECT), "Connect", ButtonKind::Primary, false),
+                (WidgetId(ID_WIFI_CONNECT), "Connect", ButtonKind::Positive, false),
             ],
         );
         c.text(ws.wifi_msg_str(), Tone::Muted);
@@ -1116,22 +1114,28 @@ fn view_bluetooth(data: &SettingsViewData, ui: &mut Ui) {
     );
 
     let (share_on, a2dp_sinks) = sys::bt_audio_share(2).unwrap_or((false, 0));
-    ui.button_row(&[
-        (
-            WidgetId(ID_BT_POWER),
-            if powered { "Bluetooth: On" } else { "Bluetooth: Off" },
-            ButtonKind::Secondary,
-            powered,
-        ),
-        (WidgetId(ID_BT_SCAN), "Scan Devices", ButtonKind::Primary, false),
-        (
-            WidgetId(ID_BT_AUDIO_SHARE),
-            if share_on { "Audio Share: On" } else { "Audio Share: Off" },
-            ButtonKind::Secondary,
-            share_on,
-        ),
-        (WidgetId(ID_BT_REFRESH), "Refresh", ButtonKind::Subtle, false),
-    ]);
+    ui.split_h(
+        42,
+        38,
+        |l| {
+            l.toggle_button(WidgetId(ID_BT_POWER), "Bluetooth", powered, l.width());
+        },
+        |r| {
+            r.button_row_h(
+                36,
+                &[
+                    (WidgetId(ID_BT_SCAN), "Scan Devices", ButtonKind::Primary, false),
+                    (
+                        WidgetId(ID_BT_AUDIO_SHARE),
+                        if share_on { "Share: On" } else { "Audio Share" },
+                        ButtonKind::Secondary,
+                        share_on,
+                    ),
+                    (WidgetId(ID_BT_REFRESH), "Refresh", ButtonKind::Subtle, false),
+                ],
+            );
+        },
+    );
 
     ui.card(172, |c| {
         let mut shdr = [0u8; 64];
@@ -1193,7 +1197,7 @@ fn view_bluetooth(data: &SettingsViewData, ui: &mut Ui) {
                 Tone::Muted,
             );
             c.text(
-                "Supports wireless earphones, speakers, keyboards, mice, and dual audio sharing.",
+                "Supports earphones, speakers, keyboards, mice, and dual audio sharing.",
                 Tone::Secondary,
             );
         }

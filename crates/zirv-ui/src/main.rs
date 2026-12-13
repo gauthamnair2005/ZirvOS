@@ -1619,8 +1619,8 @@ impl Desktop {
         let games_h = 544.min(sh - TASKBAR_H - 48);
         let games_x = ((sw - games_w) / 2).max(120);
         let games_y = ((sh - TASKBAR_H - games_h) / 2).max(32);
-        let set_w = 800.min(sw - 140);
-        let set_h = 592.min(sh - TASKBAR_H - 28);
+        let set_w = 816.min(sw - 120);
+        let set_h = 624.min(sh - TASKBAR_H - 28);
         let set_x = ((sw - set_w) / 2).max(120);
         let set_y = ((sh - TASKBAR_H - set_h) / 2).max(20);
         let tm_w = 620.min(sw - 120);
@@ -4319,17 +4319,22 @@ impl Desktop {
         );
         if win.open {
             if win.minimized {
-                comp.fill_rect_alpha(bx + TB_TAB_W / 2 - 5, tb_y + 42, 10, 2, pal.text_muted, 210);
+                comp.fill_rounded_rect_r(bx + TB_TAB_W / 2 - 6, tb_y + 41, 12, 2, 1, pal.text_muted, 210);
             } else {
-                let iw = if active { 42 } else { 18 };
-                comp.fill_rect_alpha(
-                    bx + (TB_TAB_W - iw) / 2,
-                    tb_y + 42,
+                let iw = if active { 46 } else { 18 };
+                let ix = bx + (TB_TAB_W - iw) / 2;
+                comp.fill_rounded_rect_r(
+                    ix,
+                    tb_y + 40,
                     iw,
-                    2,
+                    3,
+                    1,
                     tab_acc,
-                    if active { 250 } else { 180 },
+                    if active { 255 } else { 185 },
                 );
+                if active {
+                    comp.fill_rect_alpha(ix + 6, tb_y + 40, iw - 12, 1, 0xFFFFFF, 115);
+                }
             }
         }
     }
@@ -4821,13 +4826,18 @@ impl Desktop {
             let active = self.start_cat == i;
             let kbd_f = kbd_t == Some(HoverTarget::StartCat(i));
             let hov = self.start_open && (self.hover == HoverTarget::StartCat(i) || kbd_f);
-            if active || hov {
-                comp.draw_clear_glass_button(x, y, w, 34, pal.btn_base, pal.accent, active, hov);
-            }
+            comp.draw_nav_rail_item(x, y, w, 34, pal.accent, active, hov);
             if kbd_f {
                 comp.stroke_rounded_rect_r(x - 2, y - 2, w + 4, 38, 8, pal.accent, 245);
             }
-            comp.draw_ui_clipped(x + 12, y + 8, x + w - 4, label, if active { 0xFFFFFF } else { pal.text_primary });
+            let lbl_col = if active {
+                if pal.is_light { pal.accent } else { 0xFFFFFF }
+            } else if hov {
+                pal.text_primary
+            } else {
+                pal.text_secondary
+            };
+            comp.draw_ui_clipped(x + 14, y + 8, x + w - 4, label, lbl_col);
         }
         comp.draw_ui(sm.x0 + 20, sm.y0 + 234, "Settings", pal.text_muted);
         for (i, &(label, _)) in START_QUICK.iter().enumerate() {

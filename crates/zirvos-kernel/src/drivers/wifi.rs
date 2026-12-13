@@ -399,13 +399,16 @@ impl Rtl8723dDma {
         let bvirt = buf_virt[slot];
         let total_len = TX_DESC_SIZE + frame.len();
         let is_bcast = frame.len() >= 10 && (frame[4] & 0x01) != 0;
+        let is_eapol = !is_mgmt
+            && frame.len() >= 32
+            && frame[24..32] == [0xAA, 0xAA, 0x03, 0x00, 0x00, 0x00, 0x88, 0x8E];
         let sw_seq: u32 = if frame.len() >= 24 {
             (u16::from_le_bytes([frame[22], frame[23]]) as u32) >> 4
         } else {
             0
         };
 
-        // Build exact 40-byte RTL8723D TX Descriptor (tx.c:35-93, tx.h:26-64)
+        // Build exact 40-byte RTL8723D TX Descriptor (rtw88/tx.c:35-93, rtw8723x.c)
         let mut desc = [0u32; 10];
         // W0: tx_pkt_size[15:0] | offset=40[23:16] | BMC[24] | LS[26] | DISQSELSEQ[31]
         desc[0] = (frame.len() as u32)
@@ -413,14 +416,22 @@ impl Rtl8723dDma {
             | if is_bcast { 1 << 24 } else { 0 }
             | (1 << 26)
             | if is_mgmt { 1 << 31 } else { 0 };
-        // W1: QSEL[12:8] | RATE_ID[20:16] (7 = B/G) | SEC_TYPE[23:22] (3 = AES-CCMP)
+        // W1: MACID=0[6:0] | QSEL[12:8] | RATE_ID=7 (B/G)[20:16] | SEC_TYPE[23:22] (3 = AES-CCMP)
         desc[1] = (qsel << 8) | (7u32 << 16) | if encrypt_ccmp { 3 << 22 } else { 0 };
-        // W3: USE_RATE[8] | DISDATAFB[10] (for mgmt)
-        desc[3] = (1 << 8) | if is_mgmt { 1 << 10 } else { 0 };
-        // W4: DATARATE[6:0] (0=1M CCK for mgmt, 4=6M OFDM for data) | old_datarate_fb_limit=0x1F[12:8]
-        desc[4] = (if is_mgmt { 0x00u32 } else { 0x04u32 }) | (0x1Fu32 << 8);
+        // W3: USE_RATE[8] | DISDATAFB[10] (for mgmt/EAPOL so handshake frames stay at robust 1M/6M)
+        desc[3] = (1 << 8) | if is_mgmt || is_eapol { 1 << 10 } else { 0 };
+        // W4: DATARATE[6:0] (0=1M CCK for mgmt/EAPOL, 4=6M OFDM for data) | old_datarate_fb_limit=0x1F[12:8]
+        desc[4] = (if is_mgmt || is_eapol { 0x00u32 } else { 0x04u32 }) | (0x1Fu32 << 8);
         // W9: SW_SEQ[23:12]
         desc[9] = (sw_seq & 0x0FFF) << 12;
+
+        // Exact rtw8723x_fill_txdesc_checksum: 16-bit XOR checksum of first 32 bytes stored in W7[15:0]
+        let mut chksum: u16 = 0;
+        for &dw in &desc[0..8] {
+            chksum ^= (dw & 0xFFFF) as u16;
+            chksum ^= ((dw >> 16) & 0xFFFF) as u16;
+        }
+        desc[7] = (desc[7] & 0xFFFF_0000) | (chksum as u32);
 
         unsafe {
             let dst = bvirt as *mut u8;
@@ -431,7 +442,7 @@ impl Rtl8723dDma {
             core::ptr::copy_nonoverlapping(frame.as_ptr(), dst.add(TX_DESC_SIZE), frame.len());
             clflush_range(dst as *const u8, total_len);
 
-            // Exact 16-byte rtw_pci_tx_buffer_desc[2] (pci.c:839-847)
+            // Exact 16-byte rtw_pci_tx_buffer_desc[2] (rtw88/pci.c:839-847)
             let psb_len = ((total_len - 1) / 128 + 1) as u16;
             let bd = (ring_virt as *mut RtlTxBd).add(slot);
             core::ptr::write_volatile(
@@ -456,7 +467,7 @@ impl Rtl8723dDma {
 
             let next_wp = (slot + 1) % TX_RING_COUNT;
             *wp_ref = next_wp;
-            // Exact rtw_pci_tx_kick_off_queue (pci.c:786)
+            // Exact rtw_pci_tx_kick_off_queue (rtw88/pci.c:786)
             mmio_write16(mmio + idx_reg, (next_wp as u16) & 0x0FFF);
         }
         true
@@ -675,6 +686,174 @@ fn prf_384(pmk: &[u8; 32], aa: [u8; 6], spa: [u8; 6], anonce: &[u8; 32], snonce:
 }
 
 // =============================================================================
+// Pure-Rust AES-128 Decryption & RFC 3394 AES Key Unwrap (WPA2-PSK M3 GTK)
+// =============================================================================
+
+const AES_SBOX: [u8; 256] = [
+    0x63, 0x7C, 0x77, 0x7B, 0xF2, 0x6B, 0x6F, 0xC5, 0x30, 0x01, 0x67, 0x2B, 0xFE, 0xD7, 0xAB, 0x76,
+    0xCA, 0x82, 0xC9, 0x7D, 0xFA, 0x59, 0x47, 0xF0, 0xAD, 0xD4, 0xA2, 0xAF, 0x9C, 0xA4, 0x72, 0xC0,
+    0xB7, 0xFD, 0x93, 0x26, 0x36, 0x3F, 0xF7, 0xCC, 0x34, 0xA5, 0xE5, 0xF1, 0x71, 0xD8, 0x31, 0x15,
+    0x04, 0xC7, 0x23, 0xC3, 0x18, 0x96, 0x05, 0x9A, 0x07, 0x12, 0x80, 0xE2, 0xEB, 0x27, 0xB2, 0x75,
+    0x09, 0x83, 0x2C, 0x1A, 0x1B, 0x6E, 0x5A, 0xA0, 0x52, 0x3B, 0xD6, 0xB3, 0x29, 0xE3, 0x2F, 0x84,
+    0x53, 0xD1, 0x00, 0xED, 0x20, 0xFC, 0xB1, 0x5B, 0x6A, 0xCB, 0xBE, 0x39, 0x4A, 0x4C, 0x58, 0xCF,
+    0xD0, 0xEF, 0xAA, 0xFB, 0x43, 0x4D, 0x33, 0x85, 0x45, 0xF9, 0x02, 0x7F, 0x50, 0x3C, 0x9F, 0xA8,
+    0x51, 0xA3, 0x40, 0x8F, 0x92, 0x9D, 0x38, 0xF5, 0xBC, 0xB6, 0xDA, 0x21, 0x10, 0xFF, 0xF3, 0xD2,
+    0xCD, 0x0C, 0x13, 0xEC, 0x5F, 0x97, 0x44, 0x17, 0xC4, 0xA7, 0x7E, 0x3D, 0x64, 0x5D, 0x19, 0x73,
+    0x60, 0x81, 0x4F, 0xDC, 0x22, 0x2A, 0x90, 0x88, 0x46, 0xEE, 0xB8, 0x14, 0xDE, 0x5E, 0x0B, 0xDB,
+    0xE0, 0x32, 0x3A, 0x0A, 0x49, 0x06, 0x24, 0x5C, 0xC2, 0xD3, 0xAC, 0x62, 0x91, 0x95, 0xE4, 0x79,
+    0xE7, 0xC8, 0x37, 0x6D, 0x8D, 0xD5, 0x4E, 0xA9, 0x6C, 0x56, 0xF4, 0xEA, 0x65, 0x7A, 0xAE, 0x08,
+    0xBA, 0x78, 0x25, 0x2E, 0x1C, 0xA6, 0xB4, 0xC6, 0xE8, 0xDD, 0x74, 0x1F, 0x4B, 0xBD, 0x8B, 0x8A,
+    0x70, 0x3E, 0xB5, 0x66, 0x48, 0x03, 0xF6, 0x0E, 0x61, 0x35, 0x57, 0xB9, 0x86, 0xC1, 0x1D, 0x9E,
+    0xE1, 0xF8, 0x98, 0x11, 0x69, 0xD9, 0x8E, 0x94, 0x9B, 0x1E, 0x87, 0xE9, 0xCE, 0x55, 0x28, 0xDF,
+    0x8C, 0xA1, 0x89, 0x0D, 0xBF, 0xE6, 0x42, 0x68, 0x41, 0x99, 0x2D, 0x0F, 0xB0, 0x54, 0xBB, 0x16,
+];
+
+const AES_INV_SBOX: [u8; 256] = [
+    0x52, 0x09, 0x6A, 0xD5, 0x30, 0x36, 0xA5, 0x38, 0xBF, 0x40, 0xA3, 0x9E, 0x81, 0xF3, 0xD7, 0xFB,
+    0x7C, 0xE3, 0x39, 0x82, 0x9B, 0x2F, 0xFF, 0x87, 0x34, 0x8E, 0x43, 0x44, 0xC4, 0xDE, 0xE9, 0xCB,
+    0x54, 0x7B, 0x94, 0x32, 0xA6, 0xC2, 0x23, 0x3D, 0xEE, 0x4C, 0x95, 0x0B, 0x42, 0xFA, 0xC3, 0x4E,
+    0x08, 0x2E, 0xA1, 0x66, 0x28, 0xD9, 0x24, 0xB2, 0x76, 0x5B, 0xA2, 0x49, 0x6D, 0x8B, 0xD1, 0x25,
+    0x72, 0xF8, 0xF6, 0x64, 0x86, 0x68, 0x98, 0x16, 0xD4, 0xA4, 0x5C, 0xCC, 0x5D, 0x65, 0xB6, 0x92,
+    0x6C, 0x70, 0x48, 0x50, 0xFD, 0xED, 0xB9, 0xDA, 0x5E, 0x15, 0x46, 0x57, 0xA7, 0x8D, 0x9D, 0x84,
+    0x90, 0xD8, 0xAB, 0x00, 0x8C, 0xBC, 0xD3, 0x0A, 0xF7, 0xE4, 0x58, 0x05, 0xB8, 0xB3, 0x45, 0x06,
+    0xD0, 0x2C, 0x1E, 0x8F, 0xCA, 0x3F, 0x0F, 0x02, 0xC1, 0xAF, 0xBD, 0x03, 0x01, 0x13, 0x8A, 0x6B,
+    0x3A, 0x91, 0x11, 0x41, 0x4F, 0x67, 0xDC, 0xEA, 0x97, 0xF2, 0xCF, 0xCE, 0xF0, 0xB4, 0xE6, 0x73,
+    0x96, 0xAC, 0x74, 0x22, 0xE7, 0xAD, 0x35, 0x85, 0xE2, 0xF9, 0x37, 0xE8, 0x1C, 0x75, 0xDF, 0x6E,
+    0x47, 0xF1, 0x1A, 0x71, 0x1D, 0x29, 0xC5, 0x89, 0x6F, 0xB7, 0x62, 0x0E, 0xAA, 0x18, 0xBE, 0x1B,
+    0xFC, 0x56, 0x3E, 0x4B, 0xC6, 0xD2, 0x79, 0x20, 0x9A, 0xDB, 0xC0, 0xFE, 0x78, 0xCD, 0x5A, 0xF4,
+    0x1F, 0xDD, 0xA8, 0x33, 0x88, 0x07, 0xC7, 0x31, 0xB1, 0x12, 0x10, 0x59, 0x27, 0x80, 0xEC, 0x5F,
+    0x60, 0x51, 0x7F, 0xA9, 0x19, 0xB5, 0x4A, 0x0D, 0x2D, 0xE5, 0x7A, 0x9F, 0x93, 0xC9, 0x9C, 0xEF,
+    0xA0, 0xE0, 0x3B, 0x4D, 0xAE, 0x2A, 0xF5, 0xB0, 0xC8, 0xEB, 0xBB, 0x3C, 0x83, 0x53, 0x99, 0x61,
+    0x17, 0x2B, 0x04, 0x7E, 0xBA, 0x77, 0xD6, 0x26, 0xE1, 0x69, 0x14, 0x63, 0x55, 0x21, 0x0C, 0x7D,
+];
+
+#[inline]
+fn gf_mul(mut a: u8, mut b: u8) -> u8 {
+    let mut p = 0u8;
+    for _ in 0..8 {
+        if (b & 1) != 0 {
+            p ^= a;
+        }
+        let hi = a & 0x80;
+        a <<= 1;
+        if hi != 0 {
+            a ^= 0x1B;
+        }
+        b >>= 1;
+    }
+    p
+}
+
+fn aes128_expand_key(key: &[u8; 16]) -> [[u8; 16]; 11] {
+    const RCON: [u8; 10] = [0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x1B, 0x36];
+    let mut rk = [[0u8; 16]; 11];
+    rk[0] = *key;
+    for r in 1..=10 {
+        let prev = rk[r - 1];
+        let mut t = [
+            AES_SBOX[prev[13] as usize] ^ RCON[r - 1],
+            AES_SBOX[prev[14] as usize],
+            AES_SBOX[prev[15] as usize],
+            AES_SBOX[prev[12] as usize],
+        ];
+        for i in 0..4 {
+            t[i] ^= prev[i];
+            rk[r][i] = t[i];
+        }
+        for c in 1..4 {
+            for i in 0..4 {
+                rk[r][c * 4 + i] = rk[r][(c - 1) * 4 + i] ^ prev[c * 4 + i];
+            }
+        }
+    }
+    rk
+}
+
+fn aes128_decrypt_block(rk: &[[u8; 16]; 11], input: &[u8; 16]) -> [u8; 16] {
+    let mut s = *input;
+    for i in 0..16 {
+        s[i] ^= rk[10][i];
+    }
+    for r in (0..10).rev() {
+        // InvShiftRows
+        let mut t = s;
+        t[1] = s[13]; t[5] = s[1]; t[9] = s[5]; t[13] = s[9];
+        t[2] = s[10]; t[6] = s[14]; t[10] = s[2]; t[14] = s[6];
+        t[3] = s[7]; t[7] = s[11]; t[11] = s[15]; t[15] = s[3];
+        // InvSubBytes + AddRoundKey
+        for i in 0..16 {
+            s[i] = AES_INV_SBOX[t[i] as usize] ^ rk[r][i];
+        }
+        if r > 0 {
+            // InvMixColumns
+            for c in 0..4 {
+                let b = c * 4;
+                let (s0, s1, s2, s3) = (s[b], s[b + 1], s[b + 2], s[b + 3]);
+                s[b] = gf_mul(s0, 14) ^ gf_mul(s1, 11) ^ gf_mul(s2, 13) ^ gf_mul(s3, 9);
+                s[b + 1] = gf_mul(s0, 9) ^ gf_mul(s1, 14) ^ gf_mul(s2, 11) ^ gf_mul(s3, 13);
+                s[b + 2] = gf_mul(s0, 13) ^ gf_mul(s1, 9) ^ gf_mul(s2, 14) ^ gf_mul(s3, 11);
+                s[b + 3] = gf_mul(s0, 11) ^ gf_mul(s1, 13) ^ gf_mul(s2, 9) ^ gf_mul(s3, 14);
+            }
+        }
+    }
+    s
+}
+
+/// RFC 3394 AES-128 Key Unwrap to decrypt WPA2-PSK EAPOL M3 Key Data and extract `(key_id, GTK[16])`.
+fn extract_gtk_from_m3(kek: &[u8; 16], wrapped: &[u8]) -> Option<(u8, [u8; 16])> {
+    if wrapped.len() < 24 || (wrapped.len() % 8) != 0 || wrapped.len() > 256 {
+        return None;
+    }
+    let n = (wrapped.len() / 8) - 1;
+    let rk = aes128_expand_key(kek);
+    let mut a = [0u8; 8];
+    a.copy_from_slice(&wrapped[0..8]);
+    let mut r = wrapped[8..].to_vec();
+
+    for j in (0..6usize).rev() {
+        for i in (1..=n).rev() {
+            let t = (n * j + i) as u64;
+            let mut blk = [0u8; 16];
+            for k in 0..8 {
+                blk[k] = a[k] ^ ((t >> ((7 - k) * 8)) as u8);
+            }
+            blk[8..16].copy_from_slice(&r[(i - 1) * 8..i * 8]);
+            let dec = aes128_decrypt_block(&rk, &blk);
+            a.copy_from_slice(&dec[0..8]);
+            r[(i - 1) * 8..i * 8].copy_from_slice(&dec[8..16]);
+        }
+    }
+    if a != [0xA6u8; 8] {
+        return None;
+    }
+    // Parse IEEE 802.11i KDEs (Tag 0xDD, OUI 00:0F:AC, DataType 0x01 = GTK)
+    let mut off = 0usize;
+    while off + 2 <= r.len() {
+        let tag = r[off];
+        if tag == 0xDD {
+            let len = r[off + 1] as usize;
+            if off + 2 + len > r.len() {
+                break;
+            }
+            let body = &r[off + 2..off + 2 + len];
+            if body.len() >= 22 && body[0..4] == [0x00, 0x0F, 0xAC, 0x01] {
+                let key_id = body[4] & 0x03;
+                let mut gtk = [0u8; 16];
+                gtk.copy_from_slice(&body[6..22]);
+                return Some((key_id, gtk));
+            }
+            off += 2 + len;
+        } else if tag == 0x00 {
+            break;
+        } else {
+            let len = r[off + 1] as usize;
+            off += 2 + len;
+        }
+    }
+    None
+}
+
+// =============================================================================
 // Driver State & Hardware Helpers
 // =============================================================================
 
@@ -697,6 +876,7 @@ struct WifiState {
     ant_sel_btg: u16,
     share_ant: bool,
     seq_num: u16,
+    tx_pn: u64,
     chip_name: &'static str,
     ssid: [u8; 32],
     status_note: &'static str,
@@ -704,6 +884,7 @@ struct WifiState {
     ptk: [u8; 48],
     dma: Option<Rtl8723dDma>,
     aps: Vec<WifiApRecord>,
+    ap_group_ciphers: Vec<([u8; 6], u8)>,
 }
 
 impl WifiState {
@@ -727,6 +908,7 @@ impl WifiState {
             ant_sel_btg: 0x0200,
             share_ant: true,
             seq_num: 1,
+            tx_pn: 1,
             chip_name: "Wi-Fi",
             ssid: [0; 32],
             status_note: "No Wi-Fi adapter found",
@@ -734,6 +916,7 @@ impl WifiState {
             ptk: [0; 48],
             dma: None,
             aps: Vec::new(),
+            ap_group_ciphers: Vec::new(),
         }
     }
 
@@ -1047,7 +1230,17 @@ unsafe fn mac_init_rtl8723d(mmio: u64) {
         crate::arch::busy_wait_us(50);
     }
 
-    // 3. __rtw8723x_mac_init (rtw8723x.c:354-371)
+    // 3. __rtw8723x_mac_init (rtw8723x.c:354-371) + TX unpause, ACK rate set, retry limits & timing
+    mmio_write8(mmio + 0x0522, 0x00); // REG_TXPAUSE = 0 (unpause all TX queues!)
+    mmio_write8(mmio + 0x0301, 0x00); // Unstop all PCIe DMA queues
+    mmio_write8(mmio + 0x0422, 0x80); // REG_FWHW_TXQ_CTRL+2: enable HW TX queue
+    mmio_write16(mmio + 0x042A, 0x0707); // REG_RL: 7 short / 7 long retries
+    mmio_write32(mmio + 0x0440, 0x0000_015F); // REG_RRSR: basic ACK rates (1/2/5.5/11/6/12/24M)
+    mmio_write16(mmio + 0x0514, 0x0A0A); // REG_SIFS_CCK
+    mmio_write16(mmio + 0x0516, 0x0E0E); // REG_SIFS_OFDM
+    mmio_write8(mmio + 0x051B, 0x09); // REG_SLOT (9 us short slot)
+    mmio_write8(mmio + 0x051C, 0x1C); // REG_PIFS
+    mmio_write8(mmio + 0x0640, 0x40); // REG_ACKTO (64 us ACK timeout)
     mmio_write32(mmio + REG_TCR, (1 << 9) | (1 << 12) | (1 << 13));
     mmio_write16(mmio + REG_RXFLTMAP0, 0xFFFF);
     mmio_write16(mmio + REG_RXFLTMAP1, 0x0400);
@@ -1560,31 +1753,44 @@ unsafe fn set_channel_rtl8723d(mmio: u64, ch: u8) {
     mmio_write32_mask(mmio, REG_BBRX_DFIR, 0x0F00_0000, 0xA);
 }
 
-/// Install a 128-bit AES-CCMP Temporal Key into RTL8723DE Hardware Security CAM slot `cam_idx`.
-unsafe fn install_ccmp_key_rtl8723d(mmio: u64, cam_idx: u8, bssid: [u8; 6], tk: &[u8; 16]) {
+/// Install a 128-bit AES-CCMP key into RTL8723DE Hardware Security CAM slot `cam_idx`
+/// matching Linux `rtw88/sec.c` (reverse word write `7..=0` so word 0 `VALID` bit lands LAST!).
+unsafe fn install_ccmp_key_rtl8723d(
+    mmio: u64,
+    cam_idx: u8,
+    key_id: u8,
+    group: bool,
+    addr: [u8; 6],
+    key: &[u8; 16],
+) {
     if mmio == 0 {
         return;
     }
-    mmio_write16(mmio + REG_SECCFG, 0x00CC);
-
-    let cfg: u32 = (1 << 15) | (4 << 2); // Valid + AES-CCMP
-    let dws: [u32; 6] = [
-        cfg | ((bssid[0] as u32) << 16) | ((bssid[1] as u32) << 24),
-        u32::from_le_bytes([bssid[2], bssid[3], bssid[4], bssid[5]]),
-        u32::from_le_bytes([tk[0], tk[1], tk[2], tk[3]]),
-        u32::from_le_bytes([tk[4], tk[5], tk[6], tk[7]]),
-        u32::from_le_bytes([tk[8], tk[9], tk[10], tk[11]]),
-        u32::from_le_bytes([tk[12], tk[13], tk[14], tk[15]]),
+    let cfg: u32 = ((key_id as u32) & 0x03)
+        | (4u32 << 2) // 4 = AES-CCMP
+        | if group { 1 << 6 } else { 0 }
+        | (1 << 15); // VALID
+    let dws: [u32; 8] = [
+        cfg | ((addr[0] as u32) << 16) | ((addr[1] as u32) << 24),
+        u32::from_le_bytes([addr[2], addr[3], addr[4], addr[5]]),
+        u32::from_le_bytes([key[0], key[1], key[2], key[3]]),
+        u32::from_le_bytes([key[4], key[5], key[6], key[7]]),
+        u32::from_le_bytes([key[8], key[9], key[10], key[11]]),
+        u32::from_le_bytes([key[12], key[13], key[14], key[15]]),
+        0,
+        0,
     ];
-    for (word, &val) in dws.iter().enumerate() {
-        let addr = ((cam_idx as u32) << 3) | (word as u32);
-        mmio_write32(mmio + REG_CAMWRITE, val);
-        mmio_write32(mmio + REG_CAMCMD, 0x8001_0000 | addr);
+    for word in (0..8usize).rev() {
+        let cam_addr = ((cam_idx as u32) << 3) | (word as u32);
+        mmio_write32(mmio + REG_CAMWRITE, dws[word]);
+        mmio_write32(mmio + REG_CAMCMD, 0x8001_0000 | cam_addr);
         let dl = Timeout::from_ms(2);
         while !dl.expired() && (mmio_read32(mmio + REG_CAMCMD) & 0x8000_0000) != 0 {
             core::hint::spin_loop();
         }
     }
+    // Enable HW TX/RX decryption + default key search (TXUSEDK | RXUSEDK | TXENC | RXDEC | SKBYA2)
+    mmio_write16(mmio + REG_SECCFG, 0x00CC);
 }
 
 /// Probe PCI/PCIe bus for 802.11 Wireless LAN adapters (full native bring-up for Realtek RTL8723DE).
@@ -1825,6 +2031,7 @@ fn build_assoc_req(
     seq_ctrl: u16,
     ssid: &[u8],
     wpa2: bool,
+    group_cipher: u8,
 ) -> usize {
     out[0..2].copy_from_slice(&0x0000u16.to_le_bytes()); // Mgmt Assoc Req
     out[2..4].copy_from_slice(&0x013Au16.to_le_bytes());
@@ -1832,7 +2039,7 @@ fn build_assoc_req(
     out[10..16].copy_from_slice(&src_mac);
     out[16..22].copy_from_slice(&bssid);
     out[22..24].copy_from_slice(&seq_ctrl.to_le_bytes());
-    // Capability Info: ESS (bit 0) + Short Preamble (bit 5) + Privacy (bit 4 if WPA2)
+    // Capability Info: ESS (bit 0) + Short Preamble (bit 5) + Short Slot (bit 10) + Privacy (bit 4 if WPA2)
     let cap: u16 = 0x0421 | if wpa2 { 0x0010 } else { 0 };
     out[24..26].copy_from_slice(&cap.to_le_bytes());
     out[26..28].copy_from_slice(&10u16.to_le_bytes()); // Listen Interval
@@ -1848,11 +2055,16 @@ fn build_assoc_req(
     out[off..off + 10].copy_from_slice(&rates);
     off += 10;
 
+    let erates: [u8; 6] = [0x32, 0x04, 0x30, 0x48, 0x60, 0x6C];
+    out[off..off + 6].copy_from_slice(&erates);
+    off += 6;
+
     if wpa2 {
-        // Standard IEEE 802.11i RSN IE (Tag 0x30): CCMP group/pairwise + PSK AKM
+        // Standard IEEE 802.11i RSN IE (Tag 0x30): mirrors AP group cipher (CCMP 0x04 or TKIP 0x02) + CCMP pairwise + PSK AKM
+        let gc = if group_cipher == 0x02 { 0x02 } else { 0x04 };
         let rsn: [u8; 22] = [
             0x30, 20, 0x01, 0x00, // Version 1
-            0x00, 0x0F, 0xAC, 0x04, // Group Cipher: AES-CCMP
+            0x00, 0x0F, 0xAC, gc, // Group Cipher (mirrors AP Beacon RSN IE)
             0x01, 0x00, 0x00, 0x0F, 0xAC, 0x04, // 1 Pairwise Cipher: AES-CCMP
             0x01, 0x00, 0x00, 0x0F, 0xAC, 0x02, // 1 AKM: PSK
             0x00, 0x00, // RSN Capabilities
@@ -1874,8 +2086,12 @@ fn build_deauth_frame(out: &mut [u8], bssid: [u8; 6], src_mac: [u8; 6], seq_ctrl
     26
 }
 
-/// Parse an 802.11 Beacon (`0x80`) or Probe Response (`0x50`) frame into a `WifiApRecord`.
-fn parse_beacon_or_probe_resp(frame: &[u8], rssi_pct: u8, fallback_ch: u8) -> Option<WifiApRecord> {
+/// Parse an 802.11 Beacon (`0x80`) or Probe Response (`0x50`) frame into `(WifiApRecord, rsn_group_cipher)`.
+fn parse_beacon_or_probe_resp(
+    frame: &[u8],
+    rssi_pct: u8,
+    fallback_ch: u8,
+) -> Option<(WifiApRecord, u8)> {
     if frame.len() < 36 {
         return None;
     }
@@ -1894,6 +2110,7 @@ fn parse_beacon_or_probe_resp(frame: &[u8], rssi_pct: u8, fallback_ch: u8) -> Op
     let mut ssid_len = 0usize;
     let mut channel = fallback_ch;
     let mut security: u8 = if privacy { 1 } else { 0 };
+    let mut group_cipher: u8 = 0x04; // AES-CCMP default
 
     let mut off = 36usize;
     while off + 2 <= frame.len() {
@@ -1912,10 +2129,15 @@ fn parse_beacon_or_probe_resp(frame: &[u8], rssi_pct: u8, fallback_ch: u8) -> Op
                 channel = body[0].clamp(1, 14);
             }
             0x30 => {
-                // RSN IE: check if SAE (WPA3 AKM 00:0F:AC:08) is advertised
+                // RSN IE: extract exact Group Cipher Suite byte (body[2..6] == 00:0F:AC:xx)
                 security = 1;
-                if body.windows(4).any(|w| w == [0x00, 0x0F, 0xAC, 0x08]) {
-                    security = 2;
+                if body.len() >= 6 && body[2..5] == [0x00, 0x0F, 0xAC] {
+                    group_cipher = body[5];
+                }
+                if body.windows(4).any(|w| w == [0x00, 0x0F, 0xAC, 0x08])
+                    && !body.windows(4).any(|w| w == [0x00, 0x0F, 0xAC, 0x02])
+                {
+                    security = 2; // Pure WPA3-SAE (no WPA2-PSK transition)
                 }
             }
             _ => {}
@@ -1927,14 +2149,17 @@ fn parse_beacon_or_probe_resp(frame: &[u8], rssi_pct: u8, fallback_ch: u8) -> Op
         return None; // Skip hidden empty-SSID beacons in visible scan list
     }
 
-    Some(WifiApRecord {
-        ssid,
-        bssid,
-        channel,
-        signal_pct: rssi_pct.clamp(10, 100),
-        security,
-        _pad: [0; 3],
-    })
+    Some((
+        WifiApRecord {
+            ssid,
+            bssid,
+            channel,
+            signal_pct: rssi_pct.clamp(10, 100),
+            security,
+            _pad: [0; 3],
+        },
+        group_cipher,
+    ))
 }
 
 /// Build an 802.11 Data + LLC/SNAP frame carrying an EAPOL-Key (M2 or M4) packet.
@@ -2152,9 +2377,14 @@ fn scan_channel_slice(
             };
             if let Some((flen, rssi_pct)) = frame {
                 rx_total += 1;
-                if let Some(ap) = parse_beacon_or_probe_resp(&rx_buf[..flen], rssi_pct, ch) {
+                if let Some((ap, gc)) = parse_beacon_or_probe_resp(&rx_buf[..flen], rssi_pct, ch) {
                     ap_hits += 1;
                     let mut w = WIFI.lock();
+                    if let Some(gc_ent) = w.ap_group_ciphers.iter_mut().find(|(b, _)| *b == ap.bssid) {
+                        gc_ent.1 = gc;
+                    } else if w.ap_group_ciphers.len() < 48 {
+                        w.ap_group_ciphers.push((ap.bssid, gc));
+                    }
                     if let Some(existing) = w.aps.iter_mut().find(|a| a.ssid == ap.ssid) {
                         if ap.signal_pct >= existing.signal_pct {
                             *existing = ap;
@@ -2264,8 +2494,10 @@ pub fn scan(max: usize) -> Vec<WifiApRecord> {
 
 /// Connect to an 802.11 network (Open or WPA2-PSK):
 /// 1. Derives exact IEEE 802.11i PMK via `PBKDF2-HMAC-SHA1(passphrase, ssid, 4096)`
-/// 2. Tunes RTL8723DE to target channel & sets `REG_BSSID`
-/// 3. Runs Open System Auth -> Association Request -> WPA2-PSK 4-Way EAPOL Handshake & CCMP CAM key install
+/// 2. Tunes RTL8723DE to target channel, clears stale Security CAM & unpauses TX queues
+/// 3. Runs Open System Auth (3x retry) -> Association Request (3x retry, mirroring AP group cipher)
+///    -> WPA2-PSK 4-Way EAPOL Handshake (QoS & non-QoS Data aware, RFC 3394 GTK unwrap)
+///    -> Hardware AES-CCMP Pairwise TK + Group GTK CAM key installation
 /// 4. Notifies `ZirvNet` to bind Wi-Fi + run DHCPv4 if wired Ethernet is offline!
 pub fn connect(req: &WifiConnectRequest) -> KResult<()> {
     let ssid_len = req.ssid.iter().position(|&b| b == 0).unwrap_or(req.ssid.len());
@@ -2278,23 +2510,43 @@ pub fn connect(req: &WifiConnectRequest) -> KResult<()> {
         return Err(Status::InvalidArg);
     }
 
-    let (present, radio_on, fw_loaded, mmio, mac, target_bssid, target_ch, target_sec, is_rtl) = {
+    // If user typed an SSID manually before scanning, do a quick scan first to locate BSSID & channel
+    let has_ap = {
+        let w = WIFI.lock();
+        w.aps.iter().any(|ap| {
+            let l = ap.ssid.iter().position(|&b| b == 0).unwrap_or(ap.ssid.len());
+            l == ssid_len && ap.ssid[..l] == req.ssid[..ssid_len]
+        })
+    };
+    if !has_ap {
+        let _ = scan(32);
+    }
+
+    let (present, radio_on, fw_loaded, mmio, mac, target_bssid, target_ch, target_sec, group_cipher, is_rtl) = {
         let w = WIFI.lock();
         let matched_ap = w.aps.iter().find(|ap| {
             let l = ap.ssid.iter().position(|&b| b == 0).unwrap_or(ap.ssid.len());
             l == ssid_len && ap.ssid[..l] == req.ssid[..ssid_len]
         });
+        let bssid = matched_ap.map(|a| a.bssid).unwrap_or([0xFF; 6]);
+        let gc = w
+            .ap_group_ciphers
+            .iter()
+            .find(|(b, _)| *b == bssid)
+            .map(|(_, g)| *g)
+            .unwrap_or(0x04);
         (
             w.present,
             w.radio_enabled,
             w.firmware_loaded,
             w.mmio,
             w.mac,
-            matched_ap.map(|a| a.bssid).unwrap_or([0xFF; 6]),
+            bssid,
             matched_ap.map(|a| a.channel).unwrap_or(6),
             matched_ap
                 .map(|a| a.security)
                 .unwrap_or(if pass_len > 0 { 1 } else { 0 }),
+            gc,
             w.vendor_id == 0x10EC && w.device_id == 0xD723,
         )
     };
@@ -2304,6 +2556,10 @@ pub fn connect(req: &WifiConnectRequest) -> KResult<()> {
     }
     if !radio_on {
         return Err(Status::BadState);
+    }
+    if target_bssid == [0xFF; 6] {
+        WIFI.lock().status_note = "Network not found nearby";
+        return Err(Status::TimedOut);
     }
 
     // 1. Derive exact IEEE 802.11i WPA2-PSK PMK (PBKDF2-HMAC-SHA1, 4096 iterations)
@@ -2334,17 +2590,28 @@ pub fn connect(req: &WifiConnectRequest) -> KResult<()> {
         w.bssid = target_bssid;
         w.channel = target_ch;
         w.security = target_sec;
+        w.tx_pn = 1;
     }
 
     // 2. Real RTL8723DE 802.11 Auth -> Assoc -> 4-Way EAPOL Handshake over DMA rings
     let mut auth_ok = false;
     let mut assoc_ok = false;
+    let mut assoc_status: u16 = 0xFFFF;
+    let mut m1_seen = false;
+    let mut m3_seen = false;
+    let mut gtk_ok = false;
     let mut ccmp_ok = false;
 
     if is_rtl && mmio != 0 {
         unsafe {
+            // Clear stale encryption before sending unencrypted Auth/Assoc/EAPOL frames
+            mmio_write16(mmio + REG_SECCFG, 0x0000);
+            mmio_write8(mmio + 0x0522, 0x00); // Unpause all TX queues
+            mmio_write8(mmio + 0x0301, 0x00); // Unstop PCIe DMA queues
+            mmio_write32(mmio + REG_RCR, 0x7000_600E);
             set_channel_rtl8723d(mmio, target_ch);
             for i in 0..6u64 {
+                mmio_write8(mmio + REG_MACID + i, mac[i as usize]);
                 mmio_write8(mmio + REG_BSSID + i, target_bssid[i as usize]);
             }
             mmio_write8(mmio + REG_MSR, 0x02); // Infrastructure STA mode
@@ -2353,115 +2620,143 @@ pub fn connect(req: &WifiConnectRequest) -> KResult<()> {
         let mut tx_buf = [0u8; 512];
         let mut rx_buf = [0u8; 2048];
 
-        // 2a. Send 802.11 Open Authentication (Seq 1)
-        {
-            let mut w = WIFI.lock();
-            let seq = w.next_seq_ctrl();
-            let n = build_open_auth_req(&mut tx_buf, target_bssid, mac, seq);
-            if let Some(ref mut dma) = w.dma {
-                dma.tx_80211(mmio, &tx_buf[..n], true, false);
-            }
-        }
-        let dl_auth = Timeout::from_ms(400);
-        while !dl_auth.expired() {
-            let pkt = {
-                let mut w = WIFI.lock();
-                w.dma.as_mut().and_then(|d| d.poll_rx_80211(mmio, &mut rx_buf))
-            };
-            if let Some((flen, _)) = pkt {
-                if flen >= 30 && (rx_buf[0] & 0xFC) == 0xB0 && rx_buf[16..22] == target_bssid {
-                    let status_code = u16::from_le_bytes([rx_buf[28], rx_buf[29]]);
-                    if status_code == 0 {
-                        auth_ok = true;
-                        break;
-                    }
-                }
-            } else {
-                sched::sleep_ns(3_000_000);
-            }
-        }
-
-        // 2b. Send 802.11 Association Request
-        if auth_ok {
+        // 2a. Send 802.11 Open Authentication (Seq 1) with up to 3 retries
+        for _attempt in 0..3 {
             {
                 let mut w = WIFI.lock();
                 let seq = w.next_seq_ctrl();
-                let n = build_assoc_req(
-                    &mut tx_buf,
-                    target_bssid,
-                    mac,
-                    seq,
-                    &req.ssid[..ssid_len],
-                    target_sec > 0,
-                );
+                let n = build_open_auth_req(&mut tx_buf, target_bssid, mac, seq);
                 if let Some(ref mut dma) = w.dma {
                     dma.tx_80211(mmio, &tx_buf[..n], true, false);
                 }
             }
-            let dl_assoc = Timeout::from_ms(500);
-            while !dl_assoc.expired() {
+            let dl_auth = Timeout::from_ms(400);
+            while !dl_auth.expired() {
                 let pkt = {
                     let mut w = WIFI.lock();
                     w.dma.as_mut().and_then(|d| d.poll_rx_80211(mmio, &mut rx_buf))
                 };
                 if let Some((flen, _)) = pkt {
-                    if flen >= 30 && (rx_buf[0] & 0xFC) == 0x10 && rx_buf[16..22] == target_bssid {
-                        let status_code = u16::from_le_bytes([rx_buf[26], rx_buf[27]]);
+                    if flen >= 30
+                        && (rx_buf[0] & 0xFC) == 0xB0
+                        && (rx_buf[16..22] == target_bssid || rx_buf[10..16] == target_bssid)
+                        && rx_buf[4..10] == mac
+                    {
+                        let status_code = u16::from_le_bytes([rx_buf[28], rx_buf[29]]);
                         if status_code == 0 {
-                            assoc_ok = true;
+                            auth_ok = true;
                             break;
                         }
                     }
                 } else {
-                    sched::sleep_ns(3_000_000);
+                    sched::sleep_ns(2_000_000);
+                }
+            }
+            if auth_ok {
+                break;
+            }
+        }
+
+        // 2b. Send 802.11 Association Request with up to 3 retries
+        if auth_ok {
+            for _attempt in 0..3 {
+                {
+                    let mut w = WIFI.lock();
+                    let seq = w.next_seq_ctrl();
+                    let n = build_assoc_req(
+                        &mut tx_buf,
+                        target_bssid,
+                        mac,
+                        seq,
+                        &req.ssid[..ssid_len],
+                        target_sec > 0,
+                        group_cipher,
+                    );
+                    if let Some(ref mut dma) = w.dma {
+                        dma.tx_80211(mmio, &tx_buf[..n], true, false);
+                    }
+                }
+                let dl_assoc = Timeout::from_ms(450);
+                while !dl_assoc.expired() {
+                    let pkt = {
+                        let mut w = WIFI.lock();
+                        w.dma.as_mut().and_then(|d| d.poll_rx_80211(mmio, &mut rx_buf))
+                    };
+                    if let Some((flen, _)) = pkt {
+                        let fc_sub = rx_buf[0] & 0xFC;
+                        if flen >= 30
+                            && (fc_sub == 0x10 || fc_sub == 0x30)
+                            && (rx_buf[16..22] == target_bssid || rx_buf[10..16] == target_bssid)
+                            && rx_buf[4..10] == mac
+                        {
+                            assoc_status = u16::from_le_bytes([rx_buf[26], rx_buf[27]]);
+                            if assoc_status == 0 {
+                                assoc_ok = true;
+                                break;
+                            }
+                        }
+                    } else {
+                        sched::sleep_ns(2_000_000);
+                    }
+                }
+                if assoc_ok {
+                    break;
                 }
             }
         }
 
-        // 2c. WPA2-PSK 4-Way EAPOL Handshake (M1 -> M2 -> M3 -> M4 -> AES-CCMP CAM install)
+        // 2c. WPA2-PSK 4-Way EAPOL Handshake (handles BOTH 24B Data AND 26B QoS Data frames!)
         if assoc_ok && target_sec > 0 {
             let mut snonce = [0u8; 32];
             crate::security::random_bytes(&mut snonce);
             let mut ptk = [0u8; 48];
             let mut m2_sent = false;
+            let gc = if group_cipher == 0x02 { 0x02 } else { 0x04 };
+            let rsn_ie: [u8; 22] = [
+                0x30, 20, 0x01, 0x00, 0x00, 0x0F, 0xAC, gc, 0x01, 0x00, 0x00, 0x0F, 0xAC, 0x04,
+                0x01, 0x00, 0x00, 0x0F, 0xAC, 0x02, 0x00, 0x00,
+            ];
 
-            let dl_eapol = Timeout::from_ms(1200);
+            let dl_eapol = Timeout::from_ms(3000);
             while !dl_eapol.expired() {
                 let pkt = {
                     let mut w = WIFI.lock();
                     w.dma.as_mut().and_then(|d| d.poll_rx_80211(mmio, &mut rx_buf))
                 };
                 if let Some((flen, _)) = pkt {
-                    // Check 802.11 Data frame with LLC/SNAP EtherType 0x888E (EAPOL)
-                    if flen >= 32 + 99
-                        && (rx_buf[0] & 0x0C) == 0x08
-                        && rx_buf[24..32] == [0xAA, 0xAA, 0x03, 0x00, 0x00, 0x00, 0x88, 0x8E]
+                    let ftype = (rx_buf[0] >> 2) & 0x03;
+                    let is_qos = (rx_buf[0] & 0x80) != 0;
+                    let hdr_len = if is_qos { 26usize } else { 24usize };
+                    // Accept Data (ftype=2) addressed to our MAC carrying LLC/SNAP EtherType 0x888E (EAPOL)
+                    if ftype == 2
+                        && flen >= hdr_len + 8 + 99
+                        && rx_buf[4..10] == mac
+                        && rx_buf[hdr_len..hdr_len + 8]
+                            == [0xAA, 0xAA, 0x03, 0x00, 0x00, 0x00, 0x88, 0x8E]
                     {
-                        let eapol = &rx_buf[32..flen];
+                        let eapol = &rx_buf[hdr_len + 8..flen];
                         if eapol[1] == 0x03 && eapol.len() >= 99 {
                             let key_info = u16::from_be_bytes([eapol[5], eapol[6]]);
+                            let key_ver = key_info & 0x0007;
                             let has_mic = (key_info & 0x0100) != 0;
                             let has_ack = (key_info & 0x0080) != 0;
                             let replay = &eapol[9..17];
 
-                            if has_ack && !has_mic && !m2_sent {
-                                // EAPOL Message 1 -> derive PTK & transmit M2 with HMAC-SHA1-128 MIC
+                            if has_ack && !has_mic {
+                                // EAPOL Message 1 (or retransmit) -> derive PTK & send M2 with HMAC-SHA1-128 MIC
+                                m1_seen = true;
                                 let mut anonce = [0u8; 32];
                                 anonce.copy_from_slice(&eapol[17..49]);
                                 ptk = prf_384(&pmk, target_bssid, mac, &anonce, &snonce);
 
-                                let rsn_ie: [u8; 22] = [
-                                    0x30, 20, 0x01, 0x00, 0x00, 0x0F, 0xAC, 0x04, 0x01, 0x00, 0x00,
-                                    0x0F, 0xAC, 0x04, 0x01, 0x00, 0x00, 0x0F, 0xAC, 0x02, 0x00,
-                                    0x00,
-                                ];
                                 let mut m2 = [0u8; 99 + 22];
                                 m2[0] = 0x01; // 802.1X-2001
                                 m2[1] = 0x03; // EAPOL-Key
                                 m2[2..4].copy_from_slice(&((95 + rsn_ie.len()) as u16).to_be_bytes());
                                 m2[4] = 0x02; // RSN Key Descriptor
-                                m2[5..7].copy_from_slice(&0x010Au16.to_be_bytes()); // Pairwise + MIC + HMAC-SHA1/AES
-                                m2[7..9].copy_from_slice(&16u16.to_be_bytes());
+                                let m2_info: u16 = 0x0108 | (if key_ver != 0 { key_ver } else { 2 });
+                                m2[5..7].copy_from_slice(&m2_info.to_be_bytes());
+                                m2[7..9].copy_from_slice(&0u16.to_be_bytes()); // Key Length = 0 per 802.11i §11.6.6.3
                                 m2[9..17].copy_from_slice(replay);
                                 m2[17..49].copy_from_slice(&snonce);
                                 m2[97..99].copy_from_slice(&(rsn_ie.len() as u16).to_be_bytes());
@@ -2478,28 +2773,55 @@ pub fn connect(req: &WifiConnectRequest) -> KResult<()> {
                                 }
                                 m2_sent = true;
                             } else if has_ack && has_mic && m2_sent {
-                                // EAPOL Message 3 -> transmit M4 & install AES-CCMP TK in Hardware CAM
+                                // EAPOL Message 3 -> unwrap GTK, send M4 in the clear, wait 35ms, install TK+GTK!
+                                m3_seen = true;
+                                let kd_len = u16::from_be_bytes([eapol[97], eapol[98]]) as usize;
+                                let gtk_pair = if 99 + kd_len <= eapol.len() && kd_len >= 24 {
+                                    let mut kek = [0u8; 16];
+                                    kek.copy_from_slice(&ptk[16..32]);
+                                    extract_gtk_from_m3(&kek, &eapol[99..99 + kd_len])
+                                } else {
+                                    None
+                                };
+
                                 let mut m4 = [0u8; 99];
                                 m4[0] = 0x01;
                                 m4[1] = 0x03;
                                 m4[2..4].copy_from_slice(&95u16.to_be_bytes());
                                 m4[4] = 0x02;
-                                m4[5..7].copy_from_slice(&0x030Au16.to_be_bytes()); // Secure + MIC + Pairwise
+                                let m4_info: u16 = 0x0308 | (if key_ver != 0 { key_ver } else { 2 });
+                                m4[5..7].copy_from_slice(&m4_info.to_be_bytes());
                                 m4[9..17].copy_from_slice(replay);
                                 let mic = hmac_sha1(&ptk[0..16], &m4);
                                 m4[81..97].copy_from_slice(&mic[0..16]);
 
-                                let mut w = WIFI.lock();
-                                let seq = w.next_seq_ctrl();
-                                let n = build_eapol_80211_frame(&mut tx_buf, target_bssid, mac, seq, &m4);
-                                if let Some(ref mut dma) = w.dma {
-                                    dma.tx_80211(mmio, &tx_buf[..n], false, false);
+                                {
+                                    let mut w = WIFI.lock();
+                                    let seq = w.next_seq_ctrl();
+                                    let n = build_eapol_80211_frame(&mut tx_buf, target_bssid, mac, seq, &m4);
+                                    if let Some(ref mut dma) = w.dma {
+                                        dma.tx_80211(mmio, &tx_buf[..n], false, false);
+                                    }
+                                    w.ptk = ptk;
                                 }
-                                w.ptk = ptk;
+                                // CRITICAL: allow unencrypted M4 to leave TX FIFO before enabling HW CCMP CAM!
+                                sched::sleep_ns(35_000_000);
+
                                 let mut tk = [0u8; 16];
                                 tk.copy_from_slice(&ptk[32..48]);
                                 unsafe {
-                                    install_ccmp_key_rtl8723d(mmio, 4, target_bssid, &tk);
+                                    install_ccmp_key_rtl8723d(mmio, 4, 0, false, target_bssid, &tk);
+                                    if let Some((gtk_id, gtk)) = gtk_pair {
+                                        install_ccmp_key_rtl8723d(
+                                            mmio,
+                                            gtk_id & 0x03,
+                                            gtk_id & 0x03,
+                                            true,
+                                            [0xFF; 6],
+                                            &gtk,
+                                        );
+                                        gtk_ok = true;
+                                    }
                                 }
                                 ccmp_ok = true;
                                 break;
@@ -2507,11 +2829,27 @@ pub fn connect(req: &WifiConnectRequest) -> KResult<()> {
                         }
                     }
                 } else {
-                    sched::sleep_ns(3_000_000);
+                    sched::sleep_ns(2_000_000);
                 }
             }
         }
     }
+
+    let ssid_dbg = core::str::from_utf8(&req.ssid[..ssid_len]).unwrap_or("?");
+    kprintln!(
+        "[wifi] connect '{}': ch={} sec={} gc={:#04x} auth={} assoc={} (st={}) m1={} m3={} gtk={} ccmp={}",
+        ssid_dbg,
+        target_ch,
+        target_sec,
+        group_cipher,
+        auth_ok,
+        assoc_ok,
+        assoc_status,
+        m1_seen,
+        m3_seen,
+        gtk_ok,
+        ccmp_ok
+    );
 
     {
         let mut w = WIFI.lock();
@@ -2526,7 +2864,11 @@ pub fn connect(req: &WifiConnectRequest) -> KResult<()> {
         }
         if target_sec > 0 && !ccmp_ok {
             w.associated = false;
-            w.status_note = "Incorrect password or timed out";
+            w.status_note = if !m1_seen {
+                "Network handshake timed out"
+            } else {
+                "Incorrect password or handshake timed out"
+            };
             return Err(Status::AccessDenied);
         }
         w.associated = true;
@@ -2550,11 +2892,11 @@ pub fn connect(req: &WifiConnectRequest) -> KResult<()> {
 }
 
 // =============================================================================
-// ZirvNet Layer-2 Bridge (Ethernet II <-> 802.11 Data LLC/SNAP)
+// ZirvNet Layer-2 Bridge (Ethernet II <-> 802.11 Data LLC/SNAP + AES-CCMP IV)
 // =============================================================================
 
 /// Encapsulate an Ethernet II frame (`[dst:6, src:6, ethertype:2, payload...]`) into an
-/// 802.11 Data + LLC/SNAP (`AA:AA:03`) frame and transmit on RTL8723DE `BEQ`.
+/// 802.11 Data + (optional 8-byte AES-CCMP IV/ExtIV) + LLC/SNAP (`AA:AA:03`) frame on `BEQ`.
 pub fn net_send_ethernet(eth_frame: &[u8]) -> bool {
     if eth_frame.len() < 14 || eth_frame.len() > 1518 {
         return false;
@@ -2568,8 +2910,12 @@ pub fn net_send_ethernet(eth_frame: &[u8]) -> bool {
     let src_mac = w.mac;
     let encrypt = w.ccmp_active;
     let seq = w.next_seq_ctrl();
+    let pn = w.tx_pn;
+    if encrypt {
+        w.tx_pn = w.tx_pn.wrapping_add(1);
+    }
 
-    let mut dot11 = [0u8; 1600];
+    let mut dot11 = [0u8; 1620];
     // FC: Type=Data(2), Subtype=0, ToDS=1, Protected=encrypt
     let fc: u16 = 0x0108 | if encrypt { 0x4000 } else { 0 };
     dot11[0..2].copy_from_slice(&fc.to_le_bytes());
@@ -2578,43 +2924,71 @@ pub fn net_send_ethernet(eth_frame: &[u8]) -> bool {
     dot11[10..16].copy_from_slice(&src_mac); // Addr2 = SA
     dot11[16..22].copy_from_slice(&eth_frame[0..6]); // Addr3 = Final DA
     dot11[22..24].copy_from_slice(&seq.to_le_bytes());
-    dot11[24..30].copy_from_slice(&[0xAA, 0xAA, 0x03, 0x00, 0x00, 0x00]);
+
+    let mut off = 24usize;
+    if encrypt {
+        // IEEE 802.11i 8-byte AES-CCMP Header (PN0, PN1, 0, ExtIV(0x20)|KeyID(0), PN2..PN5)
+        dot11[off] = (pn & 0xFF) as u8;
+        dot11[off + 1] = ((pn >> 8) & 0xFF) as u8;
+        dot11[off + 2] = 0x00;
+        dot11[off + 3] = 0x20; // ExtIV = 1, KeyID = 0 (Pairwise)
+        dot11[off + 4] = ((pn >> 16) & 0xFF) as u8;
+        dot11[off + 5] = ((pn >> 24) & 0xFF) as u8;
+        dot11[off + 6] = ((pn >> 32) & 0xFF) as u8;
+        dot11[off + 7] = ((pn >> 40) & 0xFF) as u8;
+        off += 8;
+    }
+
+    dot11[off..off + 6].copy_from_slice(&[0xAA, 0xAA, 0x03, 0x00, 0x00, 0x00]);
+    off += 6;
     let payload_len = eth_frame.len() - 12; // EtherType(2) + L3 payload
-    dot11[30..30 + payload_len].copy_from_slice(&eth_frame[12..]);
+    dot11[off..off + payload_len].copy_from_slice(&eth_frame[12..]);
+    off += payload_len;
 
     if let Some(ref mut dma) = w.dma {
-        dma.tx_80211(mmio, &dot11[..30 + payload_len], false, encrypt)
+        dma.tx_80211(mmio, &dot11[..off], false, encrypt)
     } else {
         false
     }
 }
 
-/// Poll `RXQ` for the next 802.11 Data frame and unwrap LLC/SNAP back into an Ethernet II frame.
+/// Poll `RXQ` for the next 802.11 Data frame, stripping CCMP IV/MIC if protected, and unwrap LLC/SNAP into Ethernet II.
 pub fn net_poll_ethernet(out: &mut [u8]) -> Option<usize> {
     let mut w = WIFI.lock();
     if !w.present || !w.radio_enabled || !w.associated || w.mmio == 0 {
         return None;
     }
     let mmio = w.mmio;
-    let mut rx_buf = [0u8; 1600];
+    let mut rx_buf = [0u8; 1620];
     let (flen, rssi_pct) = w.dma.as_mut()?.poll_rx_80211(mmio, &mut rx_buf)?;
     w.signal_pct = rssi_pct;
 
-    // Require 802.11 Data frame (Type=2, FromDS=1) with LLC/SNAP AA:AA:03:00:00:00
     if flen < 32 {
         return None;
     }
     let ftype = (rx_buf[0] >> 2) & 0x03;
     let from_ds = (rx_buf[1] & 0x02) != 0;
+    let protected = (rx_buf[1] & 0x40) != 0;
     let is_qos = (rx_buf[0] & 0x80) != 0;
     let hdr_len = if is_qos { 26usize } else { 24usize };
     if ftype != 2 || !from_ds || flen < hdr_len + 8 {
         return None;
     }
-    if rx_buf[hdr_len..hdr_len + 6] != [0xAA, 0xAA, 0x03, 0x00, 0x00, 0x00] {
+
+    // Handle both hardware-retained 8-byte CCMP IV+MIC and hardware-stripped decrypted payloads
+    const LLC_SNAP: [u8; 6] = [0xAA, 0xAA, 0x03, 0x00, 0x00, 0x00];
+    let (llc_off, end_off) = if protected
+        && flen >= hdr_len + 8 + 8 + 8
+        && rx_buf[hdr_len + 8..hdr_len + 14] == LLC_SNAP
+    {
+        (hdr_len + 8, flen - 8) // Skip 8B CCMP header and trim 8B CCMP MIC
+    } else if rx_buf[hdr_len..hdr_len + 6] == LLC_SNAP {
+        (hdr_len, flen)
+    } else {
         return None;
-    }
-    let eth_tail = &rx_buf[hdr_len + 6..flen]; // EtherType(2) + L3 payload
+    };
+
+    let eth_tail = &rx_buf[llc_off + 6..end_off]; // EtherType(2) + L3 payload
     let total = 12 + eth_tail.len();
     if total > out.len() {
         return None;

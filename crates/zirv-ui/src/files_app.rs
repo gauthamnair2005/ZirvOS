@@ -549,14 +549,12 @@ impl FilesApp {
             162,
             h,
             |sidebar| {
-                sidebar.card_fill(|c| {
-                    c.section_title("Places", Tone::Secondary);
-                    c.sidebar_nav(&PLACE_ITEMS, self.place as usize, PLACE_BASE);
-                    if self.filter_len > 0 {
-                        c.space_sm();
-                        c.button(BTN_CLEAR_FILTER, "Clear Search", ButtonKind::Subtle, false);
-                    }
-                });
+                sidebar.section_title("Places", Tone::Secondary);
+                sidebar.sidebar_nav(&PLACE_ITEMS, self.place as usize, PLACE_BASE);
+                if self.filter_len > 0 {
+                    sidebar.space_sm();
+                    sidebar.button(BTN_CLEAR_FILTER, "Clear Search", ButtonKind::Subtle, false);
+                }
             },
             |main| {
                 if self.place == Place::Drives {

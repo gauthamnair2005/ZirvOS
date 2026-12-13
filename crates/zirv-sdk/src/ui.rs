@@ -287,12 +287,15 @@ impl<'a> Ui<'a> {
     pub fn page_header(&mut self, title: &str, subtitle: &str) {
         if let UiBackend::Render { ref mut comp, .. } = self.backend {
             let pal = comp.palette();
-            comp.draw_ui_clipped(self.x, self.y + 2, self.x + self.w, title, pal.text_primary);
+            comp.draw_ui_clipped(self.x, self.y + 1, self.x + self.w, title, pal.text_primary);
             if !subtitle.is_empty() {
-                comp.draw_ui_clipped(self.x, self.y + 23, self.x + self.w, subtitle, pal.text_muted);
+                comp.draw_ui_clipped(self.x, self.y + 21, self.x + self.w, subtitle, pal.text_muted);
             }
+            // Crisp editorial bottom hairline separating page title from workspace content
+            let sep_y = self.y + if subtitle.is_empty() { 23 } else { 42 };
+            comp.fill_rect_alpha(self.x, sep_y, self.w, 1, pal.divider, 145);
         }
-        self.y += if subtitle.is_empty() { 26 } else { 46 };
+        self.y += if subtitle.is_empty() { 28 } else { 48 };
     }
 
     pub fn section_title(&mut self, title: &str, tone: Tone) {
@@ -300,6 +303,11 @@ impl<'a> Ui<'a> {
             let pal = comp.palette();
             let col = Self::resolve_tone(&pal, tone);
             comp.draw_ui_clipped(self.x, self.y, self.x + self.w, title, col);
+            let tw = font_ui_15().measure_str(title);
+            let line_x = self.x + tw + 10;
+            if line_x + 24 < self.x + self.w {
+                comp.fill_rect_alpha(line_x, self.y + 8, self.x + self.w - line_x, 1, pal.divider, 110);
+            }
         }
         self.y += 22;
     }
@@ -409,7 +417,7 @@ impl<'a> Ui<'a> {
     }
 
     // -------------------------------------------------------------------------
-    // Navigation Tabs & Sidebars
+    // Navigation Tabs & Sidebars (Flat, Borderless — Unmistakably Distinct from Buttons)
     // -------------------------------------------------------------------------
 
     pub fn tabs(&mut self, labels: &[&str], active_idx: usize, base_id: usize) {
@@ -423,12 +431,19 @@ impl<'a> Ui<'a> {
         base_id: usize,
         right_caption: &str,
     ) {
-        let th = self.style.tab_h;
-        let gap = self.style.spacing_sm;
+        let th = (self.style.tab_h + 2).clamp(30, 38);
+        let gap = 4;
         let mut cx = self.x;
         let f = font_ui_15();
+
+        // Draw continuous full-width editorial bottom hairline rail under the tab strip
+        if let UiBackend::Render { ref mut comp, .. } = self.backend {
+            let pal = comp.palette();
+            comp.fill_rect_alpha(self.x, self.y + th - 1, self.w, 1, pal.divider, 185);
+        }
+
         for (i, &lbl) in labels.iter().enumerate() {
-            let bw = (f.measure_str(lbl) + 30).clamp(92, 168);
+            let bw = (f.measure_str(lbl) + 28).clamp(80, 172);
             let rect = Rect::new(cx, self.y, bw, th);
             let id = WidgetId(base_id + i);
             self.register_hit(id, rect);
@@ -436,13 +451,20 @@ impl<'a> Ui<'a> {
                 let pal = comp.palette();
                 let active = i == active_idx;
                 let hov = hovered == Some(id);
-                comp.draw_glass_button(rect.x, rect.y, rect.w, rect.h, pal.btn_base, pal.accent, active, hov);
+                comp.draw_nav_tab(rect.x, rect.y, rect.w, rect.h, pal.accent, active, hov);
                 let tw = f.measure_str(lbl);
+                let fg = if active {
+                    if pal.is_light { pal.accent } else { 0xFFFFFF }
+                } else if hov {
+                    pal.text_primary
+                } else {
+                    pal.text_secondary
+                };
                 comp.draw_ui(
                     rect.x + (rect.w - tw) / 2,
-                    rect.y + (rect.h - 16) / 2,
+                    rect.y + (rect.h - 18) / 2,
                     lbl,
-                    if active { 0xFFFFFF } else { pal.text_primary },
+                    fg,
                 );
             }
             cx += bw + gap;
@@ -452,40 +474,79 @@ impl<'a> Ui<'a> {
                 let pal = comp.palette();
                 let cw = f.measure_str(right_caption);
                 let rx = (self.x + self.w - cw - 2).max(cx + 8);
-                comp.draw_ui_clipped(rx, self.y + (th - 16) / 2, self.x + self.w, right_caption, pal.text_muted);
+                comp.draw_ui_clipped(rx, self.y + (th - 18) / 2, self.x + self.w, right_caption, pal.text_muted);
             }
         }
         self.y += th + self.style.spacing_md;
     }
 
     pub fn sidebar_nav(&mut self, items: &[(IconId, &str)], active_idx: usize, base_id: usize) {
-        let item_h = (self.style.button_h + 4).clamp(34, 42);
-        let gap = self.style.spacing_sm + 2;
+        let item_h = (self.style.button_h + 2).clamp(32, 38);
+        let gap = 4;
+        let total_h = (items.len() as i32) * (item_h + gap) + 10;
+        let rail_h = if items.len() >= 7 {
+            self.remaining_height().max(total_h)
+        } else {
+            total_h
+        };
+
+        // Dedicated recessed frosted navigation rail container + crisp right hairline separator
+        if let UiBackend::Render { ref mut comp, .. } = self.backend {
+            let pal = comp.palette();
+            comp.fill_rounded_rect_r(
+                self.x,
+                self.y,
+                self.w,
+                rail_h,
+                9,
+                pal.sidebar_bg,
+                if comp.is_transparent() {
+                    if pal.is_light { 162 } else { 172 }
+                } else {
+                    255
+                },
+            );
+            comp.stroke_rounded_rect_r(self.x, self.y, self.w, rail_h, 9, pal.divider, 165);
+        }
+
+        let inset = 6;
+        let mut iy = self.y + inset;
+        let iw = (self.w - inset * 2).max(40);
         for (i, &(icon, label)) in items.iter().enumerate() {
-            let rect = Rect::new(self.x, self.y, self.w, item_h);
+            let rect = Rect::new(self.x + inset, iy, iw, item_h);
             let id = WidgetId(base_id + i);
             self.register_hit(id, rect);
             if let UiBackend::Render { ref mut comp, hovered } = self.backend {
                 let pal = comp.palette();
                 let active = i == active_idx;
                 let hov = hovered == Some(id);
-                comp.draw_glass_button(rect.x, rect.y, rect.w, rect.h, pal.btn_base, pal.accent, active, hov);
-                comp.draw_icon_18(
-                    icon,
-                    rect.x + 10,
-                    rect.y + (rect.h - 18) / 2,
-                    if active { 0xFFFFFF } else { pal.accent },
-                );
+                comp.draw_nav_rail_item(rect.x, rect.y, rect.w, rect.h, pal.accent, active, hov);
+                let icon_col = if active {
+                    pal.accent
+                } else if hov {
+                    pal.text_primary
+                } else {
+                    pal.text_muted
+                };
+                let text_col = if active {
+                    if pal.is_light { pal.accent } else { 0xFFFFFF }
+                } else if hov {
+                    pal.text_primary
+                } else {
+                    pal.text_secondary
+                };
+                comp.draw_icon_18(icon, rect.x + 12, rect.y + (rect.h - 18) / 2, icon_col);
                 comp.draw_ui_clipped(
-                    rect.x + 34,
+                    rect.x + 36,
                     rect.y + (rect.h - 16) / 2,
                     rect.x + rect.w - 6,
                     label,
-                    if active { 0xFFFFFF } else { pal.text_primary },
+                    text_col,
                 );
             }
-            self.y += item_h + gap;
+            iy += item_h + gap;
         }
+        self.y = iy + inset;
     }
 
     // -------------------------------------------------------------------------
@@ -676,19 +737,21 @@ impl<'a> Ui<'a> {
             if let UiBackend::Render { ref mut comp, hovered } = self.backend {
                 let pal = comp.palette();
                 let hov = hovered == Some(id);
-                let filled = active || matches!(kind, ButtonKind::Primary);
                 let acc = Self::resolve_button_accent(&pal, kind);
-                let base = if matches!(kind, ButtonKind::Subtle) && !active && !hov {
-                    pal.card_bg
-                } else {
-                    pal.btn_base
+                let btn_style: u8 = match kind {
+                    ButtonKind::Primary | ButtonKind::Positive => 0,
+                    ButtonKind::Danger => if active { 0 } else { 3 },
+                    ButtonKind::Subtle => if active { 0 } else { 2 },
+                    ButtonKind::Secondary => if active { 0 } else { 1 },
                 };
-                comp.draw_glass_button(rect.x, rect.y, rect.w, rect.h, base, acc, filled, hov);
+                comp.draw_action_button(rect.x, rect.y, rect.w, rect.h, pal.btn_base, acc, btn_style, hov);
                 let lw = f.measure_str(label);
-                let fg = if filled {
+                let fg = if btn_style == 0 || (btn_style == 3 && hov) {
                     0xFFFFFF
                 } else if matches!(kind, ButtonKind::Danger) {
                     pal.danger
+                } else if matches!(kind, ButtonKind::Subtle) && !hov {
+                    pal.text_secondary
                 } else {
                     pal.text_primary
                 };
@@ -698,23 +761,86 @@ impl<'a> Ui<'a> {
         self.y += height + self.style.spacing_md;
     }
 
+    /// Render an executive toggle row with label on the left and a sliding pill switch on the right.
     pub fn toggle_button(&mut self, id: WidgetId, label: &str, enabled: bool, width: i32) {
-        let h = self.style.button_h + 2;
-        let rect = Rect::new(self.x, self.y, width.min(self.w), h);
+        let h = (self.style.button_h + 4).clamp(34, 40);
+        let rw = width.min(self.w).max(160.min(self.w));
+        let rect = Rect::new(self.x, self.y, rw, h);
         self.register_hit(id, rect);
         if let UiBackend::Render { ref mut comp, hovered } = self.backend {
             let pal = comp.palette();
             let hov = hovered == Some(id);
-            comp.draw_glass_button(rect.x, rect.y, rect.w, rect.h, pal.btn_base, pal.accent, enabled, hov);
-            let lw = font_ui_15().measure_str(label);
-            comp.draw_ui(
-                rect.x + (rect.w - lw) / 2,
-                rect.y + (rect.h - 16) / 2,
-                label,
-                if enabled { 0xFFFFFF } else { pal.text_primary },
+            let row_fill = if hov {
+                if pal.is_light { 0xFFFFFF } else { 0x222E40 }
+            } else if pal.is_light {
+                0xF8FAFC
+            } else {
+                0x1A2332
+            };
+            comp.fill_rounded_rect_r(rect.x, rect.y, rect.w, rect.h, 8, row_fill, if hov { 220 } else { 165 });
+            comp.stroke_rounded_rect_r(
+                rect.x,
+                rect.y,
+                rect.w,
+                rect.h,
+                8,
+                if hov { pal.accent } else { pal.card_border },
+                if hov { 185 } else { 150 },
             );
+            let sw_w = 42;
+            let sw_h = 22;
+            let sw_x = rect.x + rect.w - sw_w - 10;
+            let sw_y = rect.y + (rect.h - sw_h) / 2;
+            comp.draw_ui_clipped(
+                rect.x + 12,
+                rect.y + (rect.h - 16) / 2,
+                sw_x - 8,
+                label,
+                pal.text_primary,
+            );
+            comp.draw_toggle_switch(sw_x, sw_y, sw_w, sw_h, pal.accent, enabled, hov);
         }
         self.y += h + self.style.spacing_md;
+    }
+
+    /// Render a recessed executive text input box (`id`, `label`, `value`, `placeholder`, `focused`).
+    pub fn input_field(
+        &mut self,
+        id: WidgetId,
+        label: &str,
+        value: &str,
+        placeholder: &str,
+        focused: bool,
+    ) {
+        let h = 32;
+        let label_w = if label.is_empty() { 0 } else { 126.min(self.w / 3) };
+        let box_x = self.x + label_w;
+        let box_w = (self.w - label_w).max(60);
+        let rect = Rect::new(self.x, self.y, self.w, h);
+        self.register_hit(id, rect);
+        if let UiBackend::Render { ref mut comp, hovered } = self.backend {
+            let pal = comp.palette();
+            let hov = hovered == Some(id);
+            if !label.is_empty() {
+                comp.draw_ui_clipped(
+                    self.x,
+                    self.y + (h - 16) / 2,
+                    box_x - 6,
+                    label,
+                    if focused { pal.accent } else { pal.text_secondary },
+                );
+            }
+            comp.draw_input_box(box_x, self.y, box_w, h, pal.accent, focused, hov);
+            let show_placeholder = value.is_empty() && !focused;
+            let display = if show_placeholder { placeholder } else { value };
+            let fg = if show_placeholder { pal.text_muted } else { pal.text_primary };
+            comp.draw_ui_clipped(box_x + 10, self.y + (h - 16) / 2, box_x + box_w - 14, display, fg);
+            if focused {
+                let tw = font_ui_15().measure_str(value).min((box_w - 22).max(0));
+                comp.fill_rect_alpha(box_x + 10 + tw + 1, self.y + 7, 2, h - 14, pal.accent, 245);
+            }
+        }
+        self.y += h + self.style.spacing_sm + 2;
     }
 
     pub fn chip_grid(&mut self, items: &[(WidgetId, &str, bool)], cols: usize, tone: Tone) {
@@ -735,14 +861,21 @@ impl<'a> Ui<'a> {
                 let pal = comp.palette();
                 let acc = Self::resolve_tone(&pal, tone);
                 let hov = hovered == Some(id);
-                comp.draw_glass_button(rect.x, rect.y, rect.w, rect.h, pal.btn_base, acc, active, hov);
+                comp.draw_choice_chip(rect.x, rect.y, rect.w, rect.h, acc, active, hov);
                 let lw = f.measure_str(label);
-                comp.draw_ui(
-                    rect.x + (rect.w - lw) / 2,
-                    rect.y + (rect.h - 16) / 2,
-                    label,
-                    if active { 0xFFFFFF } else { pal.text_primary },
-                );
+                let tx = if active {
+                    (rect.x + 18 + (rect.w - 22 - lw) / 2).max(rect.x + 18)
+                } else {
+                    rect.x + (rect.w - lw) / 2
+                };
+                let fg = if active {
+                    if pal.is_light { acc } else { 0xFFFFFF }
+                } else if hov {
+                    pal.text_primary
+                } else {
+                    pal.text_secondary
+                };
+                comp.draw_ui_clipped(tx, rect.y + (rect.h - 16) / 2, rect.x + rect.w - 6, label, fg);
             }
         }
         self.y += (rows as i32) * (ch + gap) + 2;
@@ -765,14 +898,35 @@ impl<'a> Ui<'a> {
                 let col = if pal.is_light { preset.light_accent } else { preset.dark_accent };
                 let active = i == selected_idx;
                 let hov = hovered == Some(id);
-                comp.draw_glass_button(rect.x, rect.y, rect.w, rect.h, pal.btn_base, col, active, hov);
-                comp.fill_rounded_rect(rect.x + 10, rect.y + (rect.h - 14) / 2, 14, 14, col, 255);
-                comp.stroke_rect_alpha(rect.x + 10, rect.y + (rect.h - 14) / 2, 14, 14, 0xFFFFFF, 185);
-                comp.draw_ui(
-                    rect.x + 32,
+                let rad = (rect.h / 2).clamp(8, 15);
+                if active {
+                    comp.fill_rounded_rect_r(rect.x, rect.y, rect.w, rect.h, rad, col, if pal.is_light { 34 } else { 56 });
+                    comp.stroke_rounded_rect_r(rect.x, rect.y, rect.w, rect.h, rad, col, 240);
+                } else {
+                    let fill = if hov {
+                        if pal.is_light { 0xFFFFFF } else { 0x253247 }
+                    } else if pal.is_light {
+                        0xF8FAFC
+                    } else {
+                        0x1B2434
+                    };
+                    comp.fill_rounded_rect_r(rect.x, rect.y, rect.w, rect.h, rad, fill, if hov { 215 } else { 155 });
+                    comp.stroke_rounded_rect_r(rect.x, rect.y, rect.w, rect.h, rad, if hov { col } else { pal.card_border }, 175);
+                }
+                comp.fill_circle_aa(rect.x + 16, rect.y + rect.h / 2, 7, col, 255);
+                if active {
+                    comp.fill_circle_aa(rect.x + 16, rect.y + rect.h / 2, 2, 0xFFFFFF, 255);
+                }
+                comp.draw_ui_clipped(
+                    rect.x + 30,
                     rect.y + (rect.h - 16) / 2,
+                    rect.x + rect.w - 6,
                     preset.name,
-                    if active { 0xFFFFFF } else { pal.text_primary },
+                    if active {
+                        if pal.is_light { col } else { 0xFFFFFF }
+                    } else {
+                        pal.text_primary
+                    },
                 );
             }
         }
@@ -917,44 +1071,50 @@ impl<'a> Ui<'a> {
     }
 
     pub fn list_row(&mut self, id: WidgetId, primary: &str, right_badge: &str, selected: bool) {
-        let rh = self.style.row_h;
+        let rh = (self.style.row_h + 2).clamp(28, 36);
         let rect = Rect::new(self.x, self.y, self.w, rh - 2);
         self.register_hit(id, rect);
         if let UiBackend::Render { ref mut comp, hovered } = self.backend {
             let pal = comp.palette();
             let hov = hovered == Some(id);
-            if selected || hov {
-                if selected {
-                    comp.fill_rounded_rect_r(rect.x, rect.y, rect.w, rect.h, 6, pal.accent, 222);
-                    comp.fill_rounded_rect_r(rect.x + 2, rect.y + 1, (rect.w - 4).max(0), rect.h / 2, 4, 0xFFFFFF, 42);
-                } else if comp.is_transparent() {
-                    comp.fill_rounded_rect_r(
-                        rect.x,
-                        rect.y,
-                        rect.w,
-                        rect.h,
-                        6,
-                        if pal.is_light { 0xFFFFFF } else { 0x1E293B },
-                        145,
-                    );
-                    comp.stroke_rounded_rect_r(rect.x, rect.y, rect.w, rect.h, 6, pal.accent, 145);
-                } else {
-                    comp.fill_rounded_rect_r(rect.x, rect.y, rect.w, rect.h, 6, pal.btn_base, 225);
-                }
+            if selected {
+                comp.fill_rounded_rect_r(
+                    rect.x,
+                    rect.y,
+                    rect.w,
+                    rect.h,
+                    6,
+                    pal.accent,
+                    if pal.is_light { 30 } else { 52 },
+                );
+                // Crisp 3px left selection pip (calm modern list item, distinct from solid buttons)
+                comp.fill_rounded_rect_r(rect.x + 2, rect.y + 5, 3, (rect.h - 10).max(8), 2, pal.accent, 255);
+            } else if hov {
+                comp.fill_rounded_rect_r(
+                    rect.x,
+                    rect.y,
+                    rect.w,
+                    rect.h,
+                    6,
+                    if pal.is_light { 0x0F172A } else { 0xFFFFFF },
+                    if pal.is_light { 14 } else { 20 },
+                );
+            } else {
+                // Subtle bottom hairline separator between idle rows
+                comp.fill_rect_alpha(rect.x + 8, rect.y + rect.h, (rect.w - 16).max(0), 1, pal.divider, 90);
             }
             let badge_w = if right_badge.is_empty() {
                 0
             } else {
-                font_ui_15().measure_str(right_badge) + 12
+                font_ui_15().measure_str(right_badge) + 22
             };
-            let fg = if selected { 0xFFFFFF } else { pal.text_primary };
-            let bfg = if selected {
-                blend_rgb_fast(0xFFFFFF, pal.accent, 35)
+            let fg = if selected {
+                if pal.is_light { pal.accent } else { 0xFFFFFF }
             } else {
-                pal.text_muted
+                pal.text_primary
             };
             comp.draw_ui_clipped(
-                rect.x + 8,
+                rect.x + 12,
                 rect.y + (rect.h - 16) / 2,
                 rect.x + rect.w - badge_w - 6,
                 primary,
@@ -962,7 +1122,46 @@ impl<'a> Ui<'a> {
             );
             if !right_badge.is_empty() {
                 let bw = font_ui_15().measure_str(right_badge);
-                comp.draw_ui(rect.x + rect.w - bw - 8, rect.y + (rect.h - 16) / 2, right_badge, bfg);
+                let pill_w = bw + 14;
+                let pill_h = 20;
+                let px = rect.x + rect.w - pill_w - 6;
+                let py = rect.y + (rect.h - pill_h) / 2;
+                let is_connected_badge = right_badge.starts_with("Connected")
+                    || right_badge.starts_with("Audio Active")
+                    || right_badge.starts_with("Shared Audio")
+                    || right_badge.starts_with("Online");
+                let pill_col = if is_connected_badge {
+                    pal.positive
+                } else if selected {
+                    pal.accent
+                } else if pal.is_light {
+                    0x64748B
+                } else {
+                    0x94A3B8
+                };
+                comp.fill_rounded_rect_r(
+                    px,
+                    py,
+                    pill_w,
+                    pill_h,
+                    10,
+                    pill_col,
+                    if is_connected_badge || selected {
+                        if pal.is_light { 28 } else { 52 }
+                    } else if pal.is_light {
+                        20
+                    } else {
+                        34
+                    },
+                );
+                let bfg = if is_connected_badge {
+                    pal.positive
+                } else if selected {
+                    if pal.is_light { pal.accent } else { 0xFFFFFF }
+                } else {
+                    pal.text_muted
+                };
+                comp.draw_ui(px + 7, py + 2, right_badge, bfg);
             }
         }
         self.y += rh;

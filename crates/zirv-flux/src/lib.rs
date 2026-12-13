@@ -1892,10 +1892,22 @@ impl FluxCompositor {
             return;
         }
         let is_light = self.theme_mode == ThemeMode::Light;
-        let rad = 8;
+        let rad = 9;
+        // Subtle 1px ambient elevation drop shadow below card
+        if w > 8 && h > 8 {
+            self.fill_rounded_rect_r(
+                x + 1,
+                y + 2,
+                w - 2,
+                h,
+                rad,
+                0x040914,
+                if is_light { 22 } else { 64 },
+            );
+        }
         if self.transparent_theme {
-            let fill = if is_light { tint_rgb } else { 0x172030 };
-            let alpha = if is_light { 158u32 } else { 174u32 };
+            let fill = if is_light { tint_rgb } else { 0x162030 };
+            let alpha = if is_light { 184u32 } else { 192u32 };
             self.fill_rounded_rect_r(x, y, w, h, rad, fill, alpha);
             if h >= 10 && w >= 16 {
                 self.fill_rect_alpha(
@@ -1904,7 +1916,7 @@ impl FluxCompositor {
                     (w - rad * 2).max(0),
                     1,
                     0xFFFFFF,
-                    if is_light { 165 } else { 52 },
+                    if is_light { 190 } else { 54 },
                 );
             }
             let rim = if border_rgb == 0xE2E8F0 || border_rgb == 0x263142 {
@@ -1912,10 +1924,351 @@ impl FluxCompositor {
             } else {
                 border_rgb
             };
-            self.stroke_rounded_rect_r(x, y, w, h, rad, rim, 175);
+            self.stroke_rounded_rect_r(x, y, w, h, rad, rim, if is_light { 185 } else { 175 });
         } else {
             self.fill_rounded_rect_r(x, y, w, h, rad, tint_rgb, 255);
             self.stroke_rounded_rect_r(x, y, w, h, rad, border_rgb, 195);
+        }
+    }
+
+    /// Render a flat, borderless **Horizontal Navigation Tab** (distinct from buttons!):
+    /// Features a subtle translucent active/hover wash and a crisp 3px rounded luminous bottom
+    /// accent underline indicator sitting flush on the tab strip hairline rail.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_nav_tab(
+        &mut self,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        accent_rgb: u32,
+        active: bool,
+        hovered: bool,
+    ) {
+        if !self.clip.intersects(x, y, w, h) || w <= 4 || h <= 6 {
+            return;
+        }
+        let is_light = self.theme_mode == ThemeMode::Light;
+        if active {
+            // Soft top-rounded accent wash (never a boxed button!)
+            self.fill_rounded_rect_r(
+                x,
+                y + 1,
+                w,
+                h - 3,
+                6,
+                accent_rgb,
+                if is_light { 24 } else { 42 },
+            );
+            // Bold 3px luminous bottom underline indicator bar
+            let ind_w = (w - 14).max(16).min(w);
+            let ind_x = x + (w - ind_w) / 2;
+            self.fill_rounded_rect_r(ind_x, y + h - 3, ind_w, 3, 2, accent_rgb, 250);
+            self.fill_rect_alpha(ind_x + 2, y + h - 3, (ind_w - 4).max(0), 1, 0xFFFFFF, 110);
+        } else if hovered {
+            // Whisper-soft flat hover wash + subtle muted bottom preview line
+            self.fill_rounded_rect_r(
+                x,
+                y + 1,
+                w,
+                h - 3,
+                6,
+                if is_light { 0x0F172A } else { 0xFFFFFF },
+                if is_light { 16 } else { 22 },
+            );
+            let ind_w = (w - 22).max(12).min(w);
+            let ind_x = x + (w - ind_w) / 2;
+            self.fill_rounded_rect_r(
+                ind_x,
+                y + h - 2,
+                ind_w,
+                2,
+                1,
+                if is_light { 0x64748B } else { 0x94A3B8 },
+                115,
+            );
+        }
+    }
+
+    /// Render a flat, borderless **Sidebar Navigation Rail Item** (distinct from buttons!):
+    /// Uses a calm translucent tinted row wash + signature 3px vertical rounded accent indicator
+    /// pill anchored on the left edge when active, and zero button border or gloss bevel.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_nav_rail_item(
+        &mut self,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        accent_rgb: u32,
+        active: bool,
+        hovered: bool,
+    ) {
+        if !self.clip.intersects(x, y, w, h) || w <= 8 || h <= 8 {
+            return;
+        }
+        let is_light = self.theme_mode == ThemeMode::Light;
+        if active {
+            self.fill_rounded_rect_r(
+                x,
+                y,
+                w,
+                h,
+                7,
+                accent_rgb,
+                if is_light { 30 } else { 52 },
+            );
+            // Crisp 3px vertical rounded accent indicator pill on the left edge
+            let pill_h = (h - 12).max(12);
+            let pill_y = y + (h - pill_h) / 2;
+            self.fill_rounded_rect_r(x + 2, pill_y, 3, pill_h, 2, accent_rgb, 255);
+        } else if hovered {
+            self.fill_rounded_rect_r(
+                x,
+                y,
+                w,
+                h,
+                7,
+                if is_light { 0x0F172A } else { 0xFFFFFF },
+                if is_light { 16 } else { 20 },
+            );
+        }
+    }
+
+    /// Render a sculpted, tactile **Action Button** (`style`: `0`=Primary/Solid CTA, `1`=Elevated Secondary,
+    /// `2`=Subtle Ghost, `3`=Danger) with physical bottom elevation lip, crisp border, and top specular shine.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_action_button(
+        &mut self,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        base_rgb: u32,
+        accent_rgb: u32,
+        style: u8,
+        hovered: bool,
+    ) {
+        if !self.clip.intersects(x - 1, y - 1, w + 2, h + 3) || w <= 4 || h <= 6 {
+            return;
+        }
+        let is_light = self.theme_mode == ThemeMode::Light;
+        let rad = 7;
+
+        match style {
+            0 => {
+                // Solid Primary / Positive / Active CTA: crisp elevation shadow + vibrant sculpted fill
+                self.fill_rounded_rect_r(x, y + 2, w, h, rad, 0x040914, if is_light { 42 } else { 88 });
+                let fill = if hovered {
+                    blend_rgb_fast(accent_rgb, 0xFFFFFF, 26)
+                } else {
+                    accent_rgb
+                };
+                self.fill_rounded_rect_r(x, y, w, h, rad, fill, 246);
+                if h >= 10 && w >= 12 {
+                    let top_h = ((h - 2) * 44) / 100;
+                    self.fill_rounded_rect_r(x + 2, y + 1, w - 4, top_h.max(2), 5, 0xFFFFFF, 34);
+                    self.fill_rect_alpha(x + rad, y + 1, (w - rad * 2).max(0), 1, 0xFFFFFF, 148);
+                }
+                let rim = blend_rgb_fast(accent_rgb, 0x09111F, if is_light { 55 } else { 30 });
+                self.stroke_rounded_rect_r(x, y, w, h, rad, rim, 230);
+            }
+            2 => {
+                // Subtle / Ghost utility button: calm hairline border, lights up cleanly on hover
+                let fill = if hovered {
+                    blend_rgb_fast(if is_light { 0xFFFFFF } else { base_rgb }, accent_rgb, 28)
+                } else if is_light {
+                    0xFFFFFF
+                } else {
+                    base_rgb
+                };
+                let alpha = if hovered {
+                    if is_light { 195u32 } else { 185u32 }
+                } else if is_light {
+                    115u32
+                } else {
+                    110u32
+                };
+                self.fill_rounded_rect_r(x, y, w, h, rad, fill, alpha);
+                let border = if hovered {
+                    accent_rgb
+                } else if is_light {
+                    0xCBD5E1
+                } else {
+                    0x334155
+                };
+                self.stroke_rounded_rect_r(x, y, w, h, rad, border, if hovered { 215 } else { 155 });
+            }
+            3 => {
+                // Danger button: refined rose-tinted surface + crimson border, solid crimson on hover
+                if hovered {
+                    self.fill_rounded_rect_r(x, y + 2, w, h, rad, 0x040914, 48);
+                    self.fill_rounded_rect_r(x, y, w, h, rad, accent_rgb, 240);
+                    self.fill_rect_alpha(x + rad, y + 1, (w - rad * 2).max(0), 1, 0xFFFFFF, 130);
+                    self.stroke_rounded_rect_r(x, y, w, h, rad, blend_rgb_fast(accent_rgb, 0x09111F, 55), 235);
+                } else {
+                    self.fill_rounded_rect_r(x, y + 1, w, h, rad, 0x040914, if is_light { 22 } else { 52 });
+                    self.fill_rounded_rect_r(x, y, w, h, rad, accent_rgb, if is_light { 24 } else { 42 });
+                    self.stroke_rounded_rect_r(x, y, w, h, rad, accent_rgb, 190);
+                }
+            }
+            _ => {
+                // Elevated Secondary Action Button: crisp lifted card surface + 1px bottom lip + border
+                self.fill_rounded_rect_r(x, y + 1, w, h, rad, 0x040914, if is_light { 34 } else { 84 });
+                let fill = if hovered {
+                    blend_rgb_fast(if is_light { 0xFFFFFF } else { base_rgb }, accent_rgb, if is_light { 24 } else { 42 })
+                } else if is_light {
+                    0xFFFFFF
+                } else {
+                    blend_rgb_fast(base_rgb, 0xFFFFFF, 10)
+                };
+                let alpha = if self.transparent_theme {
+                    if hovered { 232u32 } else if is_light { 218u32 } else { 215u32 }
+                } else {
+                    255
+                };
+                self.fill_rounded_rect_r(x, y, w, h, rad, fill, alpha);
+                if h >= 10 && w >= 12 {
+                    self.fill_rect_alpha(
+                        x + rad,
+                        y + 1,
+                        (w - rad * 2).max(0),
+                        1,
+                        0xFFFFFF,
+                        if is_light { 215 } else { 72 },
+                    );
+                }
+                let border = if hovered {
+                    accent_rgb
+                } else if is_light {
+                    0x94A3B8
+                } else {
+                    0x475569
+                };
+                self.stroke_rounded_rect_r(x, y, w, h, rad, border, if hovered { 225 } else { 180 });
+            }
+        }
+    }
+
+    /// Render an authentic executive **Pill Toggle Switch** (`42 x 22` sliding track + white thumb).
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_toggle_switch(
+        &mut self,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        accent_rgb: u32,
+        enabled: bool,
+        hovered: bool,
+    ) {
+        if !self.clip.intersects(x - 1, y - 1, w + 2, h + 2) || w < 24 || h < 14 {
+            return;
+        }
+        let is_light = self.theme_mode == ThemeMode::Light;
+        let rad = h / 2;
+        let track_col = if enabled {
+            if hovered { blend_rgb_fast(accent_rgb, 0xFFFFFF, 22) } else { accent_rgb }
+        } else if hovered {
+            if is_light { 0x94A3B8 } else { 0x475569 }
+        } else if is_light {
+            0xCBD5E1
+        } else {
+            0x334155
+        };
+        self.fill_rounded_rect_r(x, y, w, h, rad, track_col, if enabled { 242 } else { 220 });
+        self.stroke_rounded_rect_r(
+            x,
+            y,
+            w,
+            h,
+            rad,
+            if enabled { blend_rgb_fast(accent_rgb, 0x09111F, 42) } else if is_light { 0x94A3B8 } else { 0x475569 },
+            195,
+        );
+        // Circular sliding thumb knob
+        let thumb_r = (h / 2 - 3).max(5);
+        let cx = if enabled { x + w - rad } else { x + rad };
+        let cy = y + h / 2;
+        self.fill_circle_aa(cx, cy + 1, thumb_r, 0x040914, 58);
+        self.fill_circle_aa(cx, cy, thumb_r, 0xFFFFFF, 255);
+    }
+
+    /// Render a capsule **Option Choice Chip** (clearly distinct from square buttons & underline tabs).
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_choice_chip(
+        &mut self,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        accent_rgb: u32,
+        selected: bool,
+        hovered: bool,
+    ) {
+        if !self.clip.intersects(x - 1, y - 1, w + 2, h + 2) || w <= 8 || h <= 8 {
+            return;
+        }
+        let is_light = self.theme_mode == ThemeMode::Light;
+        let rad = (h / 2).clamp(8, 15);
+        if selected {
+            self.fill_rounded_rect_r(x, y, w, h, rad, accent_rgb, if is_light { 34 } else { 58 });
+            self.stroke_rounded_rect_r(x, y, w, h, rad, accent_rgb, 235);
+            // Small luminous selection indicator dot on the left inside the capsule
+            self.fill_circle_aa(x + 11, y + h / 2, 3, accent_rgb, 255);
+        } else {
+            let fill = if hovered {
+                if is_light { 0xFFFFFF } else { 0x263246 }
+            } else if is_light {
+                0xF8FAFC
+            } else {
+                0x1B2434
+            };
+            self.fill_rounded_rect_r(x, y, w, h, rad, fill, if hovered { 215 } else { 155 });
+            let border = if hovered {
+                accent_rgb
+            } else if is_light {
+                0xCBD5E1
+            } else {
+                0x334155
+            };
+            self.stroke_rounded_rect_r(x, y, w, h, rad, border, if hovered { 205 } else { 155 });
+        }
+    }
+
+    /// Render a recessed executive **Text Input Box** with subtle inner shadow and luminous focus ring.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_input_box(
+        &mut self,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        accent_rgb: u32,
+        focused: bool,
+        hovered: bool,
+    ) {
+        if !self.clip.intersects(x - 2, y - 2, w + 4, h + 4) || w <= 8 || h <= 10 {
+            return;
+        }
+        let is_light = self.theme_mode == ThemeMode::Light;
+        let rad = 6;
+        let fill = if is_light { 0xFFFFFF } else { 0x0C1320 };
+        self.fill_rounded_rect_r(x, y, w, h, rad, fill, if is_light { 238 } else { 230 });
+        // Subtle recessed inner top shadow (opposite of raised buttons!)
+        self.fill_rect_alpha(x + rad, y + 1, (w - rad * 2).max(0), 1, 0x040914, if is_light { 22 } else { 75 });
+        if focused {
+            self.stroke_rounded_rect_r(x - 1, y - 1, w + 2, h + 2, rad + 1, accent_rgb, 115);
+            self.stroke_rounded_rect_r(x, y, w, h, rad, accent_rgb, 248);
+        } else {
+            let rim = if hovered {
+                if is_light { 0x64748B } else { 0x64748B }
+            } else if is_light {
+                0xCBD5E1
+            } else {
+                0x334155
+            };
+            self.stroke_rounded_rect_r(x, y, w, h, rad, rim, 200);
         }
     }
 

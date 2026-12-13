@@ -32,10 +32,13 @@ const HCI_INQUIRY: u16 = 0x0401;
 const HCI_INQUIRY_CANCEL: u16 = 0x0402;
 const HCI_CREATE_CONNECTION: u16 = 0x0405;
 const HCI_DISCONNECT: u16 = 0x0406;
+const HCI_CREATE_CONNECTION_CANCEL: u16 = 0x0408;
 const HCI_ACCEPT_CONN_REQ: u16 = 0x0409;
 const HCI_LINK_KEY_REQ_REPLY: u16 = 0x040B;
 const HCI_LINK_KEY_REQ_NEG_REPLY: u16 = 0x040C;
 const HCI_PIN_CODE_REQ_REPLY: u16 = 0x040D;
+const HCI_AUTHENTICATION_REQUESTED: u16 = 0x0411;
+const HCI_SET_CONN_ENCRYPTION: u16 = 0x0413;
 const HCI_REMOTE_NAME_REQ: u16 = 0x0419;
 const HCI_IO_CAP_REQ_REPLY: u16 = 0x042B;
 const HCI_USER_CONFIRM_REPLY: u16 = 0x042C;
@@ -57,6 +60,7 @@ const HCI_LE_READ_BUFFER_SIZE: u16 = 0x2002;
 const HCI_LE_SET_SCAN_PARAMS: u16 = 0x200B;
 const HCI_LE_SET_SCAN_ENABLE: u16 = 0x200C;
 const HCI_LE_CREATE_CONN: u16 = 0x200D;
+const HCI_LE_CREATE_CONN_CANCEL: u16 = 0x200E;
 
 // Realtek Vendor-Specific HCI Opcodes (OGF 0x3F)
 const RTL_HCI_DOWNLOAD_PATCH: u16 = 0xFC20;
@@ -68,7 +72,9 @@ const EVT_INQUIRY_RESULT: u8 = 0x02;
 const EVT_CONN_COMPLETE: u8 = 0x03;
 const EVT_CONN_REQUEST: u8 = 0x04;
 const EVT_DISCONN_COMPLETE: u8 = 0x05;
+const EVT_AUTH_COMPLETE: u8 = 0x06;
 const EVT_REMOTE_NAME_COMPLETE: u8 = 0x07;
+const EVT_ENCRYPTION_CHANGE: u8 = 0x08;
 const EVT_CMD_COMPLETE: u8 = 0x0E;
 const EVT_CMD_STATUS: u8 = 0x0F;
 const EVT_PIN_CODE_REQ: u8 = 0x16;
@@ -77,7 +83,9 @@ const EVT_LINK_KEY_NOTIFY: u8 = 0x18;
 const EVT_INQUIRY_RESULT_RSSI: u8 = 0x22;
 const EVT_EXTENDED_INQUIRY_RESULT: u8 = 0x2F;
 const EVT_IO_CAP_REQ: u8 = 0x31;
+const EVT_IO_CAP_RESP: u8 = 0x32;
 const EVT_USER_CONFIRM_REQ: u8 = 0x33;
+const EVT_SIMPLE_PAIRING_COMPLETE: u8 = 0x36;
 const EVT_LE_META: u8 = 0x3E;
 
 const MAX_BT_DEVICES: usize = 32;
@@ -90,6 +98,9 @@ struct BtPeerEntry {
     has_link_key: bool,
     has_real_name: bool,
     name_requested: bool,
+    seen_classic: bool,
+    seen_ble: bool,
+    ble_connectable: bool,
     page_scan_rep_mode: u8,
     clock_offset: u16,
     le_addr_type: u8,
@@ -114,6 +125,9 @@ impl BtPeerEntry {
             has_link_key: false,
             has_real_name: false,
             name_requested: false,
+            seen_classic: !is_ble,
+            seen_ble: is_ble,
+            ble_connectable: is_ble,
             page_scan_rep_mode: 0x01,
             clock_offset: 0,
             le_addr_type,
@@ -289,6 +303,7 @@ struct BtState {
     product_id: u16,
     bd_addr: [u8; 6],
     acl_mtu: u16,
+    last_conn_err: u8,
     controller_name: &'static str,
     peers: Vec<BtPeerEntry>,
 }
@@ -307,6 +322,7 @@ impl BtState {
             product_id: 0,
             bd_addr: [0; 6],
             acl_mtu: 256,
+            last_conn_err: 0,
             controller_name: "No Bluetooth Controller",
             peers: Vec::new(),
         }
@@ -346,8 +362,15 @@ impl BtState {
                 p.clock_offset = clk_off;
             }
             if is_ble {
-                p.rec.connected |= BT_DEV_BLE;
+                p.seen_ble = true;
                 p.le_addr_type = le_addr_type;
+                // Only mark as BLE-only if not already discovered over Classic BR/EDR!
+                if !p.seen_classic {
+                    p.rec.connected |= BT_DEV_BLE;
+                }
+            } else {
+                p.seen_classic = true;
+                p.rec.connected &= !BT_DEV_BLE;
             }
             if let Some(nb) = name {
                 if !nb.is_empty() {
@@ -810,7 +833,9 @@ pub fn initialize_controller() {
     }
 
     // 6. Standard HCI Host Setup: Event Mask, SSP, EIR Inquiry Mode, Local Name, CoD, Scan Enable
-    let evt_mask: u64 = 0x2000_1FFF_FFFF_FFFF; // Classic + SSP + LE Meta
+    // CRITICAL: Bits 49..=55 MUST be 1 (IO Cap Req/Resp, User Confirm, Simple Pairing Complete)
+    // plus bit 61 (LE Meta Event) -> 0x20FF_FFFF_FFFF_FFFF!
+    let evt_mask: u64 = 0x20FF_FFFF_FFFF_FFFF;
     let _ = send_hci_cmd_sync(HCI_SET_EVENT_MASK, &evt_mask.to_le_bytes(), 300);
     let _ = send_hci_cmd_sync(HCI_WRITE_SSP_MODE, &[0x01], 300);
     let _ = send_hci_cmd_sync(HCI_WRITE_INQUIRY_MODE, &[0x02], 300); // Extended Inquiry Response
@@ -976,14 +1001,22 @@ fn handle_hci_event(code: u8, body: &[u8]) {
                 bd.copy_from_slice(&body[3..9]);
                 let mut bt = BT.lock();
                 if st == 0 {
+                    bt.last_conn_err = 0;
                     let idx = bt.upsert_peer(bd, -55, 0, false, 0, None, false, 0, 0, 0, 0);
                     if idx < bt.peers.len() {
                         bt.peers[idx].conn_handle = handle;
                         bt.peers[idx].rec.connected |= BT_DEV_CONNECTED | BT_DEV_PAIRED;
                     }
                     kprintln!(
-                        "[bt]  Connected ACL handle={:#06x} peer {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
+                        "[bt]  Connected Classic ACL handle={:#06x} peer {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
                         handle,
+                        bd[5], bd[4], bd[3], bd[2], bd[1], bd[0]
+                    );
+                } else {
+                    bt.last_conn_err = st;
+                    kprintln!(
+                        "[bt]  Classic ACL connect failed (status={:#04x}) peer {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
+                        st,
                         bd[5], bd[4], bd[3], bd[2], bd[1], bd[0]
                     );
                 }
@@ -1001,6 +1034,38 @@ fn handle_hci_event(code: u8, body: &[u8]) {
                             !(BT_DEV_CONNECTED | BT_DEV_A2DP_ACTIVE | BT_DEV_AUDIO_SHARED);
                     }
                 }
+            }
+        }
+        EVT_AUTH_COMPLETE => {
+            if body.len() >= 3 {
+                let st = body[0];
+                let handle = u16::from_le_bytes([body[1], body[2]]) & 0x0FFF;
+                if st == 0 {
+                    // Enable link encryption once authentication completes (required by phones & headsets!)
+                    let enc_params = [(handle & 0xFF) as u8, (handle >> 8) as u8, 0x01];
+                    let _ = send_hci_cmd(HCI_SET_CONN_ENCRYPTION, &enc_params);
+                    let mut bt = BT.lock();
+                    for p in bt.peers.iter_mut() {
+                        if p.conn_handle == handle {
+                            p.rec.connected |= BT_DEV_PAIRED;
+                        }
+                    }
+                } else {
+                    kprintln!("[bt]  Auth complete handle={:#06x} status={:#04x}", handle, st);
+                }
+            }
+        }
+        EVT_ENCRYPTION_CHANGE => {
+            if body.len() >= 4 {
+                let st = body[0];
+                let handle = u16::from_le_bytes([body[1], body[2]]) & 0x0FFF;
+                let enc = body[3];
+                kprintln!(
+                    "[bt]  Encryption change handle={:#06x} status={:#04x} enc={}",
+                    handle,
+                    st,
+                    enc
+                );
             }
         }
         EVT_PIN_CODE_REQ => {
@@ -1058,9 +1123,19 @@ fn handle_hci_event(code: u8, body: &[u8]) {
                 let _ = send_hci_cmd(HCI_IO_CAP_REQ_REPLY, &params);
             }
         }
+        EVT_IO_CAP_RESP => {}
         EVT_USER_CONFIRM_REQ => {
             if body.len() >= 6 {
                 let _ = send_hci_cmd(HCI_USER_CONFIRM_REPLY, &body[0..6]);
+            }
+        }
+        EVT_SIMPLE_PAIRING_COMPLETE => {
+            if body.len() >= 7 {
+                kprintln!(
+                    "[bt]  SSP complete status={:#04x} peer {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
+                    body[0],
+                    body[6], body[5], body[4], body[3], body[2], body[1]
+                );
             }
         }
         EVT_LE_META => {
@@ -1077,6 +1152,7 @@ fn handle_hci_event(code: u8, body: &[u8]) {
                     if off + 9 > body.len() {
                         break;
                     }
+                    let evt_type = body[off]; // 0x00=ADV_IND, 0x01=ADV_DIRECT_IND (connectable!)
                     let addr_type = body[off + 1];
                     let mut bd = [0u8; 6];
                     bd.copy_from_slice(&body[off + 2..off + 8]);
@@ -1088,7 +1164,7 @@ fn handle_hci_event(code: u8, body: &[u8]) {
                     let rssi = body[off + 9 + dlen] as i8;
                     let meta = parse_ad_metadata(ad);
                     let cod = if meta.is_audio_sink { 0x0024_0404 } else { 0x0000_0500 };
-                    bt.upsert_peer(
+                    let idx = bt.upsert_peer(
                         bd,
                         rssi,
                         cod,
@@ -1101,6 +1177,13 @@ fn handle_hci_event(code: u8, body: &[u8]) {
                         0,
                         0,
                     );
+                    if idx < bt.peers.len() {
+                        if evt_type == 0x00 || evt_type == 0x01 {
+                            bt.peers[idx].ble_connectable = true;
+                        } else if evt_type == 0x03 {
+                            bt.peers[idx].ble_connectable = false;
+                        }
+                    }
                     off += 10 + dlen;
                 }
             } else if sub == 0x01 && body.len() >= 12 {
@@ -1113,6 +1196,7 @@ fn handle_hci_event(code: u8, body: &[u8]) {
                 if st == 0 {
                     let need_gatt_name = {
                         let mut bt = BT.lock();
+                        bt.last_conn_err = 0;
                         let idx = bt.upsert_peer(
                             bd,
                             -55,
@@ -1134,9 +1218,21 @@ fn handle_hci_event(code: u8, body: &[u8]) {
                             false
                         }
                     };
+                    kprintln!(
+                        "[bt]  Connected BLE handle={:#06x} peer {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
+                        handle,
+                        bd[5], bd[4], bd[3], bd[2], bd[1], bd[0]
+                    );
                     if need_gatt_name {
                         send_ble_gatt_read_device_name(handle);
                     }
+                } else {
+                    BT.lock().last_conn_err = st;
+                    kprintln!(
+                        "[bt]  BLE connect failed (status={:#04x}) peer {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
+                        st,
+                        bd[5], bd[4], bd[3], bd[2], bd[1], bd[0]
+                    );
                 }
             }
         }
@@ -1461,18 +1557,24 @@ pub fn set_power(on: bool) -> KResult<()> {
 }
 
 /// Pair & establish an ACL connection to `bd_addr` (Classic BR/EDR or BLE).
-/// If the peer is a Bluetooth audio sink (Earphones / Headphones / Speaker), automatically
-/// initiates A2DP SBC audio streaming!
+/// Uses Classic BR/EDR first whenever the device was seen via Classic Inquiry or is an Audio Sink,
+/// falls back cleanly between Classic and connectable BLE, cancels any timed-out pending requests
+/// so Realtek controllers never wedge in `0x0C Command Disallowed`, runs SSP Authentication +
+/// Link Encryption on Classic ACL links, and opens A2DP SBC streaming for Bluetooth audio sinks!
 pub fn connect(bd_addr: [u8; 6]) -> KResult<()> {
-    let (present, powered, is_ble, le_addr_type, is_audio) = {
+    let (present, powered, seen_classic, seen_ble, ble_conn, le_addr_type, is_audio, psr, clk_off) = {
         let bt = BT.lock();
         let peer = bt.peers.iter().find(|p| p.rec.bd_addr == bd_addr);
         (
             bt.present,
             bt.powered,
-            peer.is_some_and(|p| (p.rec.connected & BT_DEV_BLE) != 0),
+            peer.map(|p| p.seen_classic).unwrap_or(false),
+            peer.map(|p| p.seen_ble).unwrap_or(false),
+            peer.map(|p| p.ble_connectable).unwrap_or(false),
             peer.map(|p| p.le_addr_type).unwrap_or(0),
             peer.is_some_and(|p| (p.rec.connected & BT_DEV_AUDIO_SINK) != 0),
+            peer.map(|p| p.page_scan_rep_mode).unwrap_or(0x01),
+            peer.map(|p| p.clock_offset).unwrap_or(0),
         )
     };
     if !present {
@@ -1482,63 +1584,130 @@ pub fn connect(bd_addr: [u8; 6]) -> KResult<()> {
         return Err(Status::BadState);
     }
 
-    // Cancel any ongoing scan first so paging succeeds cleanly
+    // Cancel any ongoing scan or stale pending connection before initiating paging
     let _ = send_hci_cmd_sync(HCI_INQUIRY_CANCEL, &[], 150);
     let _ = send_hci_cmd_sync(HCI_LE_SET_SCAN_ENABLE, &[0x00, 0x00], 150);
+    let _ = send_hci_cmd_sync(HCI_LE_CREATE_CONN_CANCEL, &[], 120);
+    sched::sleep_ns(40_000_000);
 
-    if is_ble {
-        let mut p = [0u8; 25];
-        p[0..2].copy_from_slice(&0x0060u16.to_le_bytes());
-        p[2..4].copy_from_slice(&0x0030u16.to_le_bytes());
-        p[4] = 0x00;
-        p[5] = le_addr_type;
-        p[6..12].copy_from_slice(&bd_addr);
-        p[12] = 0x00;
-        p[13..15].copy_from_slice(&0x0018u16.to_le_bytes());
-        p[15..17].copy_from_slice(&0x0028u16.to_le_bytes());
-        p[17..19].copy_from_slice(&0u16.to_le_bytes());
-        p[19..21].copy_from_slice(&0x00C8u16.to_le_bytes());
-        let _ = send_hci_cmd_sync(HCI_LE_CREATE_CONN, &p, 350);
+    // Choose transport order: Classic BR/EDR first for any Classic/Audio/Dual-Mode device,
+    // BLE first only for pure BLE-only devices (with Classic fallback if public addr).
+    let prefer_classic = seen_classic || is_audio || !seen_ble;
+    let try_order: [bool; 2] = if prefer_classic {
+        [false, seen_ble && ble_conn] // false=Classic, true=BLE
     } else {
-        let mut p = [0u8; 13];
-        p[0..6].copy_from_slice(&bd_addr);
-        p[6..8].copy_from_slice(&0xCC18u16.to_le_bytes());
-        p[8] = 0x01;
-        p[9] = 0x00;
-        p[10..12].copy_from_slice(&0u16.to_le_bytes());
-        p[12] = 0x01;
-        let _ = send_hci_cmd_sync(HCI_CREATE_CONNECTION, &p, 350);
-    }
+        [true, le_addr_type == 0]
+    };
 
-    // Pump SSP pairing callbacks & wait up to 4 seconds for Connection Complete
-    let dl = Timeout::from_ms(4000);
-    while !dl.expired() {
-        xhci::bt_pump();
-        poll_events();
-        let connected_handle = {
-            let bt = BT.lock();
-            bt.peers
-                .iter()
-                .find(|p| p.rec.bd_addr == bd_addr && (p.rec.connected & BT_DEV_CONNECTED) != 0)
-                .map(|p| p.conn_handle)
+    let mut connected_handle: Option<(u16, bool)> = None;
+
+    for (attempt_idx, &use_ble) in try_order.iter().enumerate() {
+        if attempt_idx == 1 && !use_ble && !prefer_classic && le_addr_type != 0 {
+            break;
+        }
+        if attempt_idx == 1 && prefer_classic && !(seen_ble && ble_conn) {
+            break;
+        }
+        BT.lock().last_conn_err = 0;
+
+        let cmd_ok = if use_ble {
+            let mut p = [0u8; 25];
+            p[0..2].copy_from_slice(&0x0060u16.to_le_bytes()); // Scan Interval 60ms
+            p[2..4].copy_from_slice(&0x0050u16.to_le_bytes()); // Scan Window 50ms
+            p[4] = 0x00; // Filter Policy: use peer addr
+            p[5] = le_addr_type;
+            p[6..12].copy_from_slice(&bd_addr);
+            p[12] = 0x00; // Own addr type: Public
+            p[13..15].copy_from_slice(&0x0018u16.to_le_bytes()); // Conn Interval Min (30ms)
+            p[15..17].copy_from_slice(&0x0028u16.to_le_bytes()); // Conn Interval Max (50ms)
+            p[17..19].copy_from_slice(&0u16.to_le_bytes()); // Latency 0
+            p[19..21].copy_from_slice(&0x0190u16.to_le_bytes()); // Supervision Timeout (4.0s)
+            send_hci_cmd_sync(HCI_LE_CREATE_CONN, &p, 400).is_some_and(|(st, _)| st == 0)
+        } else {
+            let mut p = [0u8; 13];
+            p[0..6].copy_from_slice(&bd_addr);
+            p[6..8].copy_from_slice(&0xCC18u16.to_le_bytes()); // DM1/DH1/DM3/DH3/DM5/DH5
+            p[8] = psr;
+            p[9] = 0x00;
+            let clk = if clk_off != 0 { clk_off | 0x8000 } else { 0 };
+            p[10..12].copy_from_slice(&clk.to_le_bytes());
+            p[12] = 0x01; // Allow Role Switch
+            send_hci_cmd_sync(HCI_CREATE_CONNECTION, &p, 400).is_some_and(|(st, _)| st == 0)
         };
-        if let Some(h) = connected_handle {
-            if h != 0xFFFF {
-                send_l2cap_info_probe(h);
-                if is_audio && !is_ble {
-                    let _ = bt_audio::connect_a2dp(h, bd_addr);
-                    // Pump AVDTP signaling briefly so A2DP opens quickly
-                    let adl = Timeout::from_ms(600);
-                    while !adl.expired() && !bt_audio::is_peer_streaming(bd_addr) {
-                        xhci::bt_pump();
-                        poll_events();
-                        sched::sleep_ns(12_000_000);
-                    }
+
+        if !cmd_ok {
+            kprintln!(
+                "[bt]  {} create_conn cmd rejected for {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
+                if use_ble { "BLE" } else { "Classic" },
+                bd_addr[5], bd_addr[4], bd_addr[3], bd_addr[2], bd_addr[1], bd_addr[0]
+            );
+            continue;
+        }
+
+        // Wait up to 6.5s (Classic) / 4.5s (BLE) while actively servicing SSP IO_Cap / User_Confirm / PIN events
+        let wait_ms = if use_ble { 4500 } else { 6500 };
+        let dl = Timeout::from_ms(wait_ms);
+        while !dl.expired() {
+            xhci::bt_pump();
+            poll_events();
+            let (h_opt, err_code) = {
+                let bt = BT.lock();
+                let h = bt
+                    .peers
+                    .iter()
+                    .find(|p| p.rec.bd_addr == bd_addr && (p.rec.connected & BT_DEV_CONNECTED) != 0)
+                    .map(|p| p.conn_handle);
+                (h, bt.last_conn_err)
+            };
+            if let Some(h) = h_opt {
+                if h != 0xFFFF {
+                    connected_handle = Some((h, use_ble));
+                    break;
                 }
             }
-            return Ok(());
+            if err_code != 0 {
+                break;
+            }
+            sched::sleep_ns(12_000_000);
         }
-        sched::sleep_ns(15_000_000);
+
+        if connected_handle.is_some() {
+            break;
+        }
+
+        // CRITICAL: cancel pending controller connection state if we timed out so controller never wedges!
+        if use_ble {
+            let _ = send_hci_cmd_sync(HCI_LE_CREATE_CONN_CANCEL, &[], 250);
+        } else {
+            let _ = send_hci_cmd_sync(HCI_CREATE_CONNECTION_CANCEL, &bd_addr, 250);
+        }
+        sched::sleep_ns(50_000_000);
+        poll_events();
+    }
+
+    if let Some((h, was_ble)) = connected_handle {
+        if !was_ble {
+            // Proactively authenticate + encrypt Classic ACL link so phones & earbuds complete SSP pairing
+            let auth_params = [(h & 0xFF) as u8, (h >> 8) as u8];
+            let _ = send_hci_cmd_sync(HCI_AUTHENTICATION_REQUESTED, &auth_params, 350);
+            let auth_dl = Timeout::from_ms(1200);
+            while !auth_dl.expired() {
+                xhci::bt_pump();
+                poll_events();
+                sched::sleep_ns(12_000_000);
+            }
+            send_l2cap_info_probe(h);
+            if is_audio {
+                let _ = bt_audio::connect_a2dp(h, bd_addr);
+                let adl = Timeout::from_ms(800);
+                while !adl.expired() && !bt_audio::is_peer_streaming(bd_addr) {
+                    xhci::bt_pump();
+                    poll_events();
+                    sched::sleep_ns(12_000_000);
+                }
+            }
+        }
+        return Ok(());
     }
 
     Err(Status::TimedOut)
