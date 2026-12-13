@@ -64,6 +64,35 @@ pub fn ensure_d0(bus: u8, slot: u8, func: u8) {
     }
 }
 
+/// Disable PCIe ASPM (L0s/L1) and Clock Power Management via PCIe Capability (`Cap ID 0x10`, Link Control `+0x10`).
+/// Essential for Realtek RTL8723DE on HP/Lenovo laptops where BIOS-enabled ASPM L1 drops MMIO/DMA to `0xEA`/`0xFF`.
+pub fn disable_pcie_aspm(bus: u8, slot: u8, func: u8) {
+    let status = (pci_read32(bus, slot, func, 0x04) >> 16) as u16;
+    if (status & (1 << 4)) == 0 {
+        return;
+    }
+    let mut cap = (pci_read32(bus, slot, func, 0x34) & 0xFC) as u8;
+    for _ in 0..32 {
+        if cap == 0 || cap < 0x40 || cap == 0xFC {
+            break;
+        }
+        let hdr = pci_read32(bus, slot, func, cap);
+        let cap_id = (hdr & 0xFF) as u8;
+        let next = ((hdr >> 8) & 0xFC) as u8;
+        if cap_id == 0x10 {
+            // Link Control is lower 16 bits at cap + 0x10: clear ASPM Control (bits 1:0) and ClockPM (bit 8)
+            let lnk = pci_read32(bus, slot, func, cap + 0x10);
+            let cleared = lnk & !0x0103;
+            if cleared != lnk {
+                pci_write32(bus, slot, func, cap + 0x10, cleared);
+                crate::arch::busy_wait_ms(2);
+            }
+            break;
+        }
+        cap = next;
+    }
+}
+
 /// Probe the byte size of PCI MMIO BAR `index` (0..=5) via standard write-all-1s mask probe.
 pub fn probe_bar_size(bus: u8, slot: u8, func: u8, index: u8) -> u64 {
     let off = 0x10 + (index * 4);

@@ -138,7 +138,7 @@ pub extern "sysv64" fn _start(boot_info: &'static BootInfo) -> ! {
     let has_gui_boot = (boot_info.rootfs_image.phys_base != 0 && boot_info.rootfs_image.size > 0)
         || (boot_info.ui_image.phys_base != 0 && boot_info.ui_image.size > 0);
     if has_gui_boot {
-        drivers::splash::init("Verifying sealed ZirvFS root...");
+        drivers::splash::init("Starting ZirvOS...");
     }
 
     kprintln!("==================================================================");
@@ -149,8 +149,12 @@ pub extern "sysv64" fn _start(boot_info: &'static BootInfo) -> ! {
     );
     kprintln!("==================================================================");
 
-    // 4. CPU features, NASM runtime CpuCaps prober (strictly non-mandatory AVX2!), GDT/TSS/IDT, SMAP
+    // 4. CPU features, GDT/TSS/IDT (installed BEFORE caps probe so any early fault prints on screen!), SMAP
     let features = arch::init_cpu_features();
+    arch::gdt::init(KERNEL_BOOT_STACK_TOP);
+    arch::percpu::init_bsp(KERNEL_BOOT_STACK_TOP);
+    arch::idt::init();
+    drivers::splash::update(15, 1, "Checking system...", None);
     let cpu_caps = arch::caps::init();
     unsafe {
         CPU_VENDOR = features.vendor;
@@ -185,9 +189,7 @@ pub extern "sysv64" fn _start(boot_info: &'static BootInfo) -> ! {
         cpu_caps.l3_kb
     );
 
-    arch::gdt::init(KERNEL_BOOT_STACK_TOP);
-    arch::percpu::init_bsp(KERNEL_BOOT_STACK_TOP);
-    arch::idt::init();
+    drivers::splash::update(18, 2, "Preparing security...", None);
     let aead_ok = security::init(&features);
     let tls_x25519_ok = zirvnet::tls13::selftest_x25519();
     users::init();
@@ -211,7 +213,7 @@ pub extern "sysv64" fn _start(boot_info: &'static BootInfo) -> ! {
     );
 
     // 6. Fast SYSCALL/SYSRET MSRs, Scheduler, Object Store & Early Sealed RO RootFS + RAM tmpfs
-    drivers::splash::update(22, 2, "Mounting / (ZirvFS-RO) & /tmp (RAM)...", None);
+    drivers::splash::update(24, 3, "Preparing system files...", None);
     syscall::init();
     sched::init(KERNEL_BOOT_STACK_TOP);
     store::init();
@@ -228,7 +230,7 @@ pub extern "sysv64" fn _start(boot_info: &'static BootInfo) -> ! {
     kprintln!("[  OK  ] Mounted /tmp (16 MiB RAM tmpfs) & /run (4 MiB RAM tmpfs)");
 
     // 7. Bring up Generic Driver Set (PCI Bus first so GPU & AHCI Storage can bind!)
-    drivers::splash::update(40, 4, "Probing PCI, GPU & exFAT/ZirvFS drives...", None);
+    drivers::splash::update(32, 4, "Setting up hardware...", None);
     let tsc_mhz = arch::calibrate_tsc();
     kprintln!("[  OK  ] Timing: TSC calibrated at {} MHz", tsc_mhz);
     drivers::register(DriverInfo {
@@ -238,23 +240,57 @@ pub extern "sysv64" fn _start(boot_info: &'static BootInfo) -> ! {
         active: drivers::serial::is_present(),
     });
     let pci_count = drivers::pci::init();
+    drivers::splash::update(36, 5, "Loading system resources...", None);
+    drivers::zpk::init();
+    let (zpk_raw, zpk_comp, _zpk_cnt) = drivers::zpk::compression_stats();
+    let zpk_pct = if zpk_raw > 0 {
+        ((zpk_raw - zpk_comp) * 100) / zpk_raw
+    } else {
+        0
+    };
+    kprintln!(
+        "[zpk1] Compressed Driver/Firmware Store ready: {} KiB -> {} KiB ({}% saved, RTL8723DE WiFi+BT FW + HW DB)",
+        zpk_raw / 1024,
+        zpk_comp / 1024,
+        zpk_pct
+    );
+    drivers::splash::update(40, 6, "Setting up display...", None);
     let gpu_info = drivers::gpu::init(&boot_info.framebuffer, fb_double_buffered);
+    drivers::splash::update(44, 7, "Setting up keyboard and mouse...", None);
+    drivers::touchpad_hal::init();
     drivers::keyboard::init();
     let seamless_mouse = drivers::mouse::init(boot_info.framebuffer.width, boot_info.framebuffer.height);
+    drivers::splash::update(48, 8, "Checking storage...", None);
+    let (disk_count_pre, _live_only_pre) = drivers::storage::init();
+    drivers::splash::update(52, 9, "Checking USB devices...", None);
     let (xhci_ctrls, usb_kbds, usb_mice) = drivers::xhci::init();
     drivers::bt_hci::init_driver_record();
+    drivers::splash::update(56, 10, "Setting up touchpad...", None);
     let (i2c_ctrls, i2c_tps) = drivers::i2c_hid::init_with_acpi(boot_info.rsdp_phys);
     drivers::rtc::init();
-    let (disk_count, live_only) = drivers::storage::init();
+    drivers::splash::update(60, 11, "Connecting drives...", None);
+    let disk_count = drivers::storage::disk_count().max(disk_count_pre);
+    let live_only = drivers::storage::is_live_media_only();
     let fs_info = zirvfs::mount_storage_drives();
+    drivers::splash::update(64, 12, "Setting up Bluetooth...", None);
     drivers::bt_hci::initialize_controller();
+    drivers::splash::update(68, 13, "Setting up Wi-Fi...", None);
     let wifi_present = drivers::wifi::init();
+    drivers::splash::update(72, 14, "Setting up network...", None);
     let net_info = zirvnet::init();
     let bt_present = drivers::bt_hci::is_present();
     let nvme_cnt = arch::caps::snapshot().nvme_count;
     arch::caps::set_hw_flags(nvme_cnt, wifi_present, bt_present);
+    drivers::splash::update(76, 15, "Setting up sound...", None);
     let audio_info = drivers::audio::init();
     drivers::power::init();
+    kprintln!("[tpad] Generic Touchpad HAL: {}", drivers::touchpad_hal::summary_line());
+    if drivers::usb_storage::drive_count() > 0 {
+        kprintln!("[usb]  {} USB Pendrive(s) attached", drivers::usb_storage::drive_count());
+    }
+    if drivers::usb_android::is_tether_present() || drivers::usb_android::is_mtp_present() {
+        kprintln!("[usb]  Android Phone: {}", drivers::usb_android::summary_line());
+    }
 
     let mounts = zirvfs::list_mounts(16);
     for m in &mounts {
@@ -399,7 +435,7 @@ pub extern "sysv64" fn _start(boot_info: &'static BootInfo) -> ! {
     );
 
     // 8. ACPI/APIC + IOAPIC IRQ1/IRQ4 routing + 250 Hz timer + SMP Multi-Core Bring-Up
-    drivers::splash::update(58, 6, "Getting things ready...", None);
+    drivers::splash::update(82, 16, "Starting processor cores...", None);
     let apic_info = arch::apic::init(boot_info.rsdp_phys, boot_info.hhdm_offset, features.has_apic);
     drivers::register(DriverInfo {
         name: "apic-timer",
@@ -442,9 +478,9 @@ pub extern "sysv64" fn _start(boot_info: &'static BootInfo) -> ! {
     );
 
     // 9. Run built-in Zirvium kernel & cryptographic self-test suite
-    drivers::splash::update(74, 8, "Verifying kernel & crypto...", None);
+    drivers::splash::update(88, 17, "Almost ready...", None);
     selftest::run_all();
-    drivers::splash::update(86, 10, "Launching ZirvUI from /bin...", None);
+    drivers::splash::update(94, 18, "Welcome to ZirvOS...", None);
 
     // 10. Spawn Ring-3 bootstrap verifier (`/bin/init.elf` from RO ZirvFS `/` or legacy ESP fallback)
     let init_elf_owned = zirvfs::read_rootfs_kernel("/bin/init.elf").ok();

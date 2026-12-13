@@ -58,62 +58,96 @@ fn read_u64_le(b: &[u8], off: usize) -> u64 {
     ])
 }
 
-/// Detect whether `disk_idx` appears to hold the live UEFI Boot ESP (e.g. QEMU VVFAT or EFI partition).
+/// Detect whether `disk_idx` actually holds ZirvOS's live UEFI Boot medium (e.g. QEMU VVFAT,
+/// ZirvOS ESP USB, or Ventoy USB). Never misclassify an internal local SATA/NVMe disk merely
+/// because it has a standard Windows/Linux GPT EFI System Partition!
 fn detect_boot_esp(disk_idx: usize, sec0: &[u8; SECTOR_SIZE], sec1: &[u8; SECTOR_SIZE]) -> bool {
     // Live RAM disk (disk 0) is never the firmware boot media
     if disk_idx == 0 {
         return false;
     }
-    // Check QEMU VVFAT / EFI OEM or FAT volume label on LBA 0
+    let has_zirv_or_ventoy = |s: &str| -> bool {
+        s.contains("QEMU")
+            || s.contains("ZIRVOS")
+            || s.contains("VENTOY")
+            || s.contains("VTOYEFI")
+    };
+    // Check QEMU VVFAT / ZirvOS / Ventoy OEM or FAT volume label on LBA 0
     if let Ok(oem) = core::str::from_utf8(&sec0[3..11]) {
-        if oem.contains("QEMU") || oem.contains("MKDOS") {
+        if oem.contains("QEMU") || oem.contains("ZIRVOS") {
             return true;
         }
     }
     if &sec0[82..87] == b"FAT32" {
         if let Ok(lbl) = core::str::from_utf8(&sec0[71..82]) {
-            if lbl.contains("QEMU") || lbl.contains("ZIRVOS") || lbl.contains("EFI") {
+            if has_zirv_or_ventoy(lbl) {
                 return true;
             }
         }
     }
     if &sec0[54..59] == b"FAT16" {
         if let Ok(lbl) = core::str::from_utf8(&sec0[43..54]) {
-            if lbl.contains("QEMU") || lbl.contains("ZIRVOS") || lbl.contains("EFI") {
+            if has_zirv_or_ventoy(lbl) {
                 return true;
             }
         }
     }
-    // Check MBR partition 0 FAT/EFI boot signature
+    // Check MBR partition table for Ventoy / ZirvOS / QEMU FAT boot partition labels
     if sec0[510] == 0x55 && sec0[511] == 0xAA {
-        let p0_type = sec0[446 + 4];
-        let p0_lba = read_u32_le(sec0, 446 + 8) as u64;
-        if p0_type == 0xEF {
-            return true;
-        }
-        if (p0_type == 0x0B || p0_type == 0x0C || p0_type == 0x06) && p0_lba > 0 {
-            let mut vbr = [0u8; SECTOR_SIZE];
-            if storage::read_sector(disk_idx, p0_lba, &mut vbr).is_ok() {
-                if let Ok(oem) = core::str::from_utf8(&vbr[3..11]) {
-                    if oem.contains("QEMU") {
-                        return true;
+        for p in 0..4usize {
+            let off = 446 + p * 16;
+            let p_type = sec0[off + 4];
+            let p_lba = read_u32_le(sec0, off + 8) as u64;
+            if (p_type == 0xEF || p_type == 0x0B || p_type == 0x0C || p_type == 0x06 || p_type == 0x07) && p_lba > 0 {
+                let mut vbr = [0u8; SECTOR_SIZE];
+                if storage::read_sector(disk_idx, p_lba, &mut vbr).is_ok() {
+                    if let Ok(oem) = core::str::from_utf8(&vbr[3..11]) {
+                        if has_zirv_or_ventoy(oem) {
+                            return true;
+                        }
                     }
-                }
-                if let Ok(lbl) = core::str::from_utf8(&vbr[43..54]) {
-                    if lbl.contains("QEMU") || lbl.contains("ZIRVOS") {
-                        return true;
+                    if let Ok(lbl) = core::str::from_utf8(&vbr[43..54]) {
+                        if has_zirv_or_ventoy(lbl) {
+                            return true;
+                        }
+                    }
+                    if let Ok(lbl32) = core::str::from_utf8(&vbr[71..82]) {
+                        if has_zirv_or_ventoy(lbl32) {
+                            return true;
+                        }
                     }
                 }
             }
         }
     }
-    // Check GPT header + first 4 entries for EFI System Partition GUID
+    // Check GPT entries: ONLY flag if the ESP partition itself carries a ZirvOS / Ventoy label
     if &sec1[0..8] == b"EFI PART" {
         let mut ent = [0u8; SECTOR_SIZE];
         if storage::read_sector(disk_idx, 2, &mut ent).is_ok() {
-            for e in 0..4 {
-                if ent[e * 128..e * 128 + 16] == GUID_ESP {
-                    return true;
+            for e in 0..4usize {
+                let eoff = e * 128;
+                if ent[eoff..eoff + 16] == GUID_ESP {
+                    let start_lba = read_u64_le(&ent, eoff + 32);
+                    if start_lba > 0 {
+                        let mut vbr = [0u8; SECTOR_SIZE];
+                        if storage::read_sector(disk_idx, start_lba, &mut vbr).is_ok() {
+                            if let Ok(oem) = core::str::from_utf8(&vbr[3..11]) {
+                                if has_zirv_or_ventoy(oem) {
+                                    return true;
+                                }
+                            }
+                            if let Ok(lbl) = core::str::from_utf8(&vbr[71..82]) {
+                                if has_zirv_or_ventoy(lbl) {
+                                    return true;
+                                }
+                            }
+                            if let Ok(lbl16) = core::str::from_utf8(&vbr[43..54]) {
+                                if has_zirv_or_ventoy(lbl16) {
+                                    return true;
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

@@ -105,6 +105,7 @@ impl MouseInner {
             } else {
                 0
             };
+            crate::drivers::touchpad_hal::record_packet();
             self.apply_relative(dx, dy, dz, flags & 0x07, self.packet_len == 4);
         }
     }
@@ -345,22 +346,42 @@ pub fn init(screen_w: u32, screen_h: u32) -> bool {
             if ack {
                 ps2_mouse_ok = true;
                 ps2_tp_kind = detect_ps2_touchpad_vendor();
-                // Ensure clean defaults & relative mode after vendor identify
-                let _ = mouse_cmd(0xF6);
-                // Magic IntelliMouse scroll-wheel activation sequence: 200, 100, 80 -> Get ID (0xF2)
-                set_sample_rate(200);
-                set_sample_rate(100);
-                set_sample_rate(80);
-                if mouse_cmd(0xF2) == Some(0xFA) {
-                    if let Some(id) = wait_aux_read() {
-                        if id == 3 || id == 4 {
-                            has_wheel = true;
+                if ps2_tp_kind >= 2 {
+                    // Laptop PS/2 Touchpad (Synaptics=2, ELAN=3, ALPS=4):
+                    // Perform a clean PS/2 Reset (0xFF) after the E8 00 x4 identify knock so
+                    // Elantech/Synaptics firmware exits special query / absolute state into
+                    // standard 3-byte PS/2 relative streaming, and SKIP the IntelliMouse
+                    // 200/100/80 sequence which stalls HP Elantech v4 touchpads!
+                    if mouse_cmd(0xFF) == Some(0xFA) {
+                        let bat_dl = Timeout::from_ms(450);
+                        while !bat_dl.expired() {
+                            if wait_aux_read() == Some(0xAA) {
+                                let _ = wait_aux_read(); // Device ID 0x00
+                                break;
+                            }
                         }
                     }
+                    let _ = mouse_cmd(0xF6); // Set Defaults (100 Hz, 1:1 scaling, Stream Mode)
+                    let _ = mouse_cmd(0xE6); // Scaling 1:1
+                    let _ = mouse_cmd(0xEA); // Stream Mode
+                    let _ = mouse_cmd(0xF4); // Enable Data Reporting
+                } else {
+                    // Standard PS/2 Mouse: try IntelliMouse scroll-wheel knock (200, 100, 80 -> 0xF2)
+                    let _ = mouse_cmd(0xF6);
+                    set_sample_rate(200);
+                    set_sample_rate(100);
+                    set_sample_rate(80);
+                    if mouse_cmd(0xF2) == Some(0xFA) {
+                        if let Some(id) = wait_aux_read() {
+                            if id == 3 || id == 4 {
+                                has_wheel = true;
+                            }
+                        }
+                    }
+                    // Set smooth 100 Hz reporting rate & enable packet streaming
+                    set_sample_rate(100);
+                    let _ = mouse_cmd(0xF4);
                 }
-                // Set smooth 100 Hz reporting rate & enable packet streaming
-                set_sample_rate(100);
-                let _ = mouse_cmd(0xF4);
             } else {
                 // No PS/2 AUX mouse attached (e.g., I2C Precision Touchpad laptop):
                 // Disable Port 2 cleanly so it cannot interfere with Port 1 keyboard IRQ1!
@@ -403,6 +424,13 @@ pub fn init(screen_w: u32, screen_h: u32) -> bool {
 
     if ps2_tp_kind != 0 {
         crate::arch::caps::set_touchpad_kind(ps2_tp_kind);
+        let tr = match ps2_tp_kind {
+            2 => crate::drivers::touchpad_hal::TouchpadTransport::Ps2Synaptics,
+            3 => crate::drivers::touchpad_hal::TouchpadTransport::Ps2Elan,
+            4 => crate::drivers::touchpad_hal::TouchpadTransport::Ps2Alps,
+            _ => crate::drivers::touchpad_hal::TouchpadTransport::Ps2Generic,
+        };
+        crate::drivers::touchpad_hal::register_device(tr, 0, 0, 0x60, 2);
     }
 
     crate::kprintln!(

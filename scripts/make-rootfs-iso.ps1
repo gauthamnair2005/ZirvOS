@@ -2,7 +2,7 @@
 # Pure PowerShell 5.1 / .NET — Zero external tools (no xorriso / mkisofs / python required!)
 param(
     [string]$ProfileDir = "release",
-    [string]$Tag = "v1.0-beta"
+    [string]$Tag = "v1.2-beta"
 )
 
 $ErrorActionPreference = "Stop"
@@ -712,8 +712,8 @@ ui.color.info.light     = #0284C7
 ui.color.info.dark      = #38BDF8
 "@
 
-$dirs = @("bin", "etc", "etc/ui", "usr", "usr/share")
-$filePaths = @(
+$dirs = @("bin", "etc", "etc/ui", "lib", "lib/firmware", "lib/firmware/rtw88", "lib/firmware/rtl_bt", "usr", "usr/share")
+$filePaths = [System.Collections.Generic.List[string]]@(
     "bin/init.elf",
     "bin/zirvui.elf",
     "bin/zirvshell.elf",
@@ -723,7 +723,7 @@ $filePaths = @(
     "etc/ui/theme.conf",
     "usr/share/README.txt"
 )
-$fileDatas = [byte[][]]@(
+$fileDatasList = [System.Collections.Generic.List[byte[]]]@(
     [System.IO.File]::ReadAllBytes($initPath),
     [System.IO.File]::ReadAllBytes($uiPath),
     [System.IO.File]::ReadAllBytes($shellPath),
@@ -734,13 +734,37 @@ $fileDatas = [byte[][]]@(
     [System.Text.Encoding]::UTF8.GetBytes($readmeTxt)
 )
 
+# Pack final wireless & Bluetooth firmware binaries directly into /lib/firmware/
+$wifiFwPath = Join-Path $RepoRoot "assets\firmware\rtw8723d_fw.bin"
+if (Test-Path $wifiFwPath) {
+    $wifiFwBytes = [System.IO.File]::ReadAllBytes($wifiFwPath)
+    $filePaths.Add("lib/firmware/rtw8723d_fw.bin")
+    $fileDatasList.Add($wifiFwBytes)
+    $filePaths.Add("lib/firmware/rtw88/rtw8723d_fw.bin")
+    $fileDatasList.Add($wifiFwBytes)
+}
+$btFwPath = Join-Path $RepoRoot "assets\firmware\rtl8723d_fw.bin"
+if (Test-Path $btFwPath) {
+    $btFwBytes = [System.IO.File]::ReadAllBytes($btFwPath)
+    $filePaths.Add("lib/firmware/rtl_bt/rtl8723d_fw.bin")
+    $fileDatasList.Add($btFwBytes)
+}
+$btCfgPath = Join-Path $RepoRoot "assets\firmware\rtl8723d_config.bin"
+if (Test-Path $btCfgPath) {
+    $btCfgBytes = [System.IO.File]::ReadAllBytes($btCfgPath)
+    $filePaths.Add("lib/firmware/rtl_bt/rtl8723d_config.bin")
+    $fileDatasList.Add($btCfgBytes)
+}
+$filePathsArr = $filePaths.ToArray()
+$fileDatas    = $fileDatasList.ToArray()
+
 # Clean legacy loose EFI\ZIRVOS clutter so build\esp uses pure Linux/Windows boot layout
 $legacyDir = Join-Path $EspDir "EFI\ZIRVOS"
 if (Test-Path $legacyDir) { Remove-Item -Recurse -Force $legacyDir }
 
 $rootfsOut = Join-Path $EspDir "boot\rootfs.zirvfs"
 $merkleOut = Join-Path $EspDir "boot\rootfs.sha256"
-$merkleHex = [ZirvImageBuilder]::BuildZirvFsRootImage($dirs, $filePaths, $fileDatas, $rootfsOut)
+$merkleHex = [ZirvImageBuilder]::BuildZirvFsRootImage($dirs, $filePathsArr, $fileDatas, $rootfsOut)
 [System.IO.File]::WriteAllText($merkleOut, $merkleHex, [System.Text.Encoding]::ASCII)
 
 Copy-Item $bootEfiPath (Join-Path $EspDir "EFI\BOOT\BOOTX64.EFI") -Force

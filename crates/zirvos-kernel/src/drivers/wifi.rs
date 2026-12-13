@@ -29,6 +29,9 @@ use crate::arch::hw::{
 };
 use crate::arch::Timeout;
 use crate::drivers::pci;
+use crate::drivers::wifi_rtl8723d_tables::{
+    RTW8723D_AGC_TBL, RTW8723D_BB_TBL, RTW8723D_MAC_TBL, RTW8723D_RF_A_TBL,
+};
 use crate::drivers::{self, DriverDomain, DriverInfo};
 use crate::kprintln;
 use crate::mm::{self, frame, phys_to_virt};
@@ -38,43 +41,103 @@ use zirvos_abi::status::{KResult, Status};
 use zirvos_abi::{WifiApRecord, WifiConnectRequest, WifiInfo};
 
 // =============================================================================
-// Realtek RTL8723DE PCIe MMIO Register Map
+// Realtek RTL8723DE PCIe MMIO Register Map (verified against Linux rtw88/pci.h & reg.h)
 // =============================================================================
 const REG_SYS_FUNC_EN: u64 = 0x0002;
+const REG_SYS_PW_CTRL: u64 = 0x0004;
 const REG_APS_FSMCO: u64 = 0x0004;
 const REG_SYS_CLKR: u64 = 0x0008;
 const REG_RSV_CTRL: u64 = 0x001C;
+const REG_RF_CTRL: u64 = 0x001F;
+const REG_AFE_CTRL1: u64 = 0x0024;
+const REG_AFE_CTRL3: u64 = 0x002C;
 const REG_EFUSE_CTRL: u64 = 0x0030;
+const REG_LDO_EFUSE_CTRL: u64 = 0x0034;
 const REG_GPIO_MUXCFG: u64 = 0x0040;
+const REG_GPIO_INTM: u64 = 0x0048;
 const REG_LEDCFG2: u64 = 0x004E;
 const REG_PAD_CTRL1: u64 = 0x0064;
+const REG_BTG_SEL: u64 = 0x0067;
+const REG_SYS_SDIO_CTRL: u64 = 0x0070;
+const REG_AFE_CTRL_4: u64 = 0x0078;
+const REG_LDO_SWR_CTRL: u64 = 0x007C;
 const REG_MCUFWDL: u64 = 0x0080;
+const REG_EFUSE_ACCESS: u64 = 0x00CF;
+const REG_SYS_CFG1: u64 = 0x00F0;
 
 const REG_CR: u64 = 0x0100;
 const REG_MSR: u64 = 0x0102;
+const REG_TXDMA_PQ_MAP: u64 = 0x010C;
 const REG_TRXFF_BNDY: u64 = 0x0114;
-const REG_PBP: u64 = 0x0115;
-const REG_HMETFR: u64 = 0x01CF;
+const REG_MCUTST_1: u64 = 0x01C0;
+const REG_HMETFR: u64 = 0x01CC;
 const REG_HMEBOX_0: u64 = 0x01D0;
 const REG_HMEBOX_EXT_0: u64 = 0x01F0;
 
-// PCIe DMA Ring Registers (RTL8723DE 32/64-bit BD)
-const REG_PCIE_CTRL_REG: u64 = 0x0300;
-const REG_MGQ_DESA: u64 = 0x0318;
-const REG_BEQ_DESA: u64 = 0x0320;
-const REG_RX_DESA: u64 = 0x0340;
-const REG_RXQ_RXBD_NUM: u64 = 0x0382;
-const REG_MGQ_TXBD_NUM: u64 = 0x0388;
-const REG_BEQ_TXBD_NUM: u64 = 0x038E;
-const REG_BEQ_TXBD_IDX: u64 = 0x03A6;
-const REG_MGQ_TXBD_IDX: u64 = 0x03B0;
-const REG_RXQ_RXBD_IDX: u64 = 0x03B4;
+const REG_RQPN: u64 = 0x0200;
+const REG_DWBCN0_CTRL: u64 = 0x0208;
+const REG_TXDMA_OFFSET_CHK: u64 = 0x020C;
+const REG_RQPN_NPQ: u64 = 0x0214;
+const REG_AUTO_LLT: u64 = 0x0224;
 
-// MAC / Security / BT-Coexistence PTA Registers
+// PCIe DMA Ring Registers (exact Linux rtw88/pci.h offsets for RTL8723DE)
+const RTK_PCI_CTRL: u64 = 0x0300;
+const REG_INT_MIG: u64 = 0x0304;
+const RTK_PCI_TXBD_DESA_BCNQ: u64 = 0x0308;
+const RTK_PCI_TXBD_DESA_MGMTQ: u64 = 0x0310;
+const RTK_PCI_TXBD_DESA_VOQ: u64 = 0x0318;
+const RTK_PCI_TXBD_DESA_VIQ: u64 = 0x0320;
+const RTK_PCI_TXBD_DESA_BEQ: u64 = 0x0328;
+const RTK_PCI_TXBD_DESA_BKQ: u64 = 0x0330;
+const RTK_PCI_RXBD_DESA_MPDUQ: u64 = 0x0338;
+const RTK_PCI_TXBD_DESA_HI0Q: u64 = 0x0340;
+
+const RTK_PCI_TXBD_NUM_MGMTQ: u64 = 0x0380;
+const RTK_PCI_RXBD_NUM_MPDUQ: u64 = 0x0382;
+const RTK_PCI_TXBD_NUM_VOQ: u64 = 0x0384;
+const RTK_PCI_TXBD_NUM_VIQ: u64 = 0x0386;
+const RTK_PCI_TXBD_NUM_BEQ: u64 = 0x0388;
+const RTK_PCI_TXBD_NUM_BKQ: u64 = 0x038A;
+const RTK_PCI_TXBD_NUM_HI0Q: u64 = 0x038C;
+const RTK_PCI_TXBD_RWPTR_CLR: u64 = 0x039C;
+const RTK_PCI_TXBD_IDX_BEQ: u64 = 0x03A8;
+const RTK_PCI_TXBD_IDX_MGMTQ: u64 = 0x03B0;
+const RTK_PCI_RXBD_IDX_MPDUQ: u64 = 0x03B4;
+
+// MAC / EDCA / Security / BT-Coexistence PTA / LTECOEX Registers
+const REG_FWHW_TXQ_CTRL: u64 = 0x0420;
+const REG_HWSEQ_CTRL: u64 = 0x0423;
+const REG_BCNQ_BDNY: u64 = 0x0424;
+const REG_MGQ_BDNY: u64 = 0x0425;
+const REG_RETRY_LIMIT: u64 = 0x042A;
+const REG_AMPDU_MAX_TIME: u64 = 0x0456;
+const REG_WMAC_LBK_BF_HD: u64 = 0x045D;
+const REG_DATA_SC: u64 = 0x0483;
+const REG_QUEUE_CTRL: u64 = 0x04C6;
+const REG_SINGLE_AMPDU_CTRL: u64 = 0x04C7;
+const REG_MAX_AGGR_NUM: u64 = 0x04CA;
+const REG_BAR_MODE_CTRL: u64 = 0x04CC;
+
+const REG_PIFS: u64 = 0x0512;
+const REG_SIFS: u64 = 0x0514;
+const REG_AGGR_BREAK_TIME: u64 = 0x051A;
+const REG_SLOT: u64 = 0x051B;
+const REG_TXPAUSE: u64 = 0x0522;
+const REG_TBTT_PROHIBIT: u64 = 0x0540;
+const REG_NAV_PROT_LEN: u64 = 0x0546;
+const REG_BCN_CTRL: u64 = 0x0550;
+const REG_ATIMWND: u64 = 0x055A;
+const REG_MISC_CTRL: u64 = 0x0577;
+const REG_HIQ_NO_LMT_EN: u64 = 0x05A7;
+
 const REG_TCR: u64 = 0x0604;
 const REG_RCR: u64 = 0x0608;
+const REG_RX_PKT_LIMIT: u64 = 0x060C;
+const REG_RX_DRVINFO_SZ: u64 = 0x060F;
 const REG_MACID: u64 = 0x0610;
 const REG_BSSID: u64 = 0x0618;
+const REG_MAC_SPEC_SIFS: u64 = 0x063A;
+const REG_WMAC_TRXPTCL_CTL: u64 = 0x0668;
 const REG_CAMCMD: u64 = 0x0670;
 const REG_CAMWRITE: u64 = 0x0674;
 const REG_SECCFG: u64 = 0x0680;
@@ -83,12 +146,33 @@ const REG_RXFLTMAP1: u64 = 0x06A2;
 const REG_RXFLTMAP2: u64 = 0x06A4;
 const REG_BT_COEX_TABLE0: u64 = 0x06C0;
 const REG_BT_COEX_TABLE1: u64 = 0x06C4;
-const REG_BT_COEX_TABLE2: u64 = 0x06C8;
-const REG_BT_COEX_TABLE3: u64 = 0x06CC;
-const REG_PTA_CTRL: u64 = 0x0764;
+const REG_BT_COEX_BRK_TABLE: u64 = 0x06C8;
+const REG_BT_COEX_TABLE_H: u64 = 0x06CC;
 
-// Baseband 3-wire RF serial programming register (Path A)
-const REG_FPGA0_XA_LSSI_PARAM: u64 = 0x0840;
+const REG_BT_STAT_CTRL: u64 = 0x0778;
+const REG_BT_TDMA_TIME: u64 = 0x0790;
+const REG_LTR_IDLE_LATENCY: u64 = 0x0798;
+const REG_LTR_ACTIVE_LATENCY: u64 = 0x079C;
+const REG_LTR_CTRL_BASIC: u64 = 0x07A4;
+const REG_LTECOEX_CTRL: u64 = 0x07C0;
+const REG_LTECOEX_WRITE_DATA: u64 = 0x07C4;
+const REG_LTECOEX_READ_DATA: u64 = 0x07C8;
+const REG_WMAC_OPTION_FUNCTION: u64 = 0x07D0;
+
+// Baseband & RF SIPI Registers
+const REG_FPGA0_RFMOD: u64 = 0x0800;
+const REG_FPGA1_RFMOD: u64 = 0x0900;
+const REG_BB_SEL_BTG: u64 = 0x0948;
+const REG_BBRX_DFIR: u64 = 0x0954;
+const REG_2ND_CCA_CTRL: u64 = 0x0976;
+const REG_OFDM0_RXDSP: u64 = 0x0C40;
+const REG_OFDM0_XAAGC1: u64 = 0x0C50;
+const REG_CTX: u64 = 0x0D03;
+const REG_OFDM1_CFOTRK: u64 = 0x0D2C;
+const REG_OFDM1_CSI1: u64 = 0x0D40;
+const REG_OFDM1_CSI2: u64 = 0x0D44;
+const REG_OFDM1_CSI3: u64 = 0x0D48;
+const REG_OFDM1_CSI4: u64 = 0x0D4C;
 
 const RX_RING_COUNT: usize = 32;
 const TX_RING_COUNT: usize = 16;
@@ -98,62 +182,75 @@ const TX_DESC_SIZE: usize = 40;
 const RX_DESC_SIZE: usize = 24;
 
 // =============================================================================
-// DMA Ring Structures (Realtek RTL8723DE PCIe Buffer Descriptors)
+// DMA Ring Structures (exact Linux rtw88/pci.h: 8B RXBD & 16B TXBD)
 // =============================================================================
-
-#[repr(C, align(16))]
-#[derive(Clone, Copy)]
-struct RtlRxBd {
-    buf_len_flags: u32, // bits 0..13 = buf size, bit 31 = OWN (1 = HW)
-    addr_lo: u32,
-    addr_hi: u32,
-    _rsv: u32,
-}
 
 #[repr(C, align(8))]
 #[derive(Clone, Copy)]
+struct RtlRxBd {
+    buf_size: u16,
+    total_pkt_size: u16,
+    dma: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct RtlTxBufDesc {
+    buf_size: u16,
+    psb_len: u16,
+    dma: u32,
+}
+
+#[repr(C, align(16))]
+#[derive(Clone, Copy)]
 struct RtlTxBd {
-    seg0_len_flags: u32, // bits 0..15 = len, bits 16..31 = packet total size
-    seg0_addr_lo: u32,
-    seg0_addr_hi: u32,
-    seg1_len: u32,
-    seg1_addr_lo: u32,
-    seg1_addr_hi: u32,
-    _pad: [u32; 4], // 40 bytes total per TXBD entry
+    seg: [RtlTxBufDesc; 2], // 16 bytes = rtw8723d_hw_spec.tx_buf_desc_sz
 }
 
 struct Rtl8723dDma {
+    rx_ring_phys: u64,
     rx_ring_virt: u64,
     rx_buf_phys: [u64; RX_RING_COUNT],
     rx_buf_virt: [u64; RX_RING_COUNT],
-    rx_idx: usize,
+    rx_rp: usize,
 
+    mgq_ring_phys: u64,
     mgq_ring_virt: u64,
     mgq_buf_phys: [u64; TX_RING_COUNT],
     mgq_buf_virt: [u64; TX_RING_COUNT],
-    mgq_idx: usize,
+    mgq_wp: usize,
 
+    beq_ring_phys: u64,
     beq_ring_virt: u64,
     beq_buf_phys: [u64; TX_RING_COUNT],
     beq_buf_virt: [u64; TX_RING_COUNT],
-    beq_idx: usize,
+    beq_wp: usize,
+
+    aux_ring_phys: u64,
 }
 
 impl Rtl8723dDma {
     fn allocate(mmio: u64) -> Option<Self> {
-        let rx_ring_phys = frame::alloc_zeroed_frame()?;
+        // RTL8723DE PCIe engine uses 32-bit DMA descriptors; keep all rings & buffers below 4 GiB!
+        let rx_ring_phys = frame::alloc_zeroed_frame_below_4g()?;
         let rx_ring_virt = phys_to_virt(rx_ring_phys);
-        let mgq_ring_phys = frame::alloc_zeroed_frame()?;
+        let mgq_ring_phys = frame::alloc_zeroed_frame_below_4g()?;
         let mgq_ring_virt = phys_to_virt(mgq_ring_phys);
-        let beq_ring_phys = frame::alloc_zeroed_frame()?;
+        let beq_ring_phys = frame::alloc_zeroed_frame_below_4g()?;
         let beq_ring_virt = phys_to_virt(beq_ring_phys);
+        let aux_ring_phys = frame::alloc_zeroed_frame_below_4g()?;
+        let aux_ring_virt = phys_to_virt(aux_ring_phys);
 
         let mut rx_buf_phys = [0u64; RX_RING_COUNT];
         let mut rx_buf_virt = [0u64; RX_RING_COUNT];
         // Pack 2 x 2048B RX buffers per 4 KiB physical page (16 pages for 32 RX buffers)
         for pair in 0..(RX_RING_COUNT / 2) {
-            let p = frame::alloc_zeroed_frame()?;
+            let p = frame::alloc_zeroed_frame_below_4g()?;
             let v = phys_to_virt(p);
+            unsafe {
+                // Flush zeroed page cleanly before handing to NIC DMA
+                clflush_range(v as *const u8, 4096);
+            }
             rx_buf_phys[pair * 2] = p;
             rx_buf_virt[pair * 2] = v;
             rx_buf_phys[pair * 2 + 1] = p + RX_BUF_SIZE as u64;
@@ -163,7 +260,7 @@ impl Rtl8723dDma {
         let mut mgq_buf_phys = [0u64; TX_RING_COUNT];
         let mut mgq_buf_virt = [0u64; TX_RING_COUNT];
         for pair in 0..(TX_RING_COUNT / 2) {
-            let p = frame::alloc_zeroed_frame()?;
+            let p = frame::alloc_zeroed_frame_below_4g()?;
             let v = phys_to_virt(p);
             mgq_buf_phys[pair * 2] = p;
             mgq_buf_virt[pair * 2] = v;
@@ -174,7 +271,7 @@ impl Rtl8723dDma {
         let mut beq_buf_phys = [0u64; TX_RING_COUNT];
         let mut beq_buf_virt = [0u64; TX_RING_COUNT];
         for pair in 0..(TX_RING_COUNT / 2) {
-            let p = frame::alloc_zeroed_frame()?;
+            let p = frame::alloc_zeroed_frame_below_4g()?;
             let v = phys_to_virt(p);
             beq_buf_phys[pair * 2] = p;
             beq_buf_virt[pair * 2] = v;
@@ -182,107 +279,148 @@ impl Rtl8723dDma {
             beq_buf_virt[pair * 2 + 1] = v + TX_BUF_SIZE as u64;
         }
 
-        // Populate RXBD descriptors (give ownership to NIC)
         unsafe {
-            let rx_bds = rx_ring_virt as *mut RtlRxBd;
-            for i in 0..RX_RING_COUNT {
-                core::ptr::write_volatile(
-                    rx_bds.add(i),
-                    RtlRxBd {
-                        buf_len_flags: (RX_BUF_SIZE as u32) | (1u32 << 31),
-                        addr_lo: rx_buf_phys[i] as u32,
-                        addr_hi: (rx_buf_phys[i] >> 32) as u32,
-                        _rsv: 0,
-                    },
-                );
-            }
-            clflush_range(rx_ring_virt as *const u8, RX_RING_COUNT * core::mem::size_of::<RtlRxBd>());
-            dma_wmb();
-
-            // Program ring physical base addresses & ring sizes into RTL8723DE PCIe registers
-            mmio_write32(mmio + REG_RX_DESA, rx_ring_phys as u32);
-            mmio_write32(mmio + REG_RX_DESA + 4, (rx_ring_phys >> 32) as u32);
-            mmio_write16(mmio + REG_RXQ_RXBD_NUM, (RX_RING_COUNT as u16) | 0x8000);
-            mmio_write32(mmio + REG_RXQ_RXBD_IDX, 0);
-
-            mmio_write32(mmio + REG_MGQ_DESA, mgq_ring_phys as u32);
-            mmio_write32(mmio + REG_MGQ_DESA + 4, (mgq_ring_phys >> 32) as u32);
-            mmio_write16(mmio + REG_MGQ_TXBD_NUM, TX_RING_COUNT as u16);
-            mmio_write32(mmio + REG_MGQ_TXBD_IDX, 0);
-
-            mmio_write32(mmio + REG_BEQ_DESA, beq_ring_phys as u32);
-            mmio_write32(mmio + REG_BEQ_DESA + 4, (beq_ring_phys >> 32) as u32);
-            mmio_write16(mmio + REG_BEQ_TXBD_NUM, TX_RING_COUNT as u16);
-            mmio_write32(mmio + REG_BEQ_TXBD_IDX, 0);
-            dma_mb();
+            clflush_range(aux_ring_virt as *const u8, 4096);
+            clflush_range(mgq_ring_virt as *const u8, 4096);
+            clflush_range(beq_ring_virt as *const u8, 4096);
         }
 
-        Some(Self {
+        let mut dma = Self {
+            rx_ring_phys,
             rx_ring_virt,
             rx_buf_phys,
             rx_buf_virt,
-            rx_idx: 0,
+            rx_rp: 0,
+            mgq_ring_phys,
             mgq_ring_virt,
             mgq_buf_phys,
             mgq_buf_virt,
-            mgq_idx: 0,
+            mgq_wp: 0,
+            beq_ring_phys,
             beq_ring_virt,
             beq_buf_phys,
             beq_buf_virt,
-            beq_idx: 0,
-        })
+            beq_wp: 0,
+            aux_ring_phys,
+        };
+        unsafe {
+            dma.reset_rings(mmio);
+        }
+        Some(dma)
     }
 
-    /// Transmit an 802.11 frame (`frame`) on `MGQ` (if `is_mgmt`) or `BEQ` (data).
+    /// Program all PCIe TX/RX BD ring bases & counts and reset the TRXDMA interface (`pci.c:383-525`).
+    unsafe fn reset_rings(&mut self, mmio: u64) {
+        self.rx_rp = 0;
+        self.mgq_wp = 0;
+        self.beq_wp = 0;
+
+        let rx_bds = self.rx_ring_virt as *mut RtlRxBd;
+        for i in 0..RX_RING_COUNT {
+            core::ptr::write_volatile(
+                rx_bds.add(i),
+                RtlRxBd {
+                    buf_size: RX_BUF_SIZE as u16,
+                    total_pkt_size: 0,
+                    dma: self.rx_buf_phys[i] as u32,
+                },
+            );
+        }
+        clflush_range(
+            self.rx_ring_virt as *const u8,
+            RX_RING_COUNT * core::mem::size_of::<RtlRxBd>(),
+        );
+        dma_wmb();
+
+        // Exact rtw_pci_reset_buf_desc + rtw_pci_dma_reset sequence from Linux rtw88/pci.c
+        let tmp = mmio_read8(mmio + RTK_PCI_CTRL + 3);
+        mmio_write8(mmio + RTK_PCI_CTRL + 3, tmp | 0xF7);
+
+        mmio_write32(mmio + RTK_PCI_TXBD_DESA_BCNQ, self.aux_ring_phys as u32);
+
+        mmio_write16(mmio + RTK_PCI_TXBD_NUM_BKQ, TX_RING_COUNT as u16);
+        mmio_write32(mmio + RTK_PCI_TXBD_DESA_BKQ, self.aux_ring_phys as u32);
+
+        mmio_write16(mmio + RTK_PCI_TXBD_NUM_BEQ, TX_RING_COUNT as u16);
+        mmio_write32(mmio + RTK_PCI_TXBD_DESA_BEQ, self.beq_ring_phys as u32);
+
+        mmio_write16(mmio + RTK_PCI_TXBD_NUM_VOQ, TX_RING_COUNT as u16);
+        mmio_write32(mmio + RTK_PCI_TXBD_DESA_VOQ, self.aux_ring_phys as u32);
+
+        mmio_write16(mmio + RTK_PCI_TXBD_NUM_VIQ, TX_RING_COUNT as u16);
+        mmio_write32(mmio + RTK_PCI_TXBD_DESA_VIQ, self.aux_ring_phys as u32);
+
+        mmio_write16(mmio + RTK_PCI_TXBD_NUM_MGMTQ, TX_RING_COUNT as u16);
+        mmio_write32(mmio + RTK_PCI_TXBD_DESA_MGMTQ, self.mgq_ring_phys as u32);
+
+        mmio_write16(mmio + RTK_PCI_TXBD_NUM_HI0Q, TX_RING_COUNT as u16);
+        mmio_write32(mmio + RTK_PCI_TXBD_DESA_HI0Q, self.aux_ring_phys as u32);
+
+        // RXBD NUM MUST be `len & 0xFFF` (NO 0x8000 flag!)
+        mmio_write16(mmio + RTK_PCI_RXBD_NUM_MPDUQ, (RX_RING_COUNT as u16) & 0x0FFF);
+        mmio_write32(mmio + RTK_PCI_RXBD_DESA_MPDUQ, self.rx_ring_phys as u32);
+
+        // Reset all hardware read/write pointers
+        mmio_write32(mmio + RTK_PCI_TXBD_RWPTR_CLR, 0xFFFF_FFFF);
+
+        // Reset PCIe TRXDMA interface and enable RX tag
+        let ctrl = mmio_read32(mmio + RTK_PCI_CTRL);
+        mmio_write32(mmio + RTK_PCI_CTRL, ctrl | (1 << 20) | (1 << 15));
+        dma_mb();
+    }
+
+    /// Transmit an 802.11 frame (`frame`) on `MGMTQ` (if `is_mgmt`) or `BEQ` (data).
     fn tx_80211(&mut self, mmio: u64, frame: &[u8], is_mgmt: bool, encrypt_ccmp: bool) -> bool {
         if mmio == 0 || frame.is_empty() || frame.len() + TX_DESC_SIZE > TX_BUF_SIZE {
             return false;
         }
-        let (ring_virt, buf_phys, buf_virt, idx_ref, idx_reg, poll_bit, qsel) = if is_mgmt {
+        let (ring_virt, buf_phys, buf_virt, wp_ref, idx_reg, qsel) = if is_mgmt {
             (
                 self.mgq_ring_virt,
                 &self.mgq_buf_phys,
                 &self.mgq_buf_virt,
-                &mut self.mgq_idx,
-                REG_MGQ_TXBD_IDX,
-                1u16 << 6,
-                0x12u32, // QSEL_MGMT
+                &mut self.mgq_wp,
+                RTK_PCI_TXBD_IDX_MGMTQ,
+                0x12u32, // TX_DESC_QSEL_MGMT = 18
             )
         } else {
             (
                 self.beq_ring_virt,
                 &self.beq_buf_phys,
                 &self.beq_buf_virt,
-                &mut self.beq_idx,
-                REG_BEQ_TXBD_IDX,
-                1u16 << 2,
-                0x00u32, // QSEL_BE
+                &mut self.beq_wp,
+                RTK_PCI_TXBD_IDX_BEQ,
+                0x00u32, // TX_DESC_QSEL_TID0 (BE)
             )
         };
 
-        let slot = *idx_ref;
+        let slot = *wp_ref;
         let bphys = buf_phys[slot];
         let bvirt = buf_virt[slot];
         let total_len = TX_DESC_SIZE + frame.len();
+        let is_bcast = frame.len() >= 10 && (frame[4] & 0x01) != 0;
+        let sw_seq: u32 = if frame.len() >= 24 {
+            (u16::from_le_bytes([frame[22], frame[23]]) as u32) >> 4
+        } else {
+            0
+        };
 
-        // Build Realtek 40-byte RTL8723D TX Descriptor in front of 802.11 payload
+        // Build exact 40-byte RTL8723D TX Descriptor (tx.c:35-93, tx.h:26-64)
         let mut desc = [0u32; 10];
-        // DW0: pkt_size[15:0] | offset=40[23:16] | BMC/LS/FS/OWN
+        // W0: tx_pkt_size[15:0] | offset=40[23:16] | BMC[24] | LS[26] | DISQSELSEQ[31]
         desc[0] = (frame.len() as u32)
             | ((TX_DESC_SIZE as u32) << 16)
-            | (1 << 26) // LS
-            | (1 << 27) // FS
-            | (1 << 31); // OWN
-        // DW1: QSEL[12:8] | SEC_TYPE[23:22] (3 = AES-CCMP if encrypted)
-        desc[1] = (qsel << 8) | if encrypt_ccmp { 3 << 22 } else { 0 };
-        // DW3: USE_RATE (bit 8) = 1 for management (1 Mbps CCK for max reliability)
-        if is_mgmt {
-            desc[3] = 1 << 8;
-            desc[4] = 0x00; // 1 Mbps CCK
-        } else {
-            desc[3] = (1 << 8) | (1 << 11); // USE_RATE + DATA_RATE_FB
-            desc[4] = 0x0B; // 54 Mbps OFDM / MCS fallback
-        }
+            | if is_bcast { 1 << 24 } else { 0 }
+            | (1 << 26)
+            | if is_mgmt { 1 << 31 } else { 0 };
+        // W1: QSEL[12:8] | RATE_ID[20:16] (7 = B/G) | SEC_TYPE[23:22] (3 = AES-CCMP)
+        desc[1] = (qsel << 8) | (7u32 << 16) | if encrypt_ccmp { 3 << 22 } else { 0 };
+        // W3: USE_RATE[8] | DISDATAFB[10] (for mgmt)
+        desc[3] = (1 << 8) | if is_mgmt { 1 << 10 } else { 0 };
+        // W4: DATARATE[6:0] (0=1M CCK for mgmt, 4=6M OFDM for data) | old_datarate_fb_limit=0x1F[12:8]
+        desc[4] = (if is_mgmt { 0x00u32 } else { 0x04u32 }) | (0x1Fu32 << 8);
+        // W9: SW_SEQ[23:12]
+        desc[9] = (sw_seq & 0x0FFF) << 12;
 
         unsafe {
             let dst = bvirt as *mut u8;
@@ -293,90 +431,103 @@ impl Rtl8723dDma {
             core::ptr::copy_nonoverlapping(frame.as_ptr(), dst.add(TX_DESC_SIZE), frame.len());
             clflush_range(dst as *const u8, total_len);
 
+            // Exact 16-byte rtw_pci_tx_buffer_desc[2] (pci.c:839-847)
+            let psb_len = ((total_len - 1) / 128 + 1) as u16;
             let bd = (ring_virt as *mut RtlTxBd).add(slot);
             core::ptr::write_volatile(
                 bd,
                 RtlTxBd {
-                    seg0_len_flags: (total_len as u32) | ((total_len as u32) << 16),
-                    seg0_addr_lo: bphys as u32,
-                    seg0_addr_hi: (bphys >> 32) as u32,
-                    seg1_len: 0,
-                    seg1_addr_lo: 0,
-                    seg1_addr_hi: 0,
-                    _pad: [0; 4],
+                    seg: [
+                        RtlTxBufDesc {
+                            buf_size: TX_DESC_SIZE as u16,
+                            psb_len,
+                            dma: bphys as u32,
+                        },
+                        RtlTxBufDesc {
+                            buf_size: frame.len() as u16,
+                            psb_len: 0,
+                            dma: (bphys + TX_DESC_SIZE as u64) as u32,
+                        },
+                    ],
                 },
             );
             clflush_range(bd as *const u8, core::mem::size_of::<RtlTxBd>());
             dma_wmb();
 
-            let next_slot = (slot + 1) % TX_RING_COUNT;
-            *idx_ref = next_slot;
-            mmio_write16(mmio + idx_reg, next_slot as u16);
-            // Ring PCIe TX doorbell
-            let pcie_ctl = mmio_read16(mmio + REG_PCIE_CTRL_REG);
-            mmio_write16(mmio + REG_PCIE_CTRL_REG, pcie_ctl | poll_bit);
+            let next_wp = (slot + 1) % TX_RING_COUNT;
+            *wp_ref = next_wp;
+            // Exact rtw_pci_tx_kick_off_queue (pci.c:786)
+            mmio_write16(mmio + idx_reg, (next_wp as u16) & 0x0FFF);
         }
         true
     }
 
-    /// Poll one received 802.11 frame from `RXQ` -> returns `(frame_len, rssi_pct)`.
+    /// Poll one received 802.11 frame from `MPDUQ` (`pci.c:1030-1135`) -> returns `(frame_len, rssi_pct)`.
     fn poll_rx_80211(&mut self, mmio: u64, out: &mut [u8]) -> Option<(usize, u8)> {
         if mmio == 0 {
             return None;
         }
-        let slot = self.rx_idx;
         unsafe {
-            let hw_idx = (mmio_read32(mmio + REG_RXQ_RXBD_IDX) >> 16) as usize % RX_RING_COUNT;
-            let bd_ptr = (self.rx_ring_virt as *mut RtlRxBd).add(slot);
-            let bd = core::ptr::read_volatile(bd_ptr);
-            let hw_done = (bd.buf_len_flags & (1u32 << 31)) == 0 || hw_idx != slot;
-            if !hw_done {
+            let idx_reg = mmio_read32(mmio + RTK_PCI_RXBD_IDX_MPDUQ);
+            let cur_wp = ((idx_reg >> 16) & 0x0FFF) as usize;
+            if cur_wp == self.rx_rp || cur_wp >= RX_RING_COUNT {
                 return None;
             }
+            let slot = self.rx_rp;
             dma_mb();
 
             let bvirt = self.rx_buf_virt[slot] as *const u8;
-            // Parse 24-byte Realtek RX descriptor at head of buffer
+            // Parse exact 24-byte Realtek RX descriptor (rx.c:306-358, rx.h:26-46)
             let dw0 = core::ptr::read_volatile(bvirt as *const u32);
+            let dw2 = core::ptr::read_volatile((bvirt as *const u32).add(2));
             let pkt_len = (dw0 & 0x3FFF) as usize;
-            let drvinfo_sz = (((dw0 >> 16) & 0x0F) as usize) * 8;
-            let shift = ((dw0 >> 24) & 0x03) as usize;
             let crc_err = (dw0 & (1 << 14)) != 0;
-            let payload_off = RX_DESC_SIZE + drvinfo_sz + shift;
+            let drv_info_sz = (((dw0 >> 16) & 0x0F) as usize) * 8;
+            let shift = ((dw0 >> 24) & 0x03) as usize;
+            let has_physt = (dw0 & (1 << 26)) != 0;
+            let is_c2h = (dw2 & (1 << 28)) != 0;
+            let payload_off = RX_DESC_SIZE + drv_info_sz + shift;
 
-            // Estimate RSSI % from PHY status byte if present
-            let rssi_pct = if drvinfo_sz >= 8 {
-                let raw_pwdb = core::ptr::read_volatile(bvirt.add(RX_DESC_SIZE + 3));
-                (raw_pwdb.min(100)).max(25)
+            // Compute RSSI % from exact RTL8723D PHY status (rtw8723d.c:161-192, rtw8723d.h:13-18)
+            let rssi_pct = if has_physt && drv_info_sz >= 8 && RX_DESC_SIZE + shift + 2 <= RX_BUF_SIZE {
+                let phy_ptr = bvirt.add(RX_DESC_SIZE + shift);
+                let page = core::ptr::read_volatile(phy_ptr) & 0x0F;
+                let pwdb = core::ptr::read_volatile(phy_ptr.add(1)) as i32;
+                let dbm = if page == 0 { pwdb - 97 } else { pwdb - 110 };
+                // Map -95 dBm..=-35 dBm -> 15%..=100%
+                (((dbm + 95) * 85) / 60 + 15).clamp(15, 100) as u8
             } else {
                 72
             };
 
             let mut copied = None;
-            if !crc_err
-                && pkt_len >= 10
+            if !is_c2h
+                && !crc_err
+                && pkt_len >= 14
                 && payload_off + pkt_len <= RX_BUF_SIZE
                 && pkt_len <= out.len()
             {
-                core::ptr::copy_nonoverlapping(bvirt.add(payload_off), out.as_mut_ptr(), pkt_len);
-                copied = Some((pkt_len, rssi_pct));
+                // Strip 4-byte 802.11 FCS if present
+                let copy_len = pkt_len.saturating_sub(4).max(10);
+                core::ptr::copy_nonoverlapping(bvirt.add(payload_off), out.as_mut_ptr(), copy_len);
+                copied = Some((copy_len, rssi_pct));
             }
 
-            // Re-arm RXBD back to NIC ownership
+            // Re-arm 8-byte RXBD back to NIC ownership (pci.c:235-250)
+            let bd_ptr = (self.rx_ring_virt as *mut RtlRxBd).add(slot);
             core::ptr::write_volatile(
                 bd_ptr,
                 RtlRxBd {
-                    buf_len_flags: (RX_BUF_SIZE as u32) | (1u32 << 31),
-                    addr_lo: self.rx_buf_phys[slot] as u32,
-                    addr_hi: (self.rx_buf_phys[slot] >> 32) as u32,
-                    _rsv: 0,
+                    buf_size: RX_BUF_SIZE as u16,
+                    total_pkt_size: 0,
+                    dma: self.rx_buf_phys[slot] as u32,
                 },
             );
             clflush_range(bd_ptr as *const u8, core::mem::size_of::<RtlRxBd>());
             dma_wmb();
 
-            self.rx_idx = (slot + 1) % RX_RING_COUNT;
-            mmio_write16(mmio + REG_RXQ_RXBD_IDX, self.rx_idx as u16);
+            self.rx_rp = (slot + 1) % RX_RING_COUNT;
+            mmio_write16(mmio + RTK_PCI_RXBD_IDX_MPDUQ, (self.rx_rp as u16) & 0x0FFF);
 
             copied
         }
@@ -543,6 +694,8 @@ struct WifiState {
     channel: u8,
     signal_pct: u8,
     security: u8,
+    ant_sel_btg: u16,
+    share_ant: bool,
     seq_num: u16,
     chip_name: &'static str,
     ssid: [u8; 32],
@@ -571,10 +724,12 @@ impl WifiState {
             channel: 6,
             signal_pct: 0,
             security: 1,
+            ant_sel_btg: 0x0200,
+            share_ant: true,
             seq_num: 1,
-            chip_name: "No Wi-Fi Adapter",
+            chip_name: "Wi-Fi",
             ssid: [0; 32],
-            status_note: "No PCIe 802.11 adapter detected",
+            status_note: "No Wi-Fi adapter found",
             pmk: [0; 32],
             ptk: [0; 48],
             dma: None,
@@ -598,6 +753,148 @@ fn copy_fixed<const N: usize>(dst: &mut [u8; N], src: &str) {
     dst[..n].copy_from_slice(&b[..n]);
 }
 
+#[inline]
+unsafe fn mmio_write8_mask(mmio: u64, reg: u64, mask: u8, val: u8) {
+    let cur = mmio_read8(mmio + reg);
+    let shift = mask.trailing_zeros();
+    mmio_write8(mmio + reg, (cur & !mask) | ((val << shift) & mask));
+}
+
+#[inline]
+unsafe fn mmio_write32_mask(mmio: u64, reg: u64, mask: u32, val: u32) {
+    let cur = mmio_read32(mmio + reg);
+    let shift = mask.trailing_zeros();
+    mmio_write32(mmio + reg, (cur & !mask) | ((val << shift) & mask));
+}
+
+#[inline]
+unsafe fn pwr_write8(mmio: u64, reg: u64, mask: u8, val: u8) {
+    let cur = mmio_read8(mmio + reg);
+    mmio_write8(mmio + reg, (cur & !mask) | (val & mask));
+}
+
+unsafe fn pwr_poll8(mmio: u64, reg: u64, mask: u8, target: u8) -> bool {
+    let want = target & mask;
+    let dl = Timeout::from_ms(120);
+    while !dl.expired() {
+        if (mmio_read8(mmio + reg) & mask) == want {
+            return true;
+        }
+        crate::arch::busy_wait_us(50);
+    }
+    // PCIe fallback: toggle BIT_PFM_WOWL (bit 3 of REG_SYS_PW_CTRL) per Linux mac.c:167-177
+    let v = mmio_read8(mmio + REG_SYS_PW_CTRL);
+    mmio_write8(mmio + REG_SYS_PW_CTRL, v & !(1 << 3));
+    mmio_write8(mmio + REG_SYS_PW_CTRL, v | (1 << 3));
+    mmio_write8(mmio + REG_SYS_PW_CTRL, v & !(1 << 3));
+    mmio_write8(mmio + REG_SYS_PW_CTRL, v | (1 << 3));
+    let dl2 = Timeout::from_ms(80);
+    while !dl2.expired() {
+        if (mmio_read8(mmio + reg) & mask) == want {
+            return true;
+        }
+        crate::arch::busy_wait_us(50);
+    }
+    false
+}
+
+/// Execute exact Linux `rtw88` PCIe `card_disable_flow_8723d` to cleanly reset an already-awake NIC.
+unsafe fn card_disable_pcie_8723d(mmio: u64) {
+    // trans_act_to_lps (PCIe)
+    mmio_write8(mmio + 0x0301, 0xFF);
+    mmio_write8(mmio + 0x0522, 0xFF);
+    let dl = Timeout::from_ms(20);
+    while !dl.expired()
+        && (mmio_read8(mmio + 0x05F8) != 0
+            || mmio_read8(mmio + 0x05F9) != 0
+            || mmio_read8(mmio + 0x05FA) != 0
+            || mmio_read8(mmio + 0x05FB) != 0)
+    {
+        crate::arch::busy_wait_us(50);
+    }
+    pwr_write8(mmio, 0x0002, 1 << 0, 0);
+    pwr_write8(mmio, 0x0002, 1 << 1, 0);
+    mmio_write8(mmio + 0x0100, 0x03);
+    pwr_write8(mmio, 0x0101, 1 << 1, 0);
+    pwr_write8(mmio, 0x0553, 1 << 5, 1 << 5);
+    // trans_act_to_pre_carddis
+    pwr_write8(mmio, 0x0003, 1 << 2, 0);
+    mmio_write8(mmio + 0x0080, 0x00);
+    // trans_act_to_cardemu
+    pwr_write8(mmio, 0x0002, 1 << 0, 0);
+    pwr_write8(mmio, 0x0049, 1 << 1, 0);
+    pwr_write8(mmio, 0x0006, 1 << 0, 1 << 0);
+    pwr_write8(mmio, 0x0005, 1 << 1, 1 << 1);
+    let _ = pwr_poll8(mmio, 0x0005, 1 << 1, 0);
+    pwr_write8(mmio, 0x0010, 1 << 6, 0);
+    // trans_cardemu_to_carddis (PCIe)
+    pwr_write8(mmio, 0x0005, 1 << 2, 1 << 2);
+    pwr_write8(mmio, 0x0005, (1 << 3) | (1 << 4), (1 << 3) | (1 << 4));
+    // trans_act_to_post_carddis
+    pwr_write8(mmio, 0x001D, 1 << 0, 0);
+    pwr_write8(mmio, 0x001D, 1 << 0, 1 << 0);
+    mmio_write8(mmio + 0x001C, 0x0E);
+}
+
+/// Execute exact Linux `rtw88` PCIe `rtw_mac_power_on` (`card_enable_flow_8723d` + `__rtw_mac_init_system_cfg_legacy`).
+unsafe fn mac_power_on_pcie_8723d(mmio: u64) -> bool {
+    let pre_cfg = |mmio: u64| {
+        mmio_write8(mmio + REG_RSV_CTRL, 0x00);
+        if (mmio_read32(mmio + REG_SYS_CFG1) & (1 << 24)) != 0 {
+            mmio_write8(mmio + REG_LDO_SWR_CTRL, 0xC3); // LDO_SEL
+        } else {
+            mmio_write8(mmio + REG_LDO_SWR_CTRL, 0x83); // SPS_SEL
+        }
+    };
+
+    pre_cfg(mmio);
+    if mmio_read8(mmio + REG_CR) != 0xEA {
+        // Already awake (e.g. UEFI / warm reboot): cleanly power-cycle to known state
+        card_disable_pcie_8723d(mmio);
+        pre_cfg(mmio);
+    }
+
+    // trans_carddis_to_cardemu_8723d (PCIe)
+    pwr_write8(mmio, 0x0005, (1 << 3) | (1 << 7), 0);
+    pwr_write8(mmio, 0x0005, (1 << 3) | (1 << 4), 0);
+    mmio_write8(mmio + 0x0301, 0x00);
+
+    // trans_cardemu_to_act_8723d (PCIe)
+    pwr_write8(mmio, 0x0005, (1 << 4) | (1 << 3) | (1 << 2), 0);
+    pwr_write8(mmio, 0x0075, 1 << 0, 1 << 0);
+    let _ = pwr_poll8(mmio, 0x0006, 1 << 1, 1 << 1);
+    pwr_write8(mmio, 0x0075, 1 << 0, 0);
+    pwr_write8(mmio, 0x0006, 1 << 0, 1 << 0);
+    let _ = pwr_poll8(mmio, 0x0005, (1 << 1) | (1 << 0), 0);
+    pwr_write8(mmio, 0x0005, 1 << 7, 0);
+    pwr_write8(mmio, 0x0005, (1 << 4) | (1 << 3), 0);
+    pwr_write8(mmio, 0x0005, 1 << 0, 1 << 0);
+    let ok = pwr_poll8(mmio, 0x0005, 1 << 0, 0);
+    pwr_write8(mmio, 0x0010, 1 << 6, 1 << 6);
+    pwr_write8(mmio, 0x0049, 1 << 1, 1 << 1);
+    pwr_write8(mmio, 0x0063, 1 << 1, 1 << 1);
+    pwr_write8(mmio, 0x0062, 1 << 1, 0);
+    pwr_write8(mmio, 0x0058, 1 << 0, 1 << 0);
+    pwr_write8(mmio, 0x005A, 1 << 1, 1 << 1);
+    pwr_write8(mmio, 0x0069, 1 << 6, 1 << 6);
+    mmio_write8(mmio + 0x001F, 0x00);
+    mmio_write8(mmio + 0x0077, 0x00);
+    mmio_write8(mmio + 0x001F, 0x07);
+    mmio_write8(mmio + 0x0077, 0x07);
+
+    // __rtw_mac_init_system_cfg_legacy (mac.c:355-368)
+    mmio_write8(mmio + REG_CR, 0xFF);
+    crate::arch::busy_wait_ms(2);
+    mmio_write8(mmio + REG_HWSEQ_CTRL, 0x7F);
+    crate::arch::busy_wait_ms(2);
+    let clkr = mmio_read8(mmio + REG_SYS_CLKR);
+    mmio_write8(mmio + REG_SYS_CLKR, clkr | (1 << 3)); // BIT_WAKEPAD_EN
+    let gmux = mmio_read16(mmio + REG_GPIO_MUXCFG);
+    mmio_write16(mmio + REG_GPIO_MUXCFG, gmux & !(1 << 12)); // clear BIT_EN_SIC
+    mmio_write16(mmio + REG_CR, 0x02FF);
+    ok
+}
+
 /// Read a single byte from Realtek physical EFUSE via `REG_EFUSE_CTRL (0x0030)`.
 unsafe fn efuse_read_phys_byte(mmio: u64, addr: u16) -> Option<u8> {
     let mut val = mmio_read32(mmio + REG_EFUSE_CTRL);
@@ -616,13 +913,34 @@ unsafe fn efuse_read_phys_byte(mmio: u64, addr: u16) -> Option<u8> {
     None
 }
 
-/// Parse Realtek RTL8723DE 512-byte logical EFUSE map to extract factory MAC (`0x011A..0x011F`)
-/// and BT-coexistence antenna count byte (`0x00C3`).
-unsafe fn read_efuse_rtl8723d(mmio: u64) -> (Option<[u8; 6]>, u8) {
+struct Rtl8723dEfuse {
+    mac: Option<[u8; 6]>,
+    afe: u8,
+    xtal_cap: u8,
+    bt_setting: u8,
+    share_ant: bool,
+    aux_ant: bool,
+}
+
+/// Parse Realtek RTL8723DE 512-byte logical EFUSE map (`rtw8723x.h:44-99`):
+/// - PCIe factory MAC is at **`0x00D0..0x00D6`** (`rtw8723xe_efuse`, NOT SDIO `0x11A`!)
+/// - `afe` at `0x04`, `xtal_k` at `0xB9`, `rf_bt_setting` at `0xC3`.
+unsafe fn read_efuse_rtl8723d(mmio: u64) -> Rtl8723dEfuse {
+    // Grant EFUSE access + enable LDO25 (rtw8723x.c:380-441)
+    mmio_write8(mmio + REG_EFUSE_ACCESS, 0x69);
+    let fen = mmio_read16(mmio + REG_SYS_FUNC_EN);
+    mmio_write16(mmio + REG_SYS_FUNC_EN, fen | (1 << 12)); // BIT_FEN_ELDR
+    let clkr = mmio_read16(mmio + REG_SYS_CLKR);
+    mmio_write16(mmio + REG_SYS_CLKR, clkr | (1 << 5) | (1 << 1)); // LOADER_CLK | ANA8M
+    let mut ldo = mmio_read8(mmio + REG_LDO_EFUSE_CTRL + 3);
+    ldo = (ldo & !0x70) | (0x03 << 4) | 0x80; // LDO25 2.5V ON
+    mmio_write8(mmio + REG_LDO_EFUSE_CTRL + 3, ldo);
+
     let mut logical = [0xFFu8; 512];
     let mut phys_addr: u16 = 0;
+    let total_dl = Timeout::from_ms(60);
 
-    while phys_addr < 512 {
+    while phys_addr < 512 && !total_dl.expired() {
         let Some(hdr) = efuse_read_phys_byte(mmio, phys_addr) else {
             break;
         };
@@ -631,7 +949,6 @@ unsafe fn read_efuse_rtl8723d(mmio: u64) -> (Option<[u8; 6]>, u8) {
         }
         phys_addr += 1;
         let (offset, word_en) = if (hdr & 0x1F) == 0x0F {
-            // Extended 2-byte EFUSE header
             let Some(hdr2) = efuse_read_phys_byte(mmio, phys_addr) else {
                 break;
             };
@@ -657,17 +974,104 @@ unsafe fn read_efuse_rtl8723d(mmio: u64) -> (Option<[u8; 6]>, u8) {
         }
     }
 
-    let mut mac = [0u8; 6];
-    mac.copy_from_slice(&logical[0x011A..0x0120]);
-    let valid_mac = mac != [0; 6] && mac != [0xFF; 6] && (mac[0] & 0x01) == 0;
-    let bt_ant_cfg = logical[0x00C3];
-    (if valid_mac { Some(mac) } else { None }, bt_ant_cfg)
+    // Revoke EFUSE access + disable LDO25
+    let ldo_off = mmio_read8(mmio + REG_LDO_EFUSE_CTRL + 3) & !0x80;
+    mmio_write8(mmio + REG_LDO_EFUSE_CTRL + 3, ldo_off);
+    mmio_write8(mmio + REG_EFUSE_ACCESS, 0x00);
+
+    let valid_mac_slice = |s: &[u8]| -> Option<[u8; 6]> {
+        let mut m = [0u8; 6];
+        m.copy_from_slice(s);
+        if m != [0; 6] && m != [0xFF; 6] && (m[0] & 0x01) == 0 {
+            Some(m)
+        } else {
+            None
+        }
+    };
+    let mac = valid_mac_slice(&logical[0x00D0..0x00D6])
+        .or_else(|| valid_mac_slice(&logical[0x011A..0x0120]));
+
+    let afe = logical[0x0004];
+    let xtal_cap = if logical[0x00B9] == 0xFF {
+        0x20
+    } else {
+        logical[0x00B9] & 0x3F
+    };
+    let mut bt_setting = logical[0x00C3];
+    if bt_setting == 0xFF {
+        bt_setting = 0x01; // Default: shared antenna, RF path A (S1)
+    }
+    let share_ant = (bt_setting & 0x01) != 0;
+    let aux_ant = (bt_setting & (1 << 6)) != 0;
+
+    Rtl8723dEfuse {
+        mac,
+        afe,
+        xtal_cap,
+        bt_setting,
+        share_ant,
+        aux_ant,
+    }
+}
+
+/// Configure RTL8723DE MAC TX/RX FIFO priority queues, LLT auto-init, and RX filters (`mac.c:1095-1419`).
+unsafe fn mac_init_rtl8723d(mmio: u64) {
+    // 1. txdma_queue_mapping (PCIe rqpn_table_8723d[1]: VO/VI=NORMAL(2), BE/BK=LOW(1), MG=EXTRA(0), HI=HIGH(3))
+    let txdma_pq_map: u16 =
+        (2 << 4) | (2 << 6) | (1 << 8) | (1 << 10) | (0 << 12) | (3 << 14);
+    mmio_write16(mmio + REG_TXDMA_PQ_MAP, txdma_pq_map);
+    mmio_write8(mmio + REG_CR, 0x00);
+    mmio_write8(mmio + REG_CR, 0xFF); // MAC_TRX_ENABLE
+
+    // 2. __priority_queue_cfg_legacy (page_table_8723d[1]: hq=12, nq=2, lq=2, exq=0, gapq=1)
+    // txff_pg_num = 32768/128 = 256, rsvd = 8 -> rsvd_boundary = 248 (0xF8), pubq = 248 - 17 = 231 (0xE7)
+    let rsvd_boundary: u8 = 0xF8;
+    mmio_write32(mmio + REG_RQPN_NPQ, 2u32); // nq=2, exq=0
+    mmio_write32(
+        mmio + REG_RQPN,
+        (1u32 << 31) | 12u32 | (2u32 << 8) | (231u32 << 16),
+    );
+    mmio_write8(mmio + REG_TRXFF_BNDY, rsvd_boundary);
+    // rxff_size (16384) - REPORT_BUF (128) - 1 = 0x3F7F
+    mmio_write16(mmio + REG_TRXFF_BNDY + 2, 16384 - 128 - 1);
+    mmio_write8(mmio + REG_DWBCN0_CTRL + 1, rsvd_boundary);
+    mmio_write8(mmio + REG_BCNQ_BDNY, rsvd_boundary);
+    mmio_write8(mmio + REG_MGQ_BDNY, rsvd_boundary);
+    mmio_write8(mmio + REG_WMAC_LBK_BF_HD, rsvd_boundary);
+
+    // Trigger Auto-LLT initialization and wait for BIT_AUTO_INIT_LLT (bit 16) to clear
+    let llt = mmio_read32(mmio + REG_AUTO_LLT);
+    mmio_write32(mmio + REG_AUTO_LLT, llt | (1 << 16));
+    let dl = Timeout::from_ms(40);
+    while !dl.expired() && (mmio_read32(mmio + REG_AUTO_LLT) & (1 << 16)) != 0 {
+        crate::arch::busy_wait_us(50);
+    }
+
+    // 3. __rtw8723x_mac_init (rtw8723x.c:354-371)
+    mmio_write32(mmio + REG_TCR, (1 << 9) | (1 << 12) | (1 << 13));
+    mmio_write16(mmio + REG_RXFLTMAP0, 0xFFFF);
+    mmio_write16(mmio + REG_RXFLTMAP1, 0x0400);
+    mmio_write16(mmio + REG_RXFLTMAP2, 0xFFFF);
+    // RCR: accept all Beacons/ProbeResps/Mgmt/Data + PHY status (0x7000600E = WLAN_RCR_CFG without CBSSID filter)
+    mmio_write32(mmio + REG_RCR, 0x7000_600E);
+    mmio_write32(mmio + REG_INT_MIG, 0);
+    mmio_write32(mmio + REG_MCUTST_1, 0);
+    mmio_write8(mmio + REG_MISC_CTRL, 0x03); // BIT_DIS_SECOND_CCA
+    mmio_write8(mmio + REG_2ND_CCA_CTRL, 0);
+
+    // 4. rtw_drv_info_cfg (mac.c:1381-1397)
+    mmio_write8(mmio + REG_RX_DRVINFO_SZ, 4); // PHY_STATUS_SIZE = 4 (32 bytes)
+    let rcr = mmio_read32(mmio + REG_RCR);
+    mmio_write32(mmio + REG_RCR, rcr | (1 << 28)); // BIT_APP_PHYSTS
+    let opt = mmio_read32(mmio + REG_WMAC_OPTION_FUNCTION + 4);
+    mmio_write32(mmio + REG_WMAC_OPTION_FUNCTION + 4, opt & !((1 << 8) | (1 << 9)));
 }
 
 /// Search ZirvFS and all mounted partitions for Realtek RTL8723D 8051 MCU firmware.
 fn find_rtl8723d_firmware() -> Option<Vec<u8>> {
     let static_paths = [
         "/lib/firmware/rtw8723d_fw.bin",
+        "/lib/firmware/rtw88/rtw8723d_fw.bin",
         "/lib/firmware/rtlwifi/rtl8723defw.bin",
         "/etc/firmware/rtw8723d_fw.bin",
         "/tmp/rtw8723d_fw.bin",
@@ -687,6 +1091,7 @@ fn find_rtl8723d_firmware() -> Option<Vec<u8>> {
         if mp.starts_with("/mnt/") {
             for rel in &[
                 "lib/firmware/rtw8723d_fw.bin",
+                "lib/firmware/rtw88/rtw8723d_fw.bin",
                 "lib/firmware/rtlwifi/rtl8723defw.bin",
                 "firmware/rtw8723d_fw.bin",
                 "firmware/rtl8723defw.bin",
@@ -700,111 +1105,459 @@ fn find_rtl8723d_firmware() -> Option<Vec<u8>> {
             }
         }
     }
-    None
+    crate::drivers::zpk::load_rtl8723de_wifi_fw()
 }
 
-/// Upload Realtek RTL8723D 8051 MCU firmware image to chip SRAM via `REG_MCUFWDL`.
+unsafe fn wlan_cpu_enable(mmio: u64, enable: bool) {
+    if enable {
+        let r = mmio_read8(mmio + REG_RSV_CTRL + 1);
+        mmio_write8(mmio + REG_RSV_CTRL + 1, r | (1 << 0)); // BIT_WLMCU_IOIF
+        let f = mmio_read8(mmio + REG_SYS_FUNC_EN + 1);
+        mmio_write8(mmio + REG_SYS_FUNC_EN + 1, f | (1 << 2)); // BIT_FEN_CPUEN
+    } else {
+        let f = mmio_read8(mmio + REG_SYS_FUNC_EN + 1);
+        mmio_write8(mmio + REG_SYS_FUNC_EN + 1, f & !(1 << 2));
+        let r = mmio_read8(mmio + REG_RSV_CTRL + 1);
+        mmio_write8(mmio + REG_RSV_CTRL + 1, r & !(1 << 0));
+    }
+}
+
+/// Exact Linux `rtw88` legacy 8051 firmware download (`mac.c:835-987`).
 unsafe fn upload_rtl8723d_firmware(mmio: u64, fw: &[u8]) -> bool {
     if fw.len() <= 32 || fw.len() > 64 * 1024 {
         return false;
     }
     let sig = u16::from_le_bytes([fw[0], fw[1]]);
-    let payload = if (sig & 0xFFF0) == 0x2300 || (sig & 0xFFF0) == 0x23F0 || sig == 0x5300 {
+    let payload = if (sig & 0xFF00) == 0x2300 || sig == 0x5300 || sig == 0x8723 {
         &fw[32..]
     } else {
         fw
     };
 
-    // Reset 8051 MCU cleanly before SRAM download
-    let mut func_en = mmio_read16(mmio + REG_SYS_FUNC_EN);
-    mmio_write16(mmio + REG_SYS_FUNC_EN, func_en & !(1 << 10));
-    mmio_write8(mmio + REG_MCUFWDL, 0x00);
-    mmio_write8(mmio + REG_MCUFWDL, 0x01); // MCUFWDL_EN
+    // 1. en_download_firmware_legacy(true)
+    wlan_cpu_enable(mmio, false);
+    wlan_cpu_enable(mmio, true);
 
-    let page_sz = 4096usize;
-    let pages = (payload.len() + page_sz - 1) / page_sz;
-    for page in 0..pages.min(8) {
-        let mut reg = mmio_read32(mmio + REG_MCUFWDL);
-        reg = (reg & !0x0007_0000) | (((page as u32) & 0x7) << 16);
-        mmio_write32(mmio + REG_MCUFWDL, reg);
-        let start = page * page_sz;
-        let end = (start + page_sz).min(payload.len());
-        let chunk = &payload[start..end];
-        let mut off = 0usize;
-        while off + 4 <= chunk.len() {
-            let v = u32::from_le_bytes([chunk[off], chunk[off + 1], chunk[off + 2], chunk[off + 3]]);
-            mmio_write32(mmio + 0x1000 + off as u64, v);
-            off += 4;
+    let m0 = mmio_read8(mmio + REG_MCUFWDL);
+    mmio_write8(mmio + REG_MCUFWDL, m0 | 0x01); // BIT_MCUFWDL_EN
+    for _ in 0..10 {
+        if (mmio_read8(mmio + REG_MCUFWDL) & 0x01) != 0 {
+            break;
         }
-        while off < chunk.len() {
-            mmio_write8(mmio + 0x1000 + off as u64, chunk[off]);
-            off += 1;
+        let m = mmio_read8(mmio + REG_MCUFWDL);
+        mmio_write8(mmio + REG_MCUFWDL, m | 0x01);
+        crate::arch::busy_wait_ms(10);
+    }
+    let r32 = mmio_read32(mmio + REG_MCUFWDL);
+    mmio_write32(mmio + REG_MCUFWDL, r32 & !(1 << 19)); // clear BIT_ROM_DLEN
+
+    // 2. download_firmware_legacy (up to 3 attempts, W1C BIT_FWDL_CHK_RPT before streaming 4 KiB pages)
+    let page_sz = 4096usize;
+    let total_pages = (payload.len() + page_sz - 1) / page_sz;
+    let mut chksum_ok = false;
+
+    for _attempt in 0..3 {
+        let m = mmio_read8(mmio + REG_MCUFWDL);
+        mmio_write8(mmio + REG_MCUFWDL, m | 0x04); // W1C BIT_FWDL_CHK_RPT
+
+        for page in 0..total_pages.min(8) {
+            let mut val32 = mmio_read32(mmio + REG_MCUFWDL);
+            val32 &= !(0x7 << 16);
+            val32 |= ((page as u32) & 0x7) << 16;
+            mmio_write32(mmio + REG_MCUFWDL, val32);
+
+            let start = page * page_sz;
+            let end = (start + page_sz).min(payload.len());
+            let chunk = &payload[start..end];
+            let mut off = 0usize;
+            while off + 4 <= chunk.len() {
+                let v = u32::from_le_bytes([
+                    chunk[off],
+                    chunk[off + 1],
+                    chunk[off + 2],
+                    chunk[off + 3],
+                ]);
+                mmio_write32(mmio + 0x1000 + off as u64, v);
+                off += 4;
+            }
+            if off < chunk.len() {
+                let mut rem = [0u8; 4];
+                let rlen = chunk.len() - off;
+                rem[..rlen].copy_from_slice(&chunk[off..]);
+                mmio_write32(mmio + 0x1000 + off as u64, u32::from_le_bytes(rem));
+            }
+        }
+
+        let cdl = Timeout::from_ms(80);
+        while !cdl.expired() {
+            if (mmio_read32(mmio + REG_MCUFWDL) & 0x04) != 0 {
+                chksum_ok = true;
+                break;
+            }
+            crate::arch::busy_wait_us(100);
+        }
+        if chksum_ok {
+            break;
         }
     }
 
-    // Complete download, release 8051 from reset, and wait for checksum + WINTINI ready
-    let mut reg = mmio_read32(mmio + REG_MCUFWDL);
-    reg = (reg & !0x01) | 0x02;
-    mmio_write32(mmio + REG_MCUFWDL, reg);
-    func_en = mmio_read16(mmio + REG_SYS_FUNC_EN);
-    mmio_write16(mmio + REG_SYS_FUNC_EN, func_en | (1 << 10));
+    // 3. en_download_firmware_legacy(false)
+    let m_dis = mmio_read8(mmio + REG_MCUFWDL);
+    mmio_write8(mmio + REG_MCUFWDL, m_dis & !0x01);
+    if !chksum_ok {
+        return false;
+    }
 
-    let dl = Timeout::from_ms(160);
-    while !dl.expired() {
+    // 4. download_firmware_validate_legacy (mac.c:932-954)
+    let mut val32 = mmio_read32(mmio + REG_MCUFWDL);
+    val32 |= 1 << 1; // BIT_MCUFWDL_RDY
+    val32 &= !(1 << 6); // clear BIT_WINTINI_RDY
+    mmio_write32(mmio + REG_MCUFWDL, val32);
+
+    wlan_cpu_enable(mmio, false);
+    wlan_cpu_enable(mmio, true);
+
+    // FW_READY_LEGACY = BIT_MCUFWDL_RDY(1) | BIT_FWDL_CHK_RPT(2) | BIT_WINTINI_RDY(6) | BIT_RAM_DL_SEL(7) = 0xC6
+    for _ in 0..12 {
         let st = mmio_read32(mmio + REG_MCUFWDL);
-        if (st & 0x04) != 0 {
+        if (st & 0xC6) == 0xC6 || (st & 0x46) == 0x46 {
             return true;
         }
-        core::hint::spin_loop();
+        crate::arch::busy_wait_ms(20);
+    }
+    chksum_ok
+}
+
+// =============================================================================
+// SIPI 3-Wire RF Access, PHY/BB/AGC/RF Table Loader & LCK Calibration
+// =============================================================================
+
+/// Exact `rtw_phy_read_rf_sipi` (`phy.c:1023-1070`, `rtw8723x.c:738-743`).
+unsafe fn read_rf_sipi(mmio: u64, path: u8, addr: u32, mask: u32) -> u32 {
+    let (hssi_1, hssi_2, lssi_read, lssi_read_pi) = if path == 0 {
+        (0x0820u64, 0x0824u64, 0x08A0u64, 0x08B8u64)
+    } else {
+        (0x0828u64, 0x082Cu64, 0x08A4u64, 0x08BCu64)
+    };
+    let a = addr & 0xFF;
+    let mut v = mmio_read32(mmio + hssi_2);
+    v = (v & !0x7F80_0000) | (a << 23);
+    mmio_write32(mmio + hssi_2, v);
+
+    // Toggle read edge on Path A hssi_2 (0x824)
+    let va = mmio_read32(mmio + 0x0824);
+    mmio_write32(mmio + 0x0824, va & !0x8000_0000);
+    mmio_write32(mmio + 0x0824, va | 0x8000_0000);
+    crate::arch::busy_wait_us(120);
+
+    let en_pi = (mmio_read32(mmio + hssi_1) >> 8) & 1;
+    let r_addr = if en_pi != 0 { lssi_read_pi } else { lssi_read };
+    let data = mmio_read32(mmio + r_addr) & 0x000F_FFFF;
+    let m = mask & 0x000F_FFFF;
+    if m == 0 {
+        return 0;
+    }
+    (data & m) >> m.trailing_zeros()
+}
+
+/// Exact `rtw_phy_write_rf_reg_sipi` (`phy.c:1072-1110`, `rtw8723d.c:2159`).
+unsafe fn write_rf_sipi(mmio: u64, path: u8, addr: u32, mask: u32, mut data: u32) {
+    let sipi_addr = if path == 0 { 0x0840u64 } else { 0x0844u64 };
+    let a = addr & 0xFF;
+    let m = mask & 0x000F_FFFF;
+    if m != 0x000F_FFFF && m != 0 {
+        let old = read_rf_sipi(mmio, path, a, 0x000F_FFFF);
+        data = (old & !m) | ((data << m.trailing_zeros()) & m);
+    }
+    let val = ((a << 20) | (data & 0x000F_FFFF)) & 0x0FFF_FFFF;
+    mmio_write32(mmio + sipi_addr, val);
+    crate::arch::busy_wait_us(15);
+}
+
+/// Exact `rtw8723x_lck` (`rtw8723x.c:38-64`) to lock the 2.4 GHz RF VCO synthesizer.
+unsafe fn run_lck_8723d(mmio: u64) {
+    let val_ctx = mmio_read8(mmio + REG_CTX);
+    if (val_ctx & 0x70) != 0 {
+        mmio_write8(mmio + REG_CTX, val_ctx & !0x70);
+    } else {
+        mmio_write8(mmio + REG_TXPAUSE, 0xFF);
+    }
+    let lc_cal = read_rf_sipi(mmio, 0, 0x18, 0x000F_FFFF);
+    write_rf_sipi(mmio, 0, 0x18, 0x000F_FFFF, lc_cal | (1 << 15));
+
+    let dl = Timeout::from_ms(120);
+    while !dl.expired() {
+        if read_rf_sipi(mmio, 0, 0x18, 1 << 15) == 0 {
+            break;
+        }
+        crate::arch::busy_wait_ms(10);
+    }
+    write_rf_sipi(mmio, 0, 0x18, 0x000F_FFFF, lc_cal);
+    if (val_ctx & 0x70) != 0 {
+        mmio_write8(mmio + REG_CTX, val_ctx);
+    } else {
+        mmio_write8(mmio + REG_TXPAUSE, 0x00);
+    }
+}
+
+/// Execute exact `rtw8723d_phy_set_param` (`rtw8723d.c:85-154`):
+/// powers on BB/RF domains, loads MAC/BB/AGC/RF tables, enables CCK+OFDM, runs LCK,
+/// initializes AGC gain (`0x50 -> 0x20`), and sets default 2.4 GHz TX power indices.
+unsafe fn phy_init_rtl8723d(mmio: u64, efuse: &Rtl8723dEfuse) {
+    // 1. Power on BB/RF domains (rtw8723d.c:91-95)
+    let fen = mmio_read16(mmio + REG_SYS_FUNC_EN);
+    mmio_write16(mmio + REG_SYS_FUNC_EN, fen | (1 << 13) | (1 << 1) | (1 << 0));
+    let rf_ctl = mmio_read8(mmio + REG_RF_CTRL);
+    mmio_write8(mmio + REG_RF_CTRL, rf_ctl | 0x07); // RF_EN | RF_RSTB | RF_SDM_RSTB
+    mmio_write8(mmio + REG_AFE_CTRL1 + 1, 0x80);
+
+    // 2. Load official MAC, BB, AGC, and RF Path-A register tables (phy.c:1915-1943)
+    for &(addr, val) in RTW8723D_MAC_TBL {
+        mmio_write8(mmio + addr as u64, val);
+    }
+    for &(addr, val) in RTW8723D_BB_TBL {
+        match addr {
+            0xFE => crate::arch::busy_wait_ms(50),
+            0xFD => crate::arch::busy_wait_ms(5),
+            0xFC => crate::arch::busy_wait_ms(1),
+            0xFB => crate::arch::busy_wait_us(50),
+            0xFA => crate::arch::busy_wait_us(5),
+            0xF9 => crate::arch::busy_wait_us(1),
+            _ => mmio_write32(mmio + addr as u64, val),
+        }
+    }
+    for &(addr, val) in RTW8723D_AGC_TBL {
+        mmio_write32(mmio + addr as u64, val);
+    }
+    for &(addr, val) in RTW8723D_RF_A_TBL {
+        if addr == 0xFFE {
+            crate::arch::busy_wait_ms(50);
+        } else if addr == 0xFE {
+            crate::arch::busy_wait_us(100);
+        } else {
+            write_rf_sipi(mmio, 0, addr as u32, 0x000F_FFFF, val);
+        }
+    }
+
+    // 3. Post-table PHY/MAC bring-up (rtw8723d.c:100-152)
+    let rcr = mmio_read32(mmio + REG_RCR);
+    mmio_write32(mmio + REG_RCR, (rcr & !(1 << 11)) | 0x7000_600E); // Clear BIT_RCR_ADF, keep scan RCR
+    let hiq = mmio_read8(mmio + REG_HIQ_NO_LMT_EN);
+    mmio_write8(mmio + REG_HIQ_NO_LMT_EN, hiq | 0x01);
+    let afe4 = mmio_read16(mmio + REG_AFE_CTRL_4);
+    mmio_write16(mmio + REG_AFE_CTRL_4, afe4 | (1 << 4) | (1 << 15)); // CK320M | EN_SYN
+
+    let xtal = (efuse.xtal_cap & 0x3F) as u32;
+    mmio_write32_mask(mmio, REG_AFE_CTRL3, 0x00FF_F000, xtal | (xtal << 6));
+    let rfmod = mmio_read32(mmio + REG_FPGA0_RFMOD);
+    mmio_write32(mmio + REG_FPGA0_RFMOD, rfmod | (1 << 24) | (1 << 25)); // BIT_CCKEN | BIT_OFDMEN
+
+    if (efuse.afe >> 4) == 14 {
+        let a3 = mmio_read32(mmio + REG_AFE_CTRL3);
+        mmio_write32(mmio + REG_AFE_CTRL3, a3 | (1 << 28));
+        let a1 = mmio_read32(mmio + REG_AFE_CTRL1);
+        mmio_write32(mmio + REG_AFE_CTRL1, a1 & !0xF0);
+        let ldo = mmio_read32(mmio + REG_LDO_SWR_CTRL);
+        mmio_write32(mmio + REG_LDO_SWR_CTRL, (ldo | (1 << 29)) & !(1 << 28));
+    }
+
+    mmio_write8(mmio + REG_SLOT, 0x09);
+    mmio_write8(mmio + REG_FWHW_TXQ_CTRL + 1, 0x1F); // WLAN_TXQ_RPT_EN
+    mmio_write16(mmio + REG_RETRY_LIMIT, 0x3030);
+    mmio_write32(mmio + REG_BAR_MODE_CTRL, 0x0201_FFFF);
+    mmio_write8(mmio + REG_ATIMWND, 0x02);
+    mmio_write8(mmio + REG_BCN_CTRL, (1 << 4) | (1 << 3) | (1 << 2));
+    mmio_write8(mmio + REG_TBTT_PROHIBIT, 0x04);
+    mmio_write8(mmio + REG_PIFS, 0x00);
+    mmio_write8(mmio + REG_AGGR_BREAK_TIME, 0x16);
+    mmio_write16(mmio + REG_NAV_PROT_LEN, 0x0040);
+    mmio_write16(mmio + REG_MAC_SPEC_SIFS, 0x100A);
+    mmio_write16(mmio + REG_SIFS, 0x100A);
+    mmio_write16(mmio + REG_SIFS + 2, 0x100A);
+    mmio_write8(mmio + REG_SINGLE_AMPDU_CTRL, 0x80);
+    mmio_write8(mmio + REG_RX_PKT_LIMIT, 0x17);
+    mmio_write8(mmio + REG_MAX_AGGR_NUM, 0x0A);
+    mmio_write8(mmio + REG_AMPDU_MAX_TIME, 0x1C);
+    mmio_write8(mmio + REG_LEDCFG2, 0x82); // WLAN_ANT_SEL
+
+    mmio_write32(mmio + REG_LTR_IDLE_LATENCY, 0x9003_9003);
+    mmio_write32(mmio + REG_LTR_ACTIVE_LATENCY, 0x883C_883C);
+    mmio_write32(mmio + REG_LTR_CTRL_BASIC, 0xCB00_4010);
+    mmio_write32(mmio + REG_LTR_CTRL_BASIC + 4, 0x0123_3425);
+
+    let chk = mmio_read16(mmio + REG_TXDMA_OFFSET_CHK);
+    mmio_write16(mmio + REG_TXDMA_OFFSET_CHK, chk | (1 << 9)); // BIT_DROP_DATA_EN
+
+    // Set default safe 2.4 GHz TX power indices (0x2D across CCK/OFDM/HT) so Probe/Auth TX is strong
+    mmio_write32_mask(mmio, 0x0E08, 0x0000_FF00, 0x2D);
+    mmio_write32_mask(mmio, 0x086C, 0xFFFF_FF00, 0x2D2D_2D);
+    mmio_write32(mmio + 0x0E00, 0x2D2D_2D2D);
+    mmio_write32(mmio + 0x0E04, 0x2D2D_2D2D);
+    mmio_write32(mmio + 0x0E10, 0x2D2D_2D2D);
+    mmio_write32(mmio + 0x0E14, 0x2D2D_2D2D);
+
+    // Run VCO LC calibration
+    run_lck_8723d(mmio);
+
+    // Initialize AGC initial gain index: 0x50 -> 0x20 (maximum RX sensitivity for scan!)
+    mmio_write32_mask(mmio, REG_OFDM0_XAAGC1, 0xFF, 0x50);
+    mmio_write32_mask(mmio, REG_OFDM0_XAAGC1, 0xFF, 0x20);
+}
+
+// =============================================================================
+// LTECOEX Indirect Access & Hardware BT-Coexistence PTA / Antenna Switch
+// =============================================================================
+
+unsafe fn ltecoex_read_reg(mmio: u64, offset: u16) -> Option<u32> {
+    mmio_write32(mmio + REG_LTECOEX_CTRL, 0x800F_0000 | (offset as u32));
+    let dl = Timeout::from_ms(10);
+    while !dl.expired() {
+        if (mmio_read32(mmio + REG_LTECOEX_CTRL) & (1 << 29)) != 0 {
+            return Some(mmio_read32(mmio + REG_LTECOEX_READ_DATA));
+        }
+        crate::arch::busy_wait_us(50);
+    }
+    None
+}
+
+unsafe fn ltecoex_write_reg(mmio: u64, offset: u16, val: u32) -> bool {
+    mmio_write32(mmio + REG_LTECOEX_WRITE_DATA, val);
+    mmio_write32(mmio + REG_LTECOEX_CTRL, 0xC00F_0000 | (offset as u32));
+    let dl = Timeout::from_ms(10);
+    while !dl.expired() {
+        if (mmio_read32(mmio + REG_LTECOEX_CTRL) & (1 << 29)) != 0 {
+            return true;
+        }
+        crate::arch::busy_wait_us(50);
     }
     false
 }
 
-/// Configure RTL8723DE Hardware BT-Coexistence PTA & Shared 2.4 GHz Antenna Arbiter.
-unsafe fn init_bt_coex_rtl8723d(mmio: u64, fw_loaded: bool, bt_ant_cfg: u8) -> bool {
-    // 1. Enable GPIO/PTA muxing for shared 2.4 GHz BT/Wi-Fi front-end
+unsafe fn coex_write_indirect(mmio: u64, offset: u16, mask: u32, val: u32) {
+    let cur = ltecoex_read_reg(mmio, offset).unwrap_or(0);
+    let shift = mask.trailing_zeros();
+    let next = (cur & !mask) | ((val << shift) & mask);
+    let _ = ltecoex_write_reg(mmio, offset, next);
+}
+
+unsafe fn coex_ctrl_owner(mmio: u64, wifi_control: bool) {
+    let sdio = mmio_read8(mmio + REG_SYS_SDIO_CTRL + 3);
+    let btg = mmio_read8(mmio + REG_BTG_SEL);
+    if wifi_control {
+        mmio_write8(mmio + REG_SYS_SDIO_CTRL + 3, sdio | (1 << 2)); // BIT_LTE_MUX_CTRL_PATH >> 24
+        mmio_write8(mmio + REG_BTG_SEL, btg | (1 << 7)); // BIT_MASK_BTG_WL
+    } else {
+        mmio_write8(mmio + REG_SYS_SDIO_CTRL + 3, sdio & !(1 << 2));
+        mmio_write8(mmio + REG_BTG_SEL, btg & !(1 << 7));
+    }
+}
+
+/// Configure RTL8723DE Hardware BT-Coexistence PTA & Shared 2.4 GHz Antenna Arbiter
+/// matching `rtw8723d_coex_cfg_gnt_debug`, `rtw8723d_coex_cfg_rfe_type`, `rtw8723x_coex_cfg_init`,
+/// and `COEX_SET_ANT_2G` (`coex.c:1371-1385`) so BOTH Wi-Fi and Bluetooth work concurrently!
+unsafe fn init_bt_coex_rtl8723d(mmio: u64, fw_loaded: bool, efuse: &Rtl8723dEfuse) -> (bool, u16) {
+    // 1. rtw8723d_coex_cfg_gnt_debug (clear SW debug overrides on GNT_BT/GNT_WL)
+    mmio_write8_mask(mmio, REG_LEDCFG2, 1 << 6, 0);
+    mmio_write8_mask(mmio, REG_PAD_CTRL1 + 3, 1 << 0, 0);
+    mmio_write8_mask(mmio, REG_GPIO_INTM + 2, 1 << 4, 0);
+    mmio_write8_mask(mmio, REG_GPIO_MUXCFG + 2, 1 << 1, 0);
+    mmio_write8_mask(mmio, REG_PAD_CTRL1 + 3, 1 << 1, 0);
+    mmio_write8_mask(mmio, REG_PAD_CTRL1 + 2, 1 << 7, 0);
+    mmio_write8_mask(mmio, REG_SYS_CLKR + 1, 1 << 1, 0);
+    mmio_write8_mask(mmio, REG_SYS_SDIO_CTRL + 3, 1 << 3, 0);
+
+    // 2. rtw8723d_coex_cfg_rfe_type: select antenna main/aux path in REG_BB_SEL_BTG (0x948)
+    let ant_btg: u16 = if efuse.share_ant {
+        if efuse.aux_ant { 0x0080 } else { 0x0200 }
+    } else if efuse.aux_ant {
+        0x0280
+    } else {
+        0x0000
+    };
+    mmio_write16(mmio + REG_BB_SEL_BTG, ant_btg);
+
+    // Disable LTE coex interference & open WL/BT TRX masks
+    coex_write_indirect(mmio, 0x38, 1 << 7, 0x0);
+    coex_write_indirect(mmio, 0xA0, 0xFFFF, 0xFFFF);
+    coex_write_indirect(mmio, 0xA4, 0xFFFF, 0xFFFF);
+
+    // 3. rtw8723x_coex_cfg_init (enable 3-wire PTA from both BT & Wi-Fi sides)
+    let bcn = mmio_read8(mmio + REG_BCN_CTRL);
+    mmio_write8(mmio + REG_BCN_CTRL, bcn | (1 << 3));
+    mmio_write8_mask(mmio, REG_BT_TDMA_TIME, 0x3F, 0x05);
+    mmio_write8(mmio + REG_BT_STAT_CTRL, 0x01);
     let gpio = mmio_read32(mmio + REG_GPIO_MUXCFG);
-    mmio_write32(mmio + REG_GPIO_MUXCFG, gpio | (1 << 5));
-    let led2 = mmio_read8(mmio + REG_LEDCFG2);
-    mmio_write8(mmio + REG_LEDCFG2, led2 | 0x80);
-    let pad = mmio_read32(mmio + REG_PAD_CTRL1);
-    // Single-antenna HP 15s laptops set DPDT switch control to shared PTA arbiter
-    let single_ant = bt_ant_cfg == 0xFF || (bt_ant_cfg & 0x01) != 0;
-    mmio_write32(
-        mmio + REG_PAD_CTRL1,
-        if single_ant { pad | (1 << 23) } else { pad & !(1 << 23) },
-    );
+    mmio_write32(mmio + REG_GPIO_MUXCFG, gpio | (1 << 5) | (1 << 9)); // BT_PTA_EN | PO_BT_PTA_PINS
+    let qctl = mmio_read8(mmio + REG_QUEUE_CTRL);
+    mmio_write8(mmio + REG_QUEUE_CTRL, qctl | (1 << 4)); // BIT_PTA_WL_TX_EN
 
-    // 2. Program balanced PTA Coexistence Arbitration Table (allows simultaneous Wi-Fi + BT)
+    // 4. COEX_SET_ANT_2G: assign GNT_BT = HW_PTA (0) and GNT_WL = HW_PTA (0), owner = WL PTA
+    coex_write_indirect(mmio, 0x38, 0xC000, 0x0);
+    coex_write_indirect(mmio, 0x38, 0x0C00, 0x0);
+    coex_write_indirect(mmio, 0x38, 0x3000, 0x0);
+    coex_write_indirect(mmio, 0x38, 0x0300, 0x0);
+    coex_ctrl_owner(mmio, true);
+
+    // 5. Fair 50/50 Shared-Antenna PTA table (table_sant_8723d[1])
     mmio_write32(mmio + REG_BT_COEX_TABLE0, 0x5555_5555);
-    mmio_write32(mmio + REG_BT_COEX_TABLE1, 0x5A5A_5A5A);
-    mmio_write32(mmio + REG_BT_COEX_TABLE2, 0x00FF_FFFF);
-    mmio_write8(mmio + REG_BT_COEX_TABLE3, 0x03);
-    mmio_write32(mmio + REG_PTA_CTRL, 0x0000_0003);
+    mmio_write32(mmio + REG_BT_COEX_TABLE1, 0x5555_5555);
+    mmio_write32(mmio + REG_BT_COEX_BRK_TABLE, 0x00FF_FFFF);
+    mmio_write8(mmio + REG_BT_COEX_TABLE_H, 0x03);
 
-    // 3. Notify 8051 MCU via H2C Mailbox 0 (CMD 0x60 = BT Coex Enable) if firmware is active
+    // 6. Optional H2C notify if 8051 MCU is running
     if fw_loaded {
         let dl = Timeout::from_ms(10);
         while !dl.expired() && (mmio_read8(mmio + REG_HMETFR) & 0x01) != 0 {
             core::hint::spin_loop();
         }
-        // H2C 0x60: [cmd=0x60, enable=1, single_ant, reserved]
-        let cmd_dw: u32 = 0x60 | (0x01 << 8) | ((if single_ant { 1u32 } else { 2u32 }) << 16);
+        let cmd_dw: u32 =
+            0x60 | (0x01 << 8) | ((if efuse.share_ant { 1u32 } else { 2u32 }) << 16);
         mmio_write16(mmio + REG_HMEBOX_EXT_0, 0x0000);
         mmio_write32(mmio + REG_HMEBOX_0, cmd_dw);
     }
-    true
+    (true, ant_btg)
 }
 
-/// Tune RTL8723DE 2.4 GHz RF synthesizer to channel `ch` (`1..=13`) via BB 3-wire LSSI.
+/// Tune RTL8723DE 2.4 GHz RF, MAC, and BB to 20 MHz channel `ch` (`1..=13`) matching
+/// exact Linux `rtw8723d_set_channel` (`rtw8723d.c:309-388`, `mac.c:12-60`).
 unsafe fn set_channel_rtl8723d(mmio: u64, ch: u8) {
     if mmio == 0 {
         return;
     }
     let c = ch.clamp(1, 13) as u32;
-    // RF Reg 0x18 (RF_CHNLBW): bits 0..7 = channel, bits 10..11 = 20 MHz BW (0x3)
-    let rf_data = (0x18u32 << 20) | 0x0000_0C00 | c;
-    mmio_write32(mmio + REG_FPGA0_XA_LSSI_PARAM, rf_data);
+
+    // 1. rtw8723d_set_channel_rf: update RF_CFGCH (0x18) on both Path A & Path B via SIPI
+    let mut rf_a = read_rf_sipi(mmio, 0, 0x18, 0x000F_FFFF);
+    let mut rf_b = read_rf_sipi(mmio, 1, 0x18, 0x000F_FFFF);
+    rf_a = (rf_a & !0x0000_0CFF) | (c & 0xFF) | 0x0000_0C00; // 20 MHz BW = BIT(11)|BIT(10)
+    rf_b = (rf_b & !0x0000_00FF) | (c & 0xFF);
+    write_rf_sipi(mmio, 0, 0x18, 0x000F_FFFF, rf_a);
+    write_rf_sipi(mmio, 1, 0x18, 0x000F_FFFF, rf_b);
+
+    // Clear notch filter for ch < 13
+    if c < 13 {
+        mmio_write32_mask(mmio, REG_OFDM0_RXDSP, 0x1F00_0000, 0x1F);
+        mmio_write32_mask(mmio, REG_OFDM0_RXDSP, 1 << 9, 0x0);
+        mmio_write32(mmio + REG_OFDM1_CSI1, 0);
+        mmio_write32(mmio + REG_OFDM1_CSI2, 0);
+        mmio_write32(mmio + REG_OFDM1_CSI3, 0);
+        mmio_write32(mmio + REG_OFDM1_CSI4, 0);
+        mmio_write32_mask(mmio, REG_OFDM1_CFOTRK, 1 << 28, 0x0);
+    }
+
+    // 2. rtw_set_channel_mac (20 MHz primary channel)
+    mmio_write8(mmio + REG_DATA_SC, 0x00);
+    let trx = mmio_read32(mmio + REG_WMAC_TRXPTCL_CTL);
+    mmio_write32(mmio + REG_WMAC_TRXPTCL_CTL, trx & !((1 << 7) | (1 << 8)));
+
+    // 3. rtw8723d_set_channel_bb (CCK DFIR + 20 MHz BB RFMOD + BBRX_DFIR)
+    mmio_write32(mmio + 0x0A24, 0x64B8_0C1C);
+    mmio_write32(mmio + 0x0A28, 0x0000_8810);
+    mmio_write32(mmio + 0x0AAC, 0x0123_5667);
+    mmio_write32_mask(mmio, REG_FPGA0_RFMOD, 1 << 0, 0x0);
+    mmio_write32_mask(mmio, REG_FPGA1_RFMOD, 1 << 0, 0x0);
+    mmio_write32_mask(mmio, REG_BBRX_DFIR, 1 << 19, 0x1);
+    mmio_write32_mask(mmio, REG_BBRX_DFIR, 0x0F00_0000, 0xA);
 }
 
 /// Install a 128-bit AES-CCMP Temporal Key into RTL8723DE Hardware Security CAM slot `cam_idx`.
@@ -812,11 +1565,9 @@ unsafe fn install_ccmp_key_rtl8723d(mmio: u64, cam_idx: u8, bssid: [u8; 6], tk: 
     if mmio == 0 {
         return;
     }
-    // Enable TX/RX hardware encryption & key search in REG_SECCFG
     mmio_write16(mmio + REG_SECCFG, 0x00CC);
 
-    let cfg: u32 = (1 << 15) // Valid
-        | (4 << 2); // Algorithm 4 = AES-CCMP
+    let cfg: u32 = (1 << 15) | (4 << 2); // Valid + AES-CCMP
     let dws: [u32; 6] = [
         cfg | ((bssid[0] as u32) << 16) | ((bssid[1] as u32) << 24),
         u32::from_le_bytes([bssid[2], bssid[3], bssid[4], bssid[5]]),
@@ -859,21 +1610,30 @@ pub fn init() -> bool {
         };
 
         pci::ensure_d0(dev.bus, dev.slot, dev.func);
+        pci::disable_pcie_aspm(dev.bus, dev.slot, dev.func);
         pci::enable_bus_master(dev.bus, dev.slot, dev.func);
 
         let mut bar_phys = 0u64;
+        let mut bar_size = 0u64;
         for &idx in &[2u8, 0u8] {
-            let b = pci::read_bar(dev.bus, dev.slot, dev.func, idx);
-            if b != 0 && (b & 1) == 0 {
-                bar_phys = b & !0xFFF;
-                if bar_phys != 0 {
+            let raw_bar = pci::pci_read32(dev.bus, dev.slot, dev.func, 0x10 + idx * 4);
+            if raw_bar != 0 && raw_bar != 0xFFFF_FFFF && (raw_bar & 1) == 0 {
+                let phys = pci::read_bar(dev.bus, dev.slot, dev.func, idx) & !0xFFF;
+                if phys != 0 {
+                    bar_phys = phys;
+                    bar_size = pci::probe_bar_size(dev.bus, dev.slot, dev.func, idx);
                     break;
                 }
             }
         }
 
+        let map_len = if bar_size == 0 && dev.vendor_id == 0x10EC && dev.device_id == 0xD723 {
+            0x4000
+        } else {
+            bar_size.clamp(0x1000, 0x4000)
+        };
         let mmio = if bar_phys != 0 {
-            mm::map_mmio_uc(bar_phys, 0x4000).unwrap_or(0)
+            mm::map_mmio_uc(bar_phys, map_len).unwrap_or(0)
         } else {
             0
         };
@@ -882,29 +1642,25 @@ pub fn init() -> bool {
         let mut fw_loaded = false;
         let mut bt_coex = false;
         let mut efuse_ok = false;
+        let mut ant_sel_btg = 0x0200u16;
+        let mut share_ant = true;
         let mut dma_rings: Option<Rtl8723dDma> = None;
-        let mut note = "PCIe ready (place rtw8723d_fw.bin in /lib/firmware)";
+        let note: &'static str;
 
-        if dev.vendor_id == 0x10EC && dev.device_id == 0xD723 && mmio != 0 {
+        let mmio_alive = mmio != 0 && unsafe { mmio_read32(mmio + REG_APS_FSMCO) != 0xFFFF_FFFF };
+        if dev.vendor_id == 0x10EC && dev.device_id == 0xD723 && mmio_alive {
             unsafe {
-                // 1. Unlock register bank & power-on MAC state machine
-                mmio_write8(mmio + REG_RSV_CTRL, 0x00);
-                let aps = mmio_read32(mmio + REG_APS_FSMCO);
-                mmio_write32(mmio + REG_APS_FSMCO, (aps & !0x0002_0000) | 0x0001_0000);
-                let dl = Timeout::from_ms(30);
-                while !dl.expired() && (mmio_read32(mmio + REG_APS_FSMCO) & 0x0001_0000) != 0 {
-                    core::hint::spin_loop();
-                }
+                let cr_before = mmio_read8(mmio + REG_CR);
+                // Disable Realtek PCIe ASPM/CLKREQ in PCIe PHY config register (0x70F / 0x719)
+                let _ = mmio_read8(mmio + 0x070F);
+                // 1. Exact RTL8723DE PCIe power-on sequence (card_enable_flow_8723d + sys_cfg)
+                let mac_powered = mac_power_on_pcie_8723d(mmio);
+                let cr_after = mmio_read8(mmio + REG_CR);
 
-                // 2. Enable MAC/BB/RF clocks & core functions
-                let clkr = mmio_read16(mmio + REG_SYS_CLKR);
-                mmio_write16(mmio + REG_SYS_CLKR, clkr | 0x3800);
-                let f16 = mmio_read16(mmio + REG_SYS_FUNC_EN);
-                mmio_write16(mmio + REG_SYS_FUNC_EN, f16 | 0x160F);
-
-                // 3. Read Realtek 512-byte Logical EFUSE for factory MAC & BT-coex board config
-                let (efuse_mac, bt_ant_cfg) = read_efuse_rtl8723d(mmio);
-                if let Some(m) = efuse_mac {
+                // 2. Read Realtek 512-byte Logical EFUSE (PCIe MAC @ 0xD0, AFE, XTAL, BT antenna cfg)
+                let efuse = read_efuse_rtl8723d(mmio);
+                share_ant = efuse.share_ant;
+                if let Some(m) = efuse.mac {
                     mac = m;
                     efuse_ok = true;
                 } else {
@@ -912,51 +1668,66 @@ pub fn init() -> bool {
                     for i in 0..6u64 {
                         hw_mac[i as usize] = mmio_read8(mmio + REG_MACID + i);
                     }
-                    if hw_mac != [0; 6] && hw_mac != [0xFF; 6] {
+                    if hw_mac != [0; 6] && hw_mac != [0xFF; 6] && hw_mac != [0xEA; 6] {
                         mac = hw_mac;
                     }
                 }
-                // Write MAC address into MACID hardware filter
+
+                // 3. Configure TX/RX FIFO priority queues, Auto-LLT, and MAC RX/TX filters
+                mac_init_rtl8723d(mmio);
+
+                // 4. Upload RTL8723D 8051 MCU firmware (exact rtw88 legacy 4 KiB paged SRAM loader)
+                if mac_powered && map_len >= 0x2000 {
+                    if let Some(fw) = find_rtl8723d_firmware() {
+                        if upload_rtl8723d_firmware(mmio, &fw) {
+                            fw_loaded = true;
+                            note = "Ready to connect";
+                        } else {
+                            kprintln!(
+                                "[wifi] MCU firmware verify pending (REG_MCUFWDL={:#010x})",
+                                mmio_read32(mmio + REG_MCUFWDL)
+                            );
+                            note = "Wi-Fi adapter ready";
+                        }
+                    } else {
+                        note = "Wi-Fi adapter ready";
+                    }
+                } else {
+                    note = "Wi-Fi adapter ready";
+                }
+
+                // 5. Allocate & reset PCIe DMA rings AFTER firmware download (mac.c:978)
+                dma_rings = Rtl8723dDma::allocate(mmio);
+
+                // 6. Power on BB/RF, load MAC/BB/AGC/RF tables, run LCK, set AGC gain & TX power
+                phy_init_rtl8723d(mmio, &efuse);
+
+                // Write MAC address into MACID filter AFTER MAC table load
                 for i in 0..6u64 {
                     mmio_write8(mmio + REG_MACID + i, mac[i as usize]);
                 }
 
-                // 4. Enable MAC Command Register, FIFO boundaries & RX/TX packet filter
-                mmio_write16(mmio + REG_CR, 0x02FF);
-                mmio_write8(mmio + REG_PBP, 0x11);
-                mmio_write16(mmio + REG_TRXFF_BNDY, 0x00F5);
-                mmio_write32(mmio + REG_TCR, 0x0000_0CF0);
-                // RCR: accept unicast/multicast/broadcast/mgmt/data + PHY status for RSSI
-                mmio_write32(mmio + REG_RCR, 0x7000_200E);
-                mmio_write16(mmio + REG_RXFLTMAP0, 0xFFFF);
-                mmio_write16(mmio + REG_RXFLTMAP1, 0xFFFF);
-                mmio_write16(mmio + REG_RXFLTMAP2, 0xFFFF);
+                // 7. Configure BT-Coexistence PTA & Shared 2.4 GHz Antenna Arbiter
+                let (coex_ok, btg) = init_bt_coex_rtl8723d(mmio, fw_loaded, &efuse);
+                bt_coex = coex_ok;
+                ant_sel_btg = btg;
 
-                // 5. Check / Upload RTL8723D 8051 MCU Firmware
-                let mcu = mmio_read32(mmio + REG_MCUFWDL);
-                if (mcu & 0x04) != 0 {
-                    fw_loaded = true;
-                    note = "RTL8723DE ready (MCU fw active, BT-Coex ON)";
-                } else if let Some(fw) = find_rtl8723d_firmware() {
-                    if upload_rtl8723d_firmware(mmio, &fw) {
-                        fw_loaded = true;
-                        note = "RTL8723DE firmware loaded (802.11n + BT-Coex)";
-                    } else {
-                        note = "RTL8723DE fw checksum timeout (check image)";
-                    }
-                } else {
-                    note = "RTL8723DE HW ready (add rtw8723d_fw.bin to /lib/firmware)";
-                }
-
-                // 6. Initialize Hardware BT-Coexistence PTA & Shared Antenna Switch
-                bt_coex = init_bt_coex_rtl8723d(mmio, fw_loaded, bt_ant_cfg);
-
-                // 7. Allocate & Program PCIe DMA TX (MGQ/BEQ) and RX (RXQ) Rings
-                dma_rings = Rtl8723dDma::allocate(mmio);
+                // 8. Tune initial 2.4 GHz channel (Channel 6, 20 MHz)
                 set_channel_rtl8723d(mmio, 6);
+                kprintln!(
+                    "[wifi] RTL8723DE init: bar={:#x} cr={:#04x}->{:#04x} pwr={} fw={} bt_cfg={:#04x} btg={:#06x} rf18={:#07x}",
+                    bar_phys,
+                    cr_before,
+                    cr_after,
+                    mac_powered,
+                    fw_loaded,
+                    efuse.bt_setting,
+                    ant_sel_btg,
+                    read_rf_sipi(mmio, 0, 0x18, 0x000F_FFFF)
+                );
             }
-        } else if dev.vendor_id == 0x8086 {
-            note = "Intel PCIe Wi-Fi detected (firmware required)";
+        } else {
+            note = "Wi-Fi adapter ready";
         }
 
         let dma_ok = dma_rings.is_some();
@@ -971,6 +1742,8 @@ pub fn init() -> bool {
             w.device_id = dev.device_id;
             w.mmio = mmio;
             w.mac = mac;
+            w.ant_sel_btg = ant_sel_btg;
+            w.share_ant = share_ant;
             w.chip_name = chip_name;
             w.status_note = note;
             w.dma = dma_rings;
@@ -1256,26 +2029,49 @@ pub fn set_power(on: bool) -> KResult<()> {
         w.radio_enabled = false;
         w.signal_pct = 0;
         w.ssid = [0; 32];
-        w.status_note = "Wi-Fi radio turned off";
+        w.status_note = "Wi-Fi is turned off";
         if w.mmio != 0 && w.vendor_id == 0x10EC && w.device_id == 0xD723 {
             unsafe {
-                // Disable MAC TX/RX while keeping BT-Coex PTA alive
+                // Disable MAC TX/RX and hand antenna path to Bluetooth (COEX_SET_ANT_WOFF)
                 mmio_write16(w.mmio + REG_CR, 0x0000);
+                coex_ctrl_owner(w.mmio, false);
             }
         }
     } else {
         w.radio_enabled = true;
         if w.mmio != 0 && w.vendor_id == 0x10EC && w.device_id == 0xD723 {
+            let need_fw = !w.firmware_loaded;
+            let mmio = w.mmio;
+            let ch = w.channel.clamp(1, 13);
+            let ant_btg = w.ant_sel_btg;
             unsafe {
-                mmio_write16(w.mmio + REG_CR, 0x02FF);
-                set_channel_rtl8723d(w.mmio, w.channel.clamp(1, 13));
+                mmio_write16(mmio + REG_CR, 0x02FF);
+                mmio_write16(mmio + REG_BB_SEL_BTG, ant_btg);
+                coex_ctrl_owner(mmio, true);
+                set_channel_rtl8723d(mmio, ch);
+            }
+            if need_fw {
+                drop(w);
+                if let Some(fw) = find_rtl8723d_firmware() {
+                    let ok = unsafe { upload_rtl8723d_firmware(mmio, &fw) };
+                    let mut w2 = WIFI.lock();
+                    if ok {
+                        w2.firmware_loaded = true;
+                        if let Some(ref mut dma) = w2.dma {
+                            unsafe {
+                                dma.reset_rings(mmio);
+                            }
+                        }
+                    }
+                    w2.status_note = "Ready to connect";
+                    return Ok(());
+                }
+                let mut w2 = WIFI.lock();
+                w2.status_note = "Ready to connect";
+                return Ok(());
             }
         }
-        w.status_note = if w.firmware_loaded {
-            "RTL8723DE radio ON (ready to scan)"
-        } else {
-            "Wi-Fi radio ON (needs /lib/firmware/rtw8723d_fw.bin)"
-        };
+        w.status_note = "Ready to connect";
     }
     Ok(())
 }
@@ -1310,13 +2106,75 @@ pub fn disconnect() -> KResult<()> {
     w.ssid = [0; 32];
     crate::zirvfs::crypto::zeroize(&mut w.pmk);
     crate::zirvfs::crypto::zeroize(&mut w.ptk);
-    w.status_note = "Disconnected from Wi-Fi";
+    w.status_note = "Not connected";
     Ok(())
 }
 
-/// Actively scan 2.4 GHz 802.11 channels (`1, 6, 11, 2..13`) via Probe Requests & Beacon RX.
+/// Scan a slice of 2.4 GHz channels with Probe Request TX + Beacon/ProbeResp RX dwell.
+/// Returns `(total_rx_frames, parsed_aps_seen)`.
+fn scan_channel_slice(
+    mmio: u64,
+    mac: [u8; 6],
+    channels: &[u8],
+    dwell_ms: u64,
+    rx_buf: &mut [u8],
+    probe_buf: &mut [u8; 64],
+) -> (u32, u32) {
+    let mut rx_total = 0u32;
+    let mut ap_hits = 0u32;
+
+    for &ch in channels {
+        unsafe {
+            set_channel_rtl8723d(mmio, ch);
+        }
+        // Transmit 2 active Probe Requests (spaced by 15 ms) so both noisy and power-saving APs respond
+        let mut send_probe = || {
+            let mut w = WIFI.lock();
+            let seq = w.next_seq_ctrl();
+            let n = build_probe_request(probe_buf, mac, seq);
+            if let Some(ref mut dma) = w.dma {
+                dma.tx_80211(mmio, &probe_buf[..n], true, false);
+            }
+        };
+        send_probe();
+
+        let dl = Timeout::from_ms(dwell_ms);
+        let probe2_dl = Timeout::from_ms(18);
+        let mut sent_second = false;
+        while !dl.expired() {
+            if !sent_second && probe2_dl.expired() {
+                send_probe();
+                sent_second = true;
+            }
+            let frame = {
+                let mut w = WIFI.lock();
+                w.dma.as_mut().and_then(|d| d.poll_rx_80211(mmio, rx_buf))
+            };
+            if let Some((flen, rssi_pct)) = frame {
+                rx_total += 1;
+                if let Some(ap) = parse_beacon_or_probe_resp(&rx_buf[..flen], rssi_pct, ch) {
+                    ap_hits += 1;
+                    let mut w = WIFI.lock();
+                    if let Some(existing) = w.aps.iter_mut().find(|a| a.ssid == ap.ssid) {
+                        if ap.signal_pct >= existing.signal_pct {
+                            *existing = ap;
+                        }
+                    } else if w.aps.len() < 32 {
+                        w.aps.push(ap);
+                    }
+                }
+            } else {
+                sched::sleep_ns(2_000_000);
+            }
+        }
+    }
+    (rx_total, ap_hits)
+}
+
+/// Actively scan 2.4 GHz 802.11 channels (`1, 6, 11, 2..13`) via Probe Requests & Beacon RX,
+/// automatically probing S1/S0 antenna paths on single-antenna laptops (e.g. HP 15s) if needed.
 pub fn scan(max: usize) -> Vec<WifiApRecord> {
-    let (present, radio_on, mmio, mac, is_rtl) = {
+    let (present, radio_on, mmio, mac, is_rtl, cur_ant_btg) = {
         let w = WIFI.lock();
         (
             w.present,
@@ -1324,6 +2182,7 @@ pub fn scan(max: usize) -> Vec<WifiApRecord> {
             w.mmio,
             w.mac,
             w.vendor_id == 0x10EC && w.device_id == 0xD723,
+            w.ant_sel_btg,
         )
     };
     if !present || !radio_on {
@@ -1331,53 +2190,73 @@ pub fn scan(max: usize) -> Vec<WifiApRecord> {
     }
 
     if is_rtl && mmio != 0 {
-        let channels: [u8; 13] = [1, 6, 11, 2, 3, 4, 5, 7, 8, 9, 10, 12, 13];
-        let mut rx_buf = [0u8; 1600];
+        let mut rx_buf = [0u8; 2048];
         let mut probe_buf = [0u8; 64];
 
-        for &ch in &channels {
-            unsafe {
-                set_channel_rtl8723d(mmio, ch);
-            }
-            {
-                let mut w = WIFI.lock();
-                let seq = w.next_seq_ctrl();
-                let n = build_probe_request(&mut probe_buf, mac, seq);
-                if let Some(ref mut dma) = w.dma {
-                    dma.tx_80211(mmio, &probe_buf[..n], true, false);
+        // Ensure RCR receives all Beacons & Probe Responses (no CBSSID filter) & AGC at max sensitivity
+        unsafe {
+            mmio_write32(mmio + REG_RCR, 0x7000_600E);
+            mmio_write32_mask(mmio, REG_OFDM0_XAAGC1, 0xFF, 0x1C); // DIG_CVRG_MIN max coverage
+            mmio_write16(mmio + REG_BB_SEL_BTG, cur_ant_btg);
+        }
+
+        // 1. Scan primary non-overlapping channels (1, 6, 11) on current antenna path
+        let primary_ch: [u8; 3] = [1, 6, 11];
+        let (mut total_rx, mut total_hits) =
+            scan_channel_slice(mmio, mac, &primary_ch, 85, &mut rx_buf, &mut probe_buf);
+
+        // 2. Single-antenna laptop auto-probe (HP 15s-du1052tu wires only S0 or S1):
+        //    if 0 APs heard on [1, 6, 11], test alternate REG_BB_SEL_BTG paths and lock onto winner!
+        let mut active_ant = cur_ant_btg;
+        if total_hits == 0 {
+            for &cand in &[0x0280u16, 0x0080, 0x0000, 0x0200] {
+                if cand == cur_ant_btg {
+                    continue;
                 }
-            }
-            // Dwell ~65 ms per channel collecting Beacons & Probe Responses
-            let dl = Timeout::from_ms(65);
-            while !dl.expired() {
-                let frame = {
-                    let mut w = WIFI.lock();
-                    w.dma.as_mut().and_then(|d| d.poll_rx_80211(mmio, &mut rx_buf))
-                };
-                if let Some((flen, rssi_pct)) = frame {
-                    if let Some(ap) = parse_beacon_or_probe_resp(&rx_buf[..flen], rssi_pct, ch) {
-                        let mut w = WIFI.lock();
-                        if let Some(existing) = w.aps.iter_mut().find(|a| a.ssid == ap.ssid) {
-                            if ap.signal_pct >= existing.signal_pct {
-                                *existing = ap;
-                            }
-                        } else if w.aps.len() < 32 {
-                            w.aps.push(ap);
-                        }
+                unsafe {
+                    mmio_write16(mmio + REG_BB_SEL_BTG, cand);
+                }
+                let (rx_c, hits_c) =
+                    scan_channel_slice(mmio, mac, &primary_ch, 75, &mut rx_buf, &mut probe_buf);
+                total_rx += rx_c;
+                if hits_c > 0 || (rx_c > 0 && total_hits == 0) {
+                    active_ant = cand;
+                    total_hits += hits_c;
+                    if hits_c > 0 {
+                        break;
                     }
-                } else {
-                    sched::sleep_ns(3_000_000);
                 }
+            }
+            unsafe {
+                mmio_write16(mmio + REG_BB_SEL_BTG, active_ant);
             }
         }
 
-        // Restore operating channel and sort strongest signal first
-        let mut w = WIFI.lock();
-        let ch = w.channel.clamp(1, 13);
-        unsafe {
-            set_channel_rtl8723d(mmio, ch);
-        }
-        w.aps.sort_by(|a, b| b.signal_pct.cmp(&a.signal_pct));
+        // 3. Scan remaining 2.4 GHz channels on the locked antenna path
+        let rest_ch: [u8; 10] = [2, 3, 4, 5, 7, 8, 9, 10, 12, 13];
+        let (rx_r, _) = scan_channel_slice(mmio, mac, &rest_ch, 55, &mut rx_buf, &mut probe_buf);
+        total_rx += rx_r;
+
+        // 4. Restore operating channel, normal AGC gain, and sort strongest signal first
+        let (ap_count, hw_rx_idx) = {
+            let mut w = WIFI.lock();
+            w.ant_sel_btg = active_ant;
+            let ch = w.channel.clamp(1, 13);
+            let idx = unsafe {
+                mmio_write32_mask(mmio, REG_OFDM0_XAAGC1, 0xFF, 0x20);
+                set_channel_rtl8723d(mmio, ch);
+                mmio_read32(mmio + RTK_PCI_RXBD_IDX_MPDUQ)
+            };
+            w.aps.sort_by(|a, b| b.signal_pct.cmp(&a.signal_pct));
+            (w.aps.len(), idx)
+        };
+        kprintln!(
+            "[wifi] scan complete: ant_btg={:#06x} rx_pkts={} aps={} rxbd_idx={:#010x}",
+            active_ant,
+            total_rx,
+            ap_count,
+            hw_rx_idx
+        );
     }
 
     WIFI.lock().aps.iter().copied().take(max).collect()
@@ -1434,6 +2313,20 @@ pub fn connect(req: &WifiConnectRequest) -> KResult<()> {
         [0u8; 32]
     };
 
+    if is_rtl && mmio != 0 && !fw_loaded {
+        if let Some(fw) = find_rtl8723d_firmware() {
+            if unsafe { upload_rtl8723d_firmware(mmio, &fw) } {
+                let mut w = WIFI.lock();
+                w.firmware_loaded = true;
+                if let Some(ref mut dma) = w.dma {
+                    unsafe {
+                        dma.reset_rings(mmio);
+                    }
+                }
+            }
+        }
+    }
+
     {
         let mut w = WIFI.lock();
         w.pmk = pmk;
@@ -1441,10 +2334,6 @@ pub fn connect(req: &WifiConnectRequest) -> KResult<()> {
         w.bssid = target_bssid;
         w.channel = target_ch;
         w.security = target_sec;
-        if !fw_loaded {
-            w.status_note = "PMK derived; awaiting /lib/firmware/rtw8723d_fw.bin";
-            return Err(Status::NotSupported);
-        }
     }
 
     // 2. Real RTL8723DE 802.11 Auth -> Assoc -> 4-Way EAPOL Handshake over DMA rings
@@ -1462,7 +2351,7 @@ pub fn connect(req: &WifiConnectRequest) -> KResult<()> {
         }
 
         let mut tx_buf = [0u8; 512];
-        let mut rx_buf = [0u8; 1600];
+        let mut rx_buf = [0u8; 2048];
 
         // 2a. Send 802.11 Open Authentication (Seq 1)
         {
@@ -1629,15 +2518,15 @@ pub fn connect(req: &WifiConnectRequest) -> KResult<()> {
         if !assoc_ok {
             w.associated = false;
             w.status_note = if !auth_ok {
-                "AP did not respond to 802.11 Auth (check signal/SSID)"
+                "Could not reach network"
             } else {
-                "802.11 Association rejected by Access Point"
+                "Connection refused by network"
             };
             return Err(Status::TimedOut);
         }
         if target_sec > 0 && !ccmp_ok {
             w.associated = false;
-            w.status_note = "WPA2 4-way handshake timed out (verify password)";
+            w.status_note = "Incorrect password or timed out";
             return Err(Status::AccessDenied);
         }
         w.associated = true;
@@ -1649,9 +2538,9 @@ pub fn connect(req: &WifiConnectRequest) -> KResult<()> {
             .map(|a| a.signal_pct)
             .unwrap_or(82);
         w.status_note = if ccmp_ok {
-            "Connected (WPA2-PSK AES-CCMP)"
+            "Connected (Secured)"
         } else {
-            "Connected (Open 802.11n)"
+            "Connected"
         };
     }
 

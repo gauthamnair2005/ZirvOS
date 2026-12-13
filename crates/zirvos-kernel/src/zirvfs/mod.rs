@@ -596,6 +596,22 @@ pub fn list_mounts(max: usize) -> Vec<MountRecord> {
                 }
             }
         }
+        if out.len() < max && crate::drivers::usb_android::is_mtp_present() {
+            let files = crate::drivers::usb_android::mtp_list_files();
+            out.push(MountRecord {
+                mountpoint: copy_fixed::<24>("/mnt/android"),
+                fs_type: copy_fixed::<16>("android-mtp"),
+                device: copy_fixed::<16>("usb-mtp"),
+                label: copy_fixed::<24>("Android Phone Storage"),
+                disk_index: u32::MAX,
+                flags: FS_VOL_READONLY,
+                total_bytes: 0,
+                used_bytes: 0,
+                free_bytes: 0,
+                file_count: files.len() as u32,
+                _pad: 0,
+            });
+        }
         Ok(out)
     })
     .unwrap_or_default()
@@ -619,6 +635,25 @@ pub fn list(path: &str, max: usize) -> KResult<Vec<FsEntryRecord>> {
                 let sub = norm.strip_prefix("/run").unwrap_or("").trim_start_matches('/');
                 return Ok(vfs.tmpfs_run.list(sub, max));
             }
+            if norm == "/mnt/android" && crate::drivers::usb_android::is_mtp_present() {
+                let mut out = Vec::new();
+                for f in crate::drivers::usb_android::mtp_list_files().into_iter().take(max) {
+                    out.push(FsEntryRecord {
+                        name: copy_fixed::<48>(&f.name),
+                        is_dir: if f.is_dir { 1 } else { 0 },
+                        redundancy: 0,
+                        acl_flags: FILE_FLAG_READONLY,
+                        _pad: 0,
+                        version_count: 1,
+                        latest_ver: 1,
+                        size_bytes: f.size,
+                        extent_count: 1,
+                        txg: 0,
+                        sha256_prefix: [0; 8],
+                    });
+                }
+                return Ok(out);
+            }
             if norm == "/mnt" {
                 let mut out = Vec::new();
                 for dm in vfs.data_mounts.iter().take(max) {
@@ -628,6 +663,21 @@ pub fn list(path: &str, max: usize) -> KResult<Vec<FsEntryRecord>> {
                         is_dir: 1,
                         redundancy: 0,
                         acl_flags: 0,
+                        _pad: 0,
+                        version_count: 0,
+                        latest_ver: 0,
+                        size_bytes: 0,
+                        extent_count: 0,
+                        txg: 0,
+                        sha256_prefix: [0; 8],
+                    });
+                }
+                if out.len() < max && crate::drivers::usb_android::is_mtp_present() {
+                    out.push(FsEntryRecord {
+                        name: copy_fixed::<48>("android"),
+                        is_dir: 1,
+                        redundancy: 0,
+                        acl_flags: FILE_FLAG_READONLY,
                         _pad: 0,
                         version_count: 0,
                         latest_ver: 0,
@@ -704,6 +754,11 @@ pub fn list(path: &str, max: usize) -> KResult<Vec<FsEntryRecord>> {
 }
 
 pub fn read_file(path: &str) -> KResult<Vec<u8>> {
+    let trimmed_outer = path.trim().trim_end_matches('/');
+    if let Some(sub) = trimmed_outer.strip_prefix("/mnt/android/") {
+        return crate::drivers::usb_android::mtp_read_file(sub, MAX_USER_FILE_BYTES)
+            .ok_or(Status::NotFound);
+    }
     with_vfs_mut(|vfs| {
         let trimmed = path.trim();
         if trimmed.starts_with('/') {

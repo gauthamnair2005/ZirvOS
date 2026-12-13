@@ -41,16 +41,17 @@ pub use syscall::{
     RtcTime, SecurityOp, SecurityStatus, SessionInfo, Signals, SntpResult, StaticNetConfig,
     StoreEntryInfo, StoreOp, Syscall, SysInfo, TaskInfo, TaskRecord, TcpProbeResult,
     UserCreateRequest, UserOp, UserRecord, UserRole, VmoMapFlags, WifiApRecord,
-    WifiConnectRequest, WifiInfo, BT_DEV_BLE, BT_DEV_CONNECTED, BT_DEV_PAIRED,
+    WifiConnectRequest, WifiInfo, BT_DEV_A2DP_ACTIVE, BT_DEV_AUDIO_SHARED, BT_DEV_AUDIO_SINK,
+    BT_DEV_BLE, BT_DEV_CONNECTED, BT_DEV_PAIRED,
 };
 
 /// Single source of truth for the ZirvOS release version across all OS crates.
 /// Update these constants (plus `Cargo.toml` and `site/version.js`) to bump versions globally.
-pub const ZIRVOS_VERSION_SHORT: &str = "v1.0";
+pub const ZIRVOS_VERSION_SHORT: &str = "v1.2";
 pub const ZIRVOS_VERSION_STAGE: &str = "Beta";
-pub const ZIRVOS_VERSION_FULL: &str = "v1.0 Beta";
-pub const ZIRVOS_VERSION_TAG: &str = "v1.0-beta";
-pub const ZIRVOS_KERNEL_VERSION: &str = "1.0.0-beta";
+pub const ZIRVOS_VERSION_FULL: &str = "v1.2 Beta";
+pub const ZIRVOS_VERSION_TAG: &str = "v1.2-beta";
+pub const ZIRVOS_KERNEL_VERSION: &str = "1.2.0-beta";
 
 /// Standard 4 KiB page size on x86_64.
 pub const PAGE_SIZE: u64 = 4096;

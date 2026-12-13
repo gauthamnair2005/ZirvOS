@@ -412,11 +412,37 @@ impl<'a> Canvas<'a> {
         self.fill_rect_alpha(cx - 2, cy - 1, 5, 3, primary, (pulse * 3) / 4);
         self.fill_rect_alpha(cx - 1, cy - 1, 3, 3, 0xFFFFFF, pulse);
     }
+
+    /// Draw a clean, centered 8x8 monochrome status caption below the orbital spinner so
+    /// bare-metal boots without a serial port always show live hardware progress.
+    fn draw_centered_text(&mut self, cx: i32, y: i32, text: &str, rgb: u32) {
+        let len = text.len().min(64);
+        if len == 0 {
+            return;
+        }
+        let total_w = (len as i32) * 8;
+        let x0 = cx - total_w / 2;
+        for (idx, b) in text.bytes().take(len).enumerate() {
+            let glyph = console::glyph_8x8(b);
+            let gx_base = x0 + (idx as i32) * 8;
+            for (row, &bits) in glyph.iter().enumerate() {
+                if bits == 0 {
+                    continue;
+                }
+                let py = y + row as i32;
+                for col in 0..8i32 {
+                    if (bits & (0x80 >> col)) != 0 {
+                        self.blend_px(gx_base + col, py, rgb, 255);
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// Initialize the pitch-black ZirvOS graphical bootsplash (suppressing raw console text over
 /// the framebuffer while keeping full COM1 serial logs active).
-pub fn init(_status: &str) {
+pub fn init(status: &str) {
     console::set_splash_mode(true);
     let rendered = console::with_backbuffer(|buf, w, h, stride, swap_rb| {
         let mut cv = Canvas {
@@ -432,15 +458,15 @@ pub fn init(_status: &str) {
         cv.clear_black_region(0, 0, cv.w, cv.h);
         cv.draw_emblem(cx, cy - 42, false);
         cv.draw_buffer_circle(cx, cy + 72, 12, 0, false);
+        cv.draw_centered_text(cx, cy + 124, status, 0x64748B);
     });
     if rendered {
         console::flush_full();
     }
 }
 
-/// Advance the bootsplash buffer progress circle with a fast partial VRAM blit
-/// (updating only the compact `80x80` circle region on pure black).
-pub fn update(pct: u32, phase: usize, _status: &str, _footer: Option<&str>) {
+/// Advance the bootsplash buffer progress circle and status caption with a fast partial VRAM blit.
+pub fn update(pct: u32, phase: usize, status: &str, _footer: Option<&str>) {
     let mut dirty = (0u32, 0u32, 0u32, 0u32);
 
     let ok = console::with_backbuffer(|buf, w, h, stride, swap_rb| {
@@ -454,13 +480,14 @@ pub fn update(pct: u32, phase: usize, _status: &str, _footer: Option<&str>) {
         let cx = cv.w / 2;
         let ring_cy = cv.h / 2 + 72;
 
-        let rx0 = (cx - 40).max(0);
+        let rx0 = (cx - 260).max(0);
         let ry0 = (ring_cy - 40).max(0);
-        let rx1 = (cx + 40).min(cv.w);
-        let ry1 = (ring_cy + 40).min(cv.h);
+        let rx1 = (cx + 260).min(cv.w);
+        let ry1 = (ring_cy + 68).min(cv.h);
 
         cv.clear_black_region(rx0, ry0, rx1, ry1);
         cv.draw_buffer_circle(cx, ring_cy, pct, phase * 3, false);
+        cv.draw_centered_text(cx, ring_cy + 52, status, 0x64748B);
         dirty = (
             rx0 as u32,
             ry0 as u32,

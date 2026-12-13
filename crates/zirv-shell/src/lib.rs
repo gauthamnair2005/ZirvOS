@@ -364,6 +364,8 @@ fn execute_stage(
         "https" => cmd_https(&args[1..argc], out),
         "wifi" => cmd_wifi(&args[1..argc], out),
         "bt" | "bluetooth" => cmd_bt(&args[1..argc], out),
+        "android" => cmd_android(&args[1..argc], out),
+        "hwprobe" | "fw" | "touchpad" => cmd_hwprobe(out),
         "whoami" => cmd_whoami(out),
         "users" => cmd_users(out),
         "login" => cmd_login(&args[1..argc], out),
@@ -1675,6 +1677,51 @@ fn cmd_audio(args: &[&str], out: &mut BufWriter<'_>) {
                 let ms = if args.len() >= 3 { parse_usize(args[2], 120) as u32 } else { 120 };
                 let _ = sys::audio_play_tone(hz, ms);
                 let _ = writeln!(out, "Played {} Hz tone ({} ms).", hz, ms);
+                return;
+            }
+            "probe" | "hw" => {
+                let mut buf = [0u8; 1536];
+                match sys::audio_probe_report(&mut buf) {
+                    Ok(n) => {
+                        let txt = core::str::from_utf8(&buf[..n]).unwrap_or("");
+                        let _ = writeln!(out, "=== ZirvOS Detailed Audio Hardware Probe ===");
+                        let _ = writeln!(out, "{}", txt);
+                    }
+                    Err(e) => {
+                        let _ = writeln!(out, "audio probe failed: {:?}", e);
+                    }
+                }
+                return;
+            }
+            "sink" | "output" => {
+                if let Some(&arg) = args.get(1) {
+                    let mode = match arg {
+                        "local" | "speakers" | "0" => 0,
+                        "bt" | "earphones" | "1" => 1,
+                        "share" | "bt-share" | "2" => 2,
+                        "both" | "simulcast" | "3" => 3,
+                        _ => {
+                            let _ = writeln!(out, "usage: audio sink <local|bt|share|both>");
+                            return;
+                        }
+                    };
+                    let _ = sys::audio_set_sink(mode);
+                }
+                if let Ok((mode, sinks, share)) = sys::audio_get_sink() {
+                    let name = match mode {
+                        1 => "BT Earphones (A2DP)",
+                        2 => "BT Audio Sharing (Dual)",
+                        3 => "Speakers + BT Simulcast",
+                        _ => "Local Speakers",
+                    };
+                    let _ = writeln!(
+                        out,
+                        "Audio Output Sink: {} (BT A2DP sinks: {}, Audio Sharing: {})",
+                        name,
+                        sinks,
+                        if share { "ON" } else { "OFF" }
+                    );
+                }
                 return;
             }
             _ => {}
@@ -3408,6 +3455,40 @@ fn cmd_bt(args: &[&str], out: &mut BufWriter<'_>) {
                 }
             }
         }
+        "audio" | "a2dp" => {
+            let Some(addr) = args.get(1).and_then(|s| parse_bd_addr(s)) else {
+                let _ = writeln!(out, "usage: bt audio <XX:XX:XX:XX:XX:XX>");
+                return;
+            };
+            match sys::bt_connect_audio(addr) {
+                Ok(()) => {
+                    let _ = writeln!(out, "[bt-audio] A2DP SBC Audio connected for {}", args[1]);
+                }
+                Err(e) => {
+                    let _ = writeln!(out, "[bt-audio] A2DP connect {} failed: {:?}", args[1], e);
+                }
+            }
+        }
+        "share" => {
+            let act = match args.get(1).copied() {
+                Some("on") | Some("enable") | Some("1") => 1,
+                Some("off") | Some("disable") | Some("0") => 0,
+                _ => 2,
+            };
+            match sys::bt_audio_share(act) {
+                Ok((on, sinks)) => {
+                    let _ = writeln!(
+                        out,
+                        "[bt-audio] Bluetooth Audio Sharing (Dual): {} ({} active A2DP sink(s))",
+                        if on { "ON" } else { "OFF" },
+                        sinks
+                    );
+                }
+                Err(e) => {
+                    let _ = writeln!(out, "[bt-audio] Share toggle error: {:?}", e);
+                }
+            }
+        }
         "scan" => {
             let mut devs = [zirvos_abi::BtDeviceRecord::default(); 16];
             match sys::bt_scan(&mut devs) {
@@ -3415,11 +3496,17 @@ fn cmd_bt(args: &[&str], out: &mut BufWriter<'_>) {
                     let _ = writeln!(out, "[bt] No nearby/paired Bluetooth devices found.");
                 }
                 Ok(n) => {
-                    let _ = writeln!(out, "  {:<18} {:<20} {:<8} {}", "BD_ADDR", "NAME", "RSSI", "STATE");
+                    let _ = writeln!(out, "  {:<24} {:<18} {:<8} {}", "DEVICE NAME", "BD_ADDR", "RSSI", "STATE");
                     for d in &devs[..n] {
                         let nm = cstr_trim(&d.name);
-                        let st = if (d.connected & zirvos_abi::BT_DEV_CONNECTED) != 0 {
+                        let st = if (d.connected & zirvos_abi::BT_DEV_AUDIO_SHARED) != 0 {
+                            "Shared Audio"
+                        } else if (d.connected & zirvos_abi::BT_DEV_A2DP_ACTIVE) != 0 {
+                            "Audio (A2DP)"
+                        } else if (d.connected & zirvos_abi::BT_DEV_CONNECTED) != 0 {
                             "Connected"
+                        } else if (d.connected & zirvos_abi::BT_DEV_AUDIO_SINK) != 0 {
+                            "Audio Sink"
                         } else if (d.connected & zirvos_abi::BT_DEV_PAIRED) != 0 {
                             "Paired"
                         } else if (d.connected & zirvos_abi::BT_DEV_BLE) != 0 {
@@ -3429,9 +3516,9 @@ fn cmd_bt(args: &[&str], out: &mut BufWriter<'_>) {
                         };
                         let _ = writeln!(
                             out,
-                            "  {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x} {:<20} {:>4} dBm {}",
+                            "  {:<24} {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x} {:>4} dBm {}",
+                            if nm.is_empty() { "(Bluetooth Device)" } else { nm },
                             d.bd_addr[5], d.bd_addr[4], d.bd_addr[3], d.bd_addr[2], d.bd_addr[1], d.bd_addr[0],
-                            if nm.is_empty() { "(unnamed)" } else { nm },
                             d.rssi,
                             st
                         );
@@ -3444,9 +3531,10 @@ fn cmd_bt(args: &[&str], out: &mut BufWriter<'_>) {
         }
         _ => match sys::bt_status() {
             Ok(b) => {
+                let (share_on, sinks) = sys::bt_audio_share(2).unwrap_or((false, 0));
                 let _ = writeln!(
                     out,
-                    "[bt] {} ({:04x}:{:04x}) | present={} powered={} fw={} HCI v{} paired={}",
+                    "[bt] {} ({:04x}:{:04x}) | present={} powered={} fw={} HCI v{} paired={} a2dp={} share={}",
                     cstr_trim(&b.controller_name),
                     b.vendor_id,
                     b.product_id,
@@ -3454,11 +3542,13 @@ fn cmd_bt(args: &[&str], out: &mut BufWriter<'_>) {
                     b.powered != 0,
                     b.fw_loaded != 0,
                     b.hci_version,
-                    b.paired_count
+                    b.paired_count,
+                    sinks,
+                    if share_on { "ON" } else { "OFF" }
                 );
                 let _ = writeln!(
                     out,
-                    "     BD_ADDR {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x} | usage: bt <status|on|off|scan|connect <addr>|disconnect <addr>>",
+                    "     BD_ADDR {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x} | usage: bt <status|on|off|scan|connect <mac>|audio <mac>|share <on|off>|disconnect <mac>>",
                     b.bd_addr[5], b.bd_addr[4], b.bd_addr[3], b.bd_addr[2], b.bd_addr[1], b.bd_addr[0]
                 );
             }
@@ -3466,6 +3556,67 @@ fn cmd_bt(args: &[&str], out: &mut BufWriter<'_>) {
                 let _ = writeln!(out, "[bt] Status error: {:?}", e);
             }
         },
+    }
+}
+
+fn cmd_android(args: &[&str], out: &mut BufWriter<'_>) {
+    match args.first().copied().unwrap_or("status") {
+        "tether" | "net" => match sys::android_tether_enable() {
+            Ok(()) => {
+                let _ = writeln!(out, "[android] Switched ZirvNet to Android USB Internet Tether & requested DHCPv4.");
+            }
+            Err(_) => {
+                let _ = writeln!(out, "[android] No Android USB Tether (RNDIS/CDC-ECM/NCM) phone attached.");
+            }
+        },
+        "ls" | "files" => {
+            let mut entries = [zirvos_abi::FsEntryRecord::default(); 32];
+            match sys::fs_list("/mnt/android", &mut entries) {
+                Ok(n) if n > 0 => {
+                    let _ = writeln!(out, "Android Phone Storage (/mnt/android - {} items):", n);
+                    for e in &entries[..n] {
+                        let _ = writeln!(
+                            out,
+                            "  {:<5} {:>10}  {}",
+                            if e.is_dir != 0 { "<DIR>" } else { "FILE" },
+                            e.size_bytes,
+                            cstr_trim(&e.name)
+                        );
+                    }
+                }
+                _ => {
+                    let _ = writeln!(out, "[android] No Android MTP storage mounted (connect phone in File Transfer mode).");
+                }
+            }
+        }
+        _ => {
+            let mut buf = [0u8; 1024];
+            match sys::android_status(&mut buf) {
+                Ok(n) => {
+                    let txt = core::str::from_utf8(&buf[..n]).unwrap_or("");
+                    let _ = writeln!(out, "=== Android USB Driver (Tether & MTP Storage) ===");
+                    let _ = writeln!(out, "{}", txt);
+                    let _ = writeln!(out, "usage: android <status|tether|ls>");
+                }
+                Err(e) => {
+                    let _ = writeln!(out, "[android] status error: {:?}", e);
+                }
+            }
+        }
+    }
+}
+
+fn cmd_hwprobe(out: &mut BufWriter<'_>) {
+    let mut buf = [0u8; 1536];
+    match sys::hw_driver_report(&mut buf) {
+        Ok(n) => {
+            let txt = core::str::from_utf8(&buf[..n]).unwrap_or("");
+            let _ = writeln!(out, "=== ZirvOS Generic Drivers, Touchpad HAL & ZPK1 Firmware ===");
+            let _ = writeln!(out, "{}", txt);
+        }
+        Err(e) => {
+            let _ = writeln!(out, "[hwprobe] error: {:?}", e);
+        }
     }
 }
 

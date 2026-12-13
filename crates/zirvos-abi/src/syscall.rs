@@ -829,6 +829,16 @@ pub enum NetOp {
     BtConnect = 26,
     /// Disconnect a Bluetooth device (`a1 = *const [u8; 6]` BD_ADDR).
     BtDisconnect = 27,
+    /// Connect Bluetooth A2DP Audio (Earphones / Headphones / Speaker) to `a1 = *const [u8; 6]` BD_ADDR.
+    BtAudioConnect = 28,
+    /// Toggle or query Bluetooth Audio Sharing (`a1`: 0 = off, 1 = on, 2 = query) -> `rdx = enabled | (sinks << 8)`.
+    BtAudioShare = 29,
+    /// Query Android USB Tether + MTP Storage status report (`a1 = out_ptr`, `a2 = out_cap`) -> `rdx = len`.
+    AndroidStatus = 30,
+    /// Switch active ZirvNet interface to Android USB Internet Tether & acquire DHCPv4 lease.
+    AndroidTetherEnable = 31,
+    /// Query unified Generic Hardware Drivers, Touchpad HAL, USB Pendrives & ZPK1 Compressed Firmware report (`a1 = out_ptr`, `a2 = out_cap`) -> `rdx = len`.
+    HwDriverReport = 32,
 }
 
 impl NetOp {
@@ -862,6 +872,11 @@ impl NetOp {
             25 => Some(NetOp::BtPower),
             26 => Some(NetOp::BtConnect),
             27 => Some(NetOp::BtDisconnect),
+            28 => Some(NetOp::BtAudioConnect),
+            29 => Some(NetOp::BtAudioShare),
+            30 => Some(NetOp::AndroidStatus),
+            31 => Some(NetOp::AndroidTetherEnable),
+            32 => Some(NetOp::HwDriverReport),
             _ => None,
         }
     }
@@ -1086,6 +1101,12 @@ pub enum AudioOp {
     PlayTone = 2,
     /// Play a clean multi-note audio test chime.
     PlayChime = 3,
+    /// Set active output sink (`arg1`: 0=Local Speakers, 1=BT Earphones, 2=BT Audio Share, 3=Both) -> `rdx = mode`.
+    SetSink = 4,
+    /// Query output sink & BT A2DP status -> `rdx = mode | (bt_sinks << 8) | (bt_share << 16)`.
+    GetSink = 5,
+    /// Write detailed hardware audio probe text into (`arg1 = out_ptr`, `arg2 = out_cap`) -> `rdx = len`.
+    GetProbe = 6,
 }
 
 impl AudioOp {
@@ -1095,6 +1116,9 @@ impl AudioOp {
             1 => Some(AudioOp::SetMute),
             2 => Some(AudioOp::PlayTone),
             3 => Some(AudioOp::PlayChime),
+            4 => Some(AudioOp::SetSink),
+            5 => Some(AudioOp::GetSink),
+            6 => Some(AudioOp::GetProbe),
             _ => None,
         }
     }
@@ -1680,6 +1704,9 @@ impl Default for BtInfo {
 pub const BT_DEV_CONNECTED: u8 = 1 << 0;
 pub const BT_DEV_PAIRED: u8 = 1 << 1;
 pub const BT_DEV_BLE: u8 = 1 << 2;
+pub const BT_DEV_AUDIO_SINK: u8 = 1 << 3;
+pub const BT_DEV_A2DP_ACTIVE: u8 = 1 << 4;
+pub const BT_DEV_AUDIO_SHARED: u8 = 1 << 5;
 
 /// Discovered Bluetooth device (`NetOp::BtScan`).
 #[repr(C)]
@@ -1687,7 +1714,8 @@ pub const BT_DEV_BLE: u8 = 1 << 2;
 pub struct BtDeviceRecord {
     pub bd_addr: [u8; 6],
     pub rssi: i8,
-    /// Bitmask: `BT_DEV_CONNECTED` (1), `BT_DEV_PAIRED` (2), `BT_DEV_BLE` (4).
+    /// Bitmask: `BT_DEV_CONNECTED` (1), `BT_DEV_PAIRED` (2), `BT_DEV_BLE` (4),
+    /// `BT_DEV_AUDIO_SINK` (8), `BT_DEV_A2DP_ACTIVE` (16), `BT_DEV_AUDIO_SHARED` (32).
     pub connected: u8,
     pub class_of_dev: u32,
     pub name: [u8; 32],

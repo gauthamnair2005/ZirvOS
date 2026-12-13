@@ -25,7 +25,7 @@ body:
     id: version
     attributes:
       label: Release Tag or Commit SHA
-      placeholder: "e.g., v1.0-beta or 58225f6"
+      placeholder: "e.g., v1.2-beta or 58225f6"
     validations:
       required: true
   - type: textarea

@@ -1597,6 +1597,116 @@ pub fn bt_disconnect(bd_addr: [u8; 6]) -> KResult<()> {
     Ok(())
 }
 
+pub fn bt_connect_audio(bd_addr: [u8; 6]) -> KResult<()> {
+    to_result(raw_syscall6(
+        Syscall::NetOp,
+        zirvos_abi::NetOp::BtAudioConnect as u64,
+        bd_addr.as_ptr() as u64,
+        0,
+        0,
+        0,
+        0,
+    ))?;
+    Ok(())
+}
+
+/// `action`: `0` = off, `1` = on, `2` = query. Returns `(sharing_enabled, active_sinks)`.
+pub fn bt_audio_share(action: u64) -> KResult<(bool, u8)> {
+    let raw = to_result(raw_syscall6(
+        Syscall::NetOp,
+        zirvos_abi::NetOp::BtAudioShare as u64,
+        action,
+        0,
+        0,
+        0,
+        0,
+    ))?;
+    Ok(((raw & 1) != 0, ((raw >> 8) & 0xFF) as u8))
+}
+
+pub fn audio_set_sink(mode: u8) -> KResult<u8> {
+    let res = to_result(raw_syscall6(
+        Syscall::AudioOp,
+        zirvos_abi::AudioOp::SetSink as u64,
+        mode as u64,
+        0,
+        0,
+        0,
+        0,
+    ))?;
+    Ok(res as u8)
+}
+
+/// Returns `(sink_mode, bt_active_sinks, bt_sharing_enabled)`.
+pub fn audio_get_sink() -> KResult<(u8, u8, bool)> {
+    let raw = to_result(raw_syscall6(
+        Syscall::AudioOp,
+        zirvos_abi::AudioOp::GetSink as u64,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ))?;
+    Ok((
+        (raw & 0xFF) as u8,
+        ((raw >> 8) & 0xFF) as u8,
+        ((raw >> 16) & 1) != 0,
+    ))
+}
+
+pub fn audio_probe_report(buf: &mut [u8]) -> KResult<usize> {
+    let n = to_result(raw_syscall6(
+        Syscall::AudioOp,
+        zirvos_abi::AudioOp::GetProbe as u64,
+        buf.as_mut_ptr() as u64,
+        buf.len() as u64,
+        0,
+        0,
+        0,
+    ))?;
+    Ok(n as usize)
+}
+
+pub fn android_status(buf: &mut [u8]) -> KResult<usize> {
+    let n = to_result(raw_syscall6(
+        Syscall::NetOp,
+        zirvos_abi::NetOp::AndroidStatus as u64,
+        buf.as_mut_ptr() as u64,
+        buf.len() as u64,
+        0,
+        0,
+        0,
+    ))?;
+    Ok(n as usize)
+}
+
+pub fn android_tether_enable() -> KResult<()> {
+    to_result(raw_syscall6(
+        Syscall::NetOp,
+        zirvos_abi::NetOp::AndroidTetherEnable as u64,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ))?;
+    Ok(())
+}
+
+pub fn hw_driver_report(buf: &mut [u8]) -> KResult<usize> {
+    let n = to_result(raw_syscall6(
+        Syscall::NetOp,
+        zirvos_abi::NetOp::HwDriverReport as u64,
+        buf.as_mut_ptr() as u64,
+        buf.len() as u64,
+        0,
+        0,
+        0,
+    ))?;
+    Ok(n as usize)
+}
+
 pub fn user_session() -> KResult<zirvos_abi::SessionInfo> {
     let mut info = zirvos_abi::SessionInfo::default();
     to_result(raw_syscall6(

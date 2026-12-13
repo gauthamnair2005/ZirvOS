@@ -250,7 +250,10 @@ foreach ($spec in $DocSpecs) {
     if (-not (Test-Path $full)) { continue }
     $md = [System.IO.File]::ReadAllText($full, [System.Text.UTF8Encoding]::new($false))
     # Tokenize OS release version references so site/version.js governs docs globally
-    $md = $md.Replace("zirvos-v1.0-beta.iso", "{{ISO}}").Replace("zirvos-v1.0-beta-uefi.img", "{{IMG}}").Replace("v1.0 Beta", "{{FULL}}").Replace("v1.0-beta", "{{TAG}}")
+    $md = [regex]::Replace($md, 'zirvos-v1\.\d+(?:\.\d+)?(?:-beta)?\.iso', '{{ISO}}')
+    $md = [regex]::Replace($md, 'zirvos-v1\.\d+(?:\.\d+)?(?:-beta)?-uefi\.img', '{{IMG}}')
+    $md = [regex]::Replace($md, 'v1\.\d+ Beta', '{{FULL}}')
+    $md = [regex]::Replace($md, 'v1\.\d+-beta', '{{TAG}}')
     $res = Render-Markdown $md $spec.id $spec.title
     $docsMap[$spec.id] = [ordered]@{
         id    = $spec.id

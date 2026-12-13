@@ -266,10 +266,10 @@ def build_site() -> None:
             continue
         md_text = path.read_text(encoding="utf-8")
         # Tokenize OS release version references so site/version.js governs docs globally
-        md_text = md_text.replace("zirvos-v1.0-beta.iso", "{{ISO}}")
-        md_text = md_text.replace("zirvos-v1.0-beta-uefi.img", "{{IMG}}")
-        md_text = md_text.replace("v1.0 Beta", "{{FULL}}")
-        md_text = md_text.replace("v1.0-beta", "{{TAG}}")
+        md_text = re.sub(r"zirvos-v1\.\d+(?:\.\d+)?(?:-beta)?\.iso", "{{ISO}}", md_text)
+        md_text = re.sub(r"zirvos-v1\.\d+(?:\.\d+)?(?:-beta)?-uefi\.img", "{{IMG}}", md_text)
+        md_text = re.sub(r"v1\.\d+ Beta", "{{FULL}}", md_text)
+        md_text = re.sub(r"v1\.\d+-beta", "{{TAG}}", md_text)
         rendered_html, toc, entries = render_markdown(md_text, doc_id, title)
         docs_map[doc_id] = {
             "id": doc_id,

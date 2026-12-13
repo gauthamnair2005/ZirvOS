@@ -14,11 +14,13 @@ use crate::drivers::{self, keyboard, mouse, pci, DriverDomain, DriverInfo};
 use crate::kprintln;
 use crate::mm::{self, frame, phys_to_virt};
 use crate::sync::IrqSpinLock;
-use core::sync::atomic::{fence, AtomicBool, AtomicUsize, Ordering};
+use core::sync::atomic::{fence, AtomicBool, AtomicU32, AtomicUsize, Ordering};
 
 const RING_TRBS: usize = 256; // 256 * 16 bytes = 4096 bytes (exact 4 KiB page)
 const MAX_HID_EPS: usize = 24;
 const CTRL_BUF_MAX: usize = 2048; // Fits comfortably inside 4096-byte page
+const BULK_DMA_PAGES: usize = 1; // 4 KiB single-page DMA buffer per Bulk EP (never crosses 64 KiB xHCI boundary!)
+const BULK_DMA_BYTES: usize = BULK_DMA_PAGES * 4096;
 
 // xHCI TRB Types
 const TRB_NORMAL: u32 = 1;
@@ -27,10 +29,12 @@ const TRB_DATA: u32 = 3;
 const TRB_STATUS: u32 = 4;
 const TRB_LINK: u32 = 6;
 const TRB_ENABLE_SLOT: u32 = 9;
+const TRB_DISABLE_SLOT: u32 = 10;
 const TRB_ADDRESS_DEVICE: u32 = 11;
 const TRB_CONFIGURE_EP: u32 = 12;
 const TRB_EVALUATE_CTX: u32 = 13;
 const TRB_RESET_EP: u32 = 14;
+const TRB_STOP_EP: u32 = 15;
 const TRB_SET_TR_DEQUEUE: u32 = 16;
 const TRB_TRANSFER_EVENT: u32 = 32;
 const TRB_CMD_COMPLETE: u32 = 33;
@@ -134,6 +138,62 @@ impl Ring {
 enum HidKind {
     Keyboard,
     Mouse,
+    Consumer,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum UsbBulkKind {
+    MassStorage,
+    AndroidRndis,
+    AndroidCdcEcm,
+    AndroidCdcNcm,
+    AndroidMtp,
+}
+
+struct BulkUsbDevice {
+    handle: u32,
+    slot_id: u8,
+    root_port_idx: u8,
+    ep0_ring_idx: usize,
+    bulk_in_ep: u8,
+    bulk_out_ep: u8,
+    bulk_in_dci: u8,
+    bulk_out_dci: u8,
+    bulk_in_ring: Ring,
+    bulk_out_ring: Ring,
+    bulk_in_buf_phys: u64,
+    bulk_in_buf_virt: u64,
+    bulk_out_buf_phys: u64,
+    bulk_out_buf_virt: u64,
+    kind: UsbBulkKind,
+    async_rx_mode: bool,
+    async_rx_queue: VecDeque<Vec<u8>>,
+    err_streak: u8,
+    active: bool,
+}
+
+#[derive(Clone, Copy)]
+struct PendingBulkAttach {
+    handle: u32,
+    kind: UsbBulkKind,
+    vid: u16,
+    pid: u16,
+    iface_num: u8,
+    ctrl_iface_num: u8,
+    root_port_id: u8,
+}
+
+#[derive(Clone, Copy)]
+struct ParsedBulkIface {
+    config_val: u8,
+    kind: UsbBulkKind,
+    ctrl_iface_num: u8,
+    data_iface_num: u8,
+    data_alt_setting: u8,
+    bulk_in_ep: u8,
+    bulk_in_mps: u16,
+    bulk_out_ep: u8,
+    bulk_out_mps: u16,
 }
 
 struct HidEndpoint {
@@ -143,6 +203,7 @@ struct HidEndpoint {
     iface_num: u8,
     kind: HidKind,
     boot_active: bool,
+    consumer_report_id: u8,
     mouse_layout: HidMouseLayout,
     fallback_layout: HidMouseLayout,
     max_pkt: u16,
@@ -215,7 +276,11 @@ struct XhciController {
     ep0_slots: Vec<Ep0Slot>,
     hid_eps: Vec<HidEndpoint>,
     bt_dev: Option<BtUsbDevice>,
+    bulk_devs: Vec<BulkUsbDevice>,
+    pending_bulk_attaches: Vec<PendingBulkAttach>,
+    pending_bulk_detaches: Vec<(u32, UsbBulkKind)>,
     port_connected: [bool; 32],
+    port_fail_count: [u8; 32],
     hotplug_mask: u32,
     hotplug_ready_tsc: u64,
     last_port_scan_tsc: u64,
@@ -225,6 +290,7 @@ static XHCI: IrqSpinLock<Vec<XhciController>> = IrqSpinLock::new(Vec::new());
 static XHCI_ACTIVE: AtomicBool = AtomicBool::new(false);
 static XHCI_KBD_COUNT: AtomicUsize = AtomicUsize::new(0);
 static XHCI_MOUSE_COUNT: AtomicUsize = AtomicUsize::new(0);
+static NEXT_BULK_HANDLE: AtomicU32 = AtomicU32::new(1);
 
 #[derive(Clone, Copy)]
 struct ParsedHidIface {
@@ -337,7 +403,7 @@ impl XhciController {
         unsafe {
             self.ring_doorbell(0, 0);
         }
-        let deadline = Timeout::from_ms(500);
+        let deadline = Timeout::from_ms(160);
         while !deadline.expired() {
             if let Some(ev) = self.pop_event() {
                 let ev_type = (ev.control >> 10) & 0x3F;
@@ -345,8 +411,8 @@ impl XhciController {
                     let cc = ((ev.status >> 24) & 0xFF) as u8;
                     let slot_id = ((ev.control >> 24) & 0xFF) as u8;
                     return Some((cc, slot_id));
-                } else if ev_type == TRB_TRANSFER_EVENT {
-                    self.handle_bt_transfer_event(ev);
+                } else {
+                    self.dispatch_background_event(ev);
                 }
             } else {
                 core::hint::spin_loop();
@@ -356,14 +422,16 @@ impl XhciController {
     }
 
     /// Handle an asynchronous Bluetooth HCI Event (Interrupt IN) or ACL RX (Bulk IN) transfer event.
-    /// Returns `true` if the event belonged to the bound USB Bluetooth controller.
-    fn handle_bt_transfer_event(&mut self, ev: Trb) -> bool {
+    /// Returns `(matched, optional_reset_ep)` so transient STALL / USB errors automatically reset and
+    /// re-arm the endpoint instead of silently killing HCI events after firmware reboot.
+    fn handle_bt_transfer_event(&mut self, ev: Trb) -> (bool, Option<(u8, u8, u64)>) {
         let slot_id = ((ev.control >> 24) & 0xFF) as u8;
         let dci = ((ev.control >> 16) & 0x1F) as u8;
         let cc = ((ev.status >> 24) & 0xFF) as u8;
         let residual = (ev.status & 0x00FF_FFFF) as usize;
 
         let mut ring_db: Option<(u8, u32)> = None;
+        let mut need_reset_ep: Option<(u8, u8, u64)> = None;
         let mut matched = false;
 
         if let Some(ref mut bt) = self.bt_dev {
@@ -377,6 +445,8 @@ impl XhciController {
                             let avail = bt.evt_reasm.len().saturating_sub(bt.evt_reasm_len);
                             let take = transferred.min(avail);
                             unsafe {
+                                arch::hw::clflush_range(bt.evt_buf_virt as *const u8, take);
+                                arch::hw::dma_rmb();
                                 core::ptr::copy_nonoverlapping(
                                     bt.evt_buf_virt as *const u8,
                                     bt.evt_reasm.as_mut_ptr().add(bt.evt_reasm_len),
@@ -415,9 +485,24 @@ impl XhciController {
                         ring_db = Some((slot_id, dci as u32));
                     } else if cc == CC_STALL_ERROR || cc == CC_USB_TX_ERROR {
                         bt.err_streak = bt.err_streak.saturating_add(1);
-                        if bt.err_streak > 8 {
+                        bt.evt_reasm_len = 0;
+                        if bt.err_streak <= 6 {
+                            let mps = bt.evt_mps as u32;
+                            let buf_phys = bt.evt_buf_phys;
+                            let dq = bt.evt_ring.enqueue_ptr_with_cycle();
+                            bt.evt_ring
+                                .push(buf_phys, mps, (TRB_NORMAL << 10) | (1 << 5) | (1 << 2));
+                            need_reset_ep = Some((slot_id, dci, dq));
+                        } else {
                             bt.active = false;
                         }
+                    } else {
+                        // Other transient completion codes: keep Interrupt IN armed
+                        let mps = bt.evt_mps as u32;
+                        let buf_phys = bt.evt_buf_phys;
+                        bt.evt_ring
+                            .push(buf_phys, mps, (TRB_NORMAL << 10) | (1 << 5) | (1 << 2));
+                        ring_db = Some((slot_id, dci as u32));
                     }
                 } else if bt.acl_in_dci != 0 && dci == bt.acl_in_dci {
                     matched = true;
@@ -428,6 +513,8 @@ impl XhciController {
                             let mut pkt = [0u8; 512];
                             let n = transferred.min(pkt.len());
                             unsafe {
+                                arch::hw::clflush_range(bt.acl_in_buf_virt as *const u8, n);
+                                arch::hw::dma_rmb();
                                 core::ptr::copy_nonoverlapping(
                                     bt.acl_in_buf_virt as *const u8,
                                     pkt.as_mut_ptr(),
@@ -447,6 +534,16 @@ impl XhciController {
                             );
                             ring_db = Some((slot_id, dci as u32));
                         }
+                    } else if cc == CC_STALL_ERROR || cc == CC_USB_TX_ERROR {
+                        if let Some(ref mut ring) = bt.acl_in_ring {
+                            let dq = ring.enqueue_ptr_with_cycle();
+                            ring.push(
+                                bt.acl_in_buf_phys,
+                                512,
+                                (TRB_NORMAL << 10) | (1 << 5) | (1 << 2),
+                            );
+                            need_reset_ep = Some((slot_id, dci, dq));
+                        }
                     }
                 }
             }
@@ -457,7 +554,252 @@ impl XhciController {
                 self.ring_doorbell(sid, db);
             }
         }
+        (matched, need_reset_ep)
+    }
+
+    /// Handle an asynchronous Bulk IN Transfer Event for Android USB Tethering (`RNDIS`/`CDC-ECM`/`NCM`).
+    /// Keeps one persistent Bulk IN TRB armed so network polling is 100% non-blocking (zero `TRB_STOP_EP`!).
+    fn handle_async_bulk_rx_event(&mut self, ev: Trb) -> bool {
+        let slot_id = ((ev.control >> 24) & 0xFF) as u8;
+        let dci = ((ev.control >> 16) & 0x1F) as u8;
+        let cc = ((ev.status >> 24) & 0xFF) as u8;
+        let residual = (ev.status & 0x00FF_FFFF) as usize;
+        let mut ring_db: Option<(u8, u32)> = None;
+        let mut matched = false;
+
+        for bd in self.bulk_devs.iter_mut() {
+            if bd.active && bd.async_rx_mode && bd.slot_id == slot_id && bd.bulk_in_dci == dci {
+                matched = true;
+                if cc == CC_SUCCESS || cc == CC_SHORT_PACKET {
+                    bd.err_streak = 0;
+                    let req_len = 4096usize;
+                    let xfer = req_len.saturating_sub(residual);
+                    if xfer > 0 {
+                        let mut pkt = alloc::vec![0u8; xfer];
+                        unsafe {
+                            arch::hw::clflush_range(bd.bulk_in_buf_virt as *const u8, xfer);
+                            arch::hw::dma_rmb();
+                            core::ptr::copy_nonoverlapping(
+                                bd.bulk_in_buf_virt as *const u8,
+                                pkt.as_mut_ptr(),
+                                xfer,
+                            );
+                        }
+                        if bd.async_rx_queue.len() >= 16 {
+                            bd.async_rx_queue.pop_front();
+                        }
+                        bd.async_rx_queue.push_back(pkt);
+                    }
+                    unsafe {
+                        arch::hw::clflush_range(bd.bulk_in_buf_virt as *const u8, 4096);
+                    }
+                    arch::hw::dma_mb();
+                    bd.bulk_in_ring.push(
+                        bd.bulk_in_buf_phys,
+                        4096,
+                        (TRB_NORMAL << 10) | (1 << 5) | (1 << 2),
+                    );
+                    ring_db = Some((slot_id, dci as u32));
+                } else {
+                    bd.err_streak = bd.err_streak.saturating_add(1);
+                    if bd.err_streak > 4 {
+                        bd.active = false;
+                        self.pending_bulk_detaches.push((bd.handle, bd.kind));
+                    }
+                }
+                break;
+            }
+        }
+
+        if let Some((sid, db)) = ring_db {
+            unsafe {
+                self.ring_doorbell(sid, db);
+            }
+        }
         matched
+    }
+
+    fn handle_port_status_event(&mut self, ev: Trb) {
+        let port_id = ((ev.param >> 24) & 0xFF) as u8;
+        if port_id >= 1 && port_id <= self.max_ports {
+            let idx = (port_id - 1) as usize;
+            let off = 0x400 + idx * 0x10;
+            let ps = unsafe { self.rd32(self.op_base, off) };
+            // Acknowledge CSC/PRC/PEC change bits
+            unsafe {
+                self.wr32(
+                    self.op_base,
+                    off,
+                    (ps & 0x0E00_0200) | (1 << 17) | (1 << 18) | (1 << 21),
+                );
+            }
+            if (ps & 1) == 0 {
+                self.port_connected[idx] = false;
+                self.port_fail_count[idx] = 0;
+                self.hotplug_mask &= !(1u32 << idx);
+                for ep in self.hid_eps.iter_mut() {
+                    if ep.root_port_idx as usize == idx {
+                        ep.active = false;
+                    }
+                }
+                if let Some(ref mut bt) = self.bt_dev {
+                    if bt.root_port_idx as usize == idx {
+                        bt.active = false;
+                    }
+                }
+                for bd in self.bulk_devs.iter_mut() {
+                    if bd.active && bd.root_port_idx as usize == idx {
+                        bd.active = false;
+                        self.pending_bulk_detaches.push((bd.handle, bd.kind));
+                    }
+                }
+            } else if !self.port_connected[idx] {
+                self.hotplug_mask |= 1u32 << idx;
+                self.hotplug_ready_tsc = arch::rdtsc().wrapping_add(arch::ticks_for_us(300_000));
+            }
+        }
+    }
+
+    /// Process a USB HID Interrupt IN Transfer Event (Mouse / Keyboard / Consumer Media Keys)
+    /// and immediately re-arm its Interrupt IN TRB so hot-plugging another device never kills input.
+    fn handle_hid_transfer_event(&mut self, ev: Trb) -> Option<(u8, u8, u64)> {
+        let slot_id = ((ev.control >> 24) & 0xFF) as u8;
+        let dci = ((ev.control >> 16) & 0x1F) as u8;
+        let cc = ((ev.status >> 24) & 0xFF) as u8;
+        let residual = (ev.status & 0x00FF_FFFF) as usize;
+        let mut need_reset_ep: Option<(u8, u8, u64)> = None;
+        let mut ring_db: Option<(u8, u32)> = None;
+
+        if let Some(ep) = self
+            .hid_eps
+            .iter_mut()
+            .find(|e| e.active && e.slot_id == slot_id && e.dci == dci)
+        {
+            if cc == CC_SUCCESS || cc == CC_SHORT_PACKET {
+                ep.err_streak = 0;
+                let transferred = (ep.max_pkt as usize).saturating_sub(residual);
+                let mut report = [0u8; 64];
+                let copy_len = transferred.min(report.len());
+                unsafe {
+                    if copy_len > 0 {
+                        arch::hw::clflush_range(ep.buf_virt as *const u8, copy_len);
+                    }
+                    arch::hw::dma_rmb();
+                    core::ptr::copy_nonoverlapping(
+                        ep.buf_virt as *const u8,
+                        report.as_mut_ptr(),
+                        copy_len,
+                    );
+                }
+                match ep.kind {
+                    HidKind::Keyboard if copy_len >= 8 => {
+                        let mut krep = [0u8; 8];
+                        krep.copy_from_slice(&report[..8]);
+                        keyboard::push_hid_boot_report(&krep);
+                    }
+                    HidKind::Mouse if copy_len >= 3 => {
+                        let slice = &report[..copy_len];
+                        if ep.boot_active {
+                            if ep.fallback_layout.valid
+                                && ep.fallback_layout.report_id != 0
+                                && copy_len > 4
+                                && slice[0] == ep.fallback_layout.report_id
+                            {
+                                if let Some((btns, dx, dy, dz, is_abs)) =
+                                    ep.fallback_layout.decode(slice)
+                                {
+                                    dispatch_mouse_sample(
+                                        &ep.fallback_layout,
+                                        btns,
+                                        dx,
+                                        dy,
+                                        dz,
+                                        is_abs,
+                                    );
+                                }
+                            } else {
+                                let buttons = slice[0] & 0x07;
+                                let dx = slice[1] as i8 as i32;
+                                let dy = slice[2] as i8 as i32;
+                                let dz = if copy_len >= 4 { slice[3] as i8 as i32 } else { 0 };
+                                mouse::push_relative(dx, dy, dz, buttons);
+                            }
+                        } else if let Some((btns, dx, dy, dz, is_abs)) =
+                            ep.mouse_layout.decode(slice)
+                        {
+                            dispatch_mouse_sample(
+                                &ep.mouse_layout,
+                                btns,
+                                dx,
+                                dy,
+                                dz,
+                                is_abs,
+                            );
+                        }
+                    }
+                    HidKind::Consumer if copy_len >= 1 => {
+                        let slice = &report[..copy_len];
+                        let body = if ep.consumer_report_id != 0
+                            && slice[0] == ep.consumer_report_id
+                            && slice.len() >= 2
+                        {
+                            &slice[1..]
+                        } else {
+                            slice
+                        };
+                        let usage = if body.len() >= 2 {
+                            u16::from_le_bytes([body[0], body[1]])
+                        } else {
+                            body[0] as u16
+                        };
+                        if usage != 0 {
+                            keyboard::push_hid_consumer_usage(usage);
+                        }
+                    }
+                    _ => {}
+                }
+
+                // Re-arm the next Interrupt IN transfer immediately
+                let mps = ep.max_pkt as u32;
+                let buf_phys = ep.buf_phys;
+                ep.ring
+                    .push(buf_phys, mps, (TRB_NORMAL << 10) | (1 << 5) | (1 << 2));
+                ring_db = Some((slot_id, dci as u32));
+            } else if cc == CC_STALL_ERROR || cc == CC_USB_TX_ERROR {
+                ep.err_streak = ep.err_streak.saturating_add(1);
+                if ep.err_streak <= 3 {
+                    let mps = ep.max_pkt as u32;
+                    let buf_phys = ep.buf_phys;
+                    let dq = ep.ring.enqueue_ptr_with_cycle();
+                    ep.ring
+                        .push(buf_phys, mps, (TRB_NORMAL << 10) | (1 << 5) | (1 << 2));
+                    need_reset_ep = Some((slot_id, dci, dq));
+                } else {
+                    ep.active = false;
+                }
+            }
+        }
+
+        if let Some((sid, db)) = ring_db {
+            unsafe {
+                self.ring_doorbell(sid, db);
+            }
+        }
+        need_reset_ep
+    }
+
+    /// Dispatch any background Event Ring TRB (Port Change, BT, Async Bulk RX, HID Mouse/Keyboard)
+    /// that arrives while waiting for an unrelated synchronous command or control/bulk transfer.
+    fn dispatch_background_event(&mut self, ev: Trb) {
+        let ev_type = (ev.control >> 10) & 0x3F;
+        if ev_type == TRB_PORT_STATUS_CHANGE {
+            self.handle_port_status_event(ev);
+        } else if ev_type == TRB_TRANSFER_EVENT {
+            let (bt_matched, _) = self.handle_bt_transfer_event(ev);
+            if !bt_matched && !self.handle_async_bulk_rx_event(ev) {
+                let _ = self.handle_hid_transfer_event(ev);
+            }
+        }
     }
 
     /// Recover a Halted EP0 after a STALL or USB error so subsequent control transfers succeed.
@@ -497,11 +839,15 @@ impl XhciController {
             let n = src.len().min(CTRL_BUF_MAX);
             unsafe {
                 core::ptr::copy_nonoverlapping(src.as_ptr(), buf_virt as *mut u8, n);
+                arch::hw::clflush_range(buf_virt as *const u8, n);
             }
+            arch::hw::dma_wmb();
         } else if data_in && clamped_len > 0 {
             unsafe {
                 core::ptr::write_bytes(buf_virt as *mut u8, 0, clamped_len as usize);
+                arch::hw::clflush_range(buf_virt as *const u8, clamped_len as usize);
             }
+            arch::hw::dma_mb();
         }
 
         let setup_pkt: u64 = (bm_req_type as u64)
@@ -545,7 +891,7 @@ impl XhciController {
             self.ring_doorbell(slot_id, 1); // DCI 1 = EP0
         }
 
-        let deadline = Timeout::from_ms(500);
+        let deadline = Timeout::from_ms(200);
         while !deadline.expired() {
             if let Some(ev) = self.pop_event() {
                 let ev_type = (ev.control >> 10) & 0x3F;
@@ -556,6 +902,15 @@ impl XhciController {
                     if ev_slot == slot_id && ev_dci == 1 {
                         if ev.param == status_trb_phys {
                             if cc == CC_SUCCESS || cc == CC_SHORT_PACKET {
+                                if data_in && clamped_len > 0 {
+                                    unsafe {
+                                        arch::hw::clflush_range(
+                                            buf_virt as *const u8,
+                                            clamped_len as usize,
+                                        );
+                                    }
+                                    arch::hw::dma_rmb();
+                                }
                                 return true;
                             }
                             self.recover_ep0_stall(slot_id, ep0_idx);
@@ -566,14 +921,30 @@ impl XhciController {
                             return false;
                         }
                     } else {
-                        self.handle_bt_transfer_event(ev);
+                        self.dispatch_background_event(ev);
                     }
+                } else {
+                    self.dispatch_background_event(ev);
                 }
             } else {
                 core::hint::spin_loop();
             }
         }
-        self.recover_ep0_stall(slot_id, ep0_idx);
+        if self
+            .run_command(
+                0,
+                0,
+                (TRB_STOP_EP << 10) | (1 << 16) | ((slot_id as u32) << 24),
+            )
+            .is_some()
+        {
+            let new_dq = self.ep0_slots[ep0_idx].ring.enqueue_ptr_with_cycle();
+            let _ = self.run_command(
+                new_dq,
+                0,
+                (TRB_SET_TR_DEQUEUE << 10) | (1 << 16) | ((slot_id as u32) << 24),
+            );
+        }
         false
     }
 
@@ -668,8 +1039,10 @@ impl XhciController {
                     let sp_page = frame::alloc_zeroed_frame()?;
                     core::ptr::write_volatile(sp_arr_virt.add(i), sp_page);
                 }
+                arch::hw::clflush_range(sp_arr_virt as *const u8, max_scratchpads * 8);
                 core::ptr::write_volatile(dcbaa_virt as *mut u64, sp_arr_phys);
             }
+            arch::hw::clflush_range(dcbaa_virt as *const u8, 4096);
 
             // 5. Allocate Command Ring, Event Ring, and ERST
             let cmd_ring = Ring::new()?;
@@ -685,6 +1058,9 @@ impl XhciController {
                     _rsv: 0,
                 },
             );
+            arch::hw::clflush_range(erst_virt as *const u8, 64);
+            arch::hw::clflush_range(evt_virt as *const u8, 4096);
+            arch::hw::dma_mb();
 
             let mut ctrl = Self {
                 op_base,
@@ -702,7 +1078,11 @@ impl XhciController {
                 ep0_slots: Vec::new(),
                 hid_eps: Vec::new(),
                 bt_dev: None,
+                bulk_devs: Vec::new(),
+                pending_bulk_attaches: Vec::new(),
+                pending_bulk_detaches: Vec::new(),
                 port_connected: [false; 32],
+                port_fail_count: [0; 32],
                 hotplug_mask: 0,
                 hotplug_ready_tsc: 0,
                 last_port_scan_tsc: arch::rdtsc(),
@@ -824,10 +1204,17 @@ impl XhciController {
 
         let ps = unsafe { self.rd32(self.op_base, port_off) };
         if (ps & 0x03) != 0x03 {
+            self.port_fail_count[port_idx as usize] =
+                self.port_fail_count[port_idx as usize].saturating_add(1);
+            if self.port_fail_count[port_idx as usize] >= 2 {
+                // Stop hammering a charging-only or reset-rejecting USB port until physically unplugged
+                self.port_connected[port_idx as usize] = true;
+            }
             return; // Not connected + enabled
         }
 
         self.port_connected[port_idx as usize] = true;
+        self.port_fail_count[port_idx as usize] = 0;
         let speed = (ps >> 10) & 0x0F;
         let _ = self.setup_device(port_id, speed, 0, 0, 0, 0);
     }
@@ -861,7 +1248,13 @@ impl XhciController {
                 (self.dcbaa_virt as *mut u64).add(slot_id as usize),
                 dev_ctx_phys,
             );
+            arch::hw::clflush_range(
+                ((self.dcbaa_virt as *mut u64).add(slot_id as usize)) as *const u8,
+                8,
+            );
+            arch::hw::clflush_range(dev_ctx_virt as *const u8, 4096);
         }
+        arch::hw::dma_mb();
 
         let mut ep0_max_pkt: u32 = match speed {
             1 => 8,   // Full Speed (refined after 8-byte device descriptor)
@@ -901,8 +1294,9 @@ impl XhciController {
                 self.ctx_write(in_ctx_virt, 2, 2, dq as u32);
                 self.ctx_write(in_ctx_virt, 2, 3, (dq >> 32) as u32);
                 self.ctx_write(in_ctx_virt, 2, 4, 8);
+                arch::hw::clflush_range(in_ctx_virt as *const u8, 4096);
             }
-            fence(Ordering::SeqCst);
+            arch::hw::dma_wmb();
 
             if let Some((cc_addr, _)) = self.run_command(
                 in_ctx_phys,
@@ -919,6 +1313,7 @@ impl XhciController {
             }
         }
         if !addressed {
+            let _ = self.run_command(0, 0, (TRB_DISABLE_SLOT << 10) | ((slot_id as u32) << 24));
             return None;
         }
         // USB 2.0 spec §9.2.6.3: >= 2 ms SET_ADDRESS recovery window
@@ -943,8 +1338,9 @@ impl XhciController {
                 core::ptr::write_bytes(in_ctx_virt as *mut u8, 0, 4096);
                 self.ctx_write(in_ctx_virt, 0, 1, 1 << 1); // Evaluate EP0 only
                 self.ctx_write(in_ctx_virt, 2, 1, (ep0_max_pkt << 16) | (4 << 3) | (3 << 1));
+                arch::hw::clflush_range(in_ctx_virt as *const u8, 4096);
             }
-            fence(Ordering::SeqCst);
+            arch::hw::dma_wmb();
             let _ = self.run_command(
                 in_ctx_phys,
                 0,
@@ -1031,9 +1427,32 @@ impl XhciController {
             );
         }
 
+        // 6A3. USB Mass Storage (Pendrives), Android USB Tether (RNDIS/CDC-ECM/NCM), & Android MTP
+        let bulk_ifaces = parse_bulk_interfaces(
+            &cfg_buf[..cfg_len],
+            dev_class,
+            dev_subclass,
+            dev_proto,
+            vid,
+        );
+        if !bulk_ifaces.is_empty() {
+            return self.setup_bulk_devices(
+                slot_id,
+                ep0_idx,
+                root_port_id,
+                dev_ctx_virt,
+                in_ctx_phys,
+                in_ctx_virt,
+                &bulk_ifaces,
+                vid,
+                pid,
+            );
+        }
+
         // 6B. Parse Configuration Descriptor for ALL HID interfaces (Boot + Report Protocol)
         let hid_ifaces = parse_hid_interfaces(&cfg_buf[..cfg_len]);
         if hid_ifaces.is_empty() {
+            let _ = self.run_command(0, 0, (TRB_DISABLE_SLOT << 10) | ((slot_id as u32) << 24));
             return None;
         }
 
@@ -1044,7 +1463,7 @@ impl XhciController {
         }
         arch::busy_wait_ms(5);
 
-        // 8. Configure each matched HID Interrupt IN endpoint (supports composite kbd+mouse dongles!)
+        // 8. Configure each matched HID Interrupt IN endpoint (supports composite kbd+mouse+consumer dongles!)
         let mut max_dci = 1u32;
         for iface in hid_ifaces {
             if self.hid_eps.len() >= MAX_HID_EPS {
@@ -1080,6 +1499,16 @@ impl XhciController {
                     }
                     parsed_desc = hid_parse::parse_report_descriptor(&rbuf[..n]);
                 }
+            }
+
+            if parsed_desc.touchpad.valid {
+                crate::drivers::touchpad_hal::register_device(
+                    crate::drivers::touchpad_hal::TouchpadTransport::UsbHid,
+                    vid,
+                    pid,
+                    0,
+                    2,
+                );
             }
 
             let (kind, boot_active, mouse_layout, fallback_layout) = if iface.proto == 1 {
@@ -1138,12 +1567,19 @@ impl XhciController {
                     )
                 }
             } else {
-                // Generic HID (proto == 0): promote only if Report Descriptor has Mouse or Keyboard
+                // Generic HID (proto == 0): Mouse, Keyboard, or Consumer Control (Fn/Media keys!)
                 if parsed_desc.mouse.valid {
                     (HidKind::Mouse, false, parsed_desc.mouse, parsed_desc.mouse)
                 } else if parsed_desc.has_keyboard {
                     (
                         HidKind::Keyboard,
+                        false,
+                        HidMouseLayout::empty(),
+                        HidMouseLayout::empty(),
+                    )
+                } else if parsed_desc.has_consumer {
+                    (
+                        HidKind::Consumer,
                         false,
                         HidMouseLayout::empty(),
                         HidMouseLayout::empty(),
@@ -1185,6 +1621,8 @@ impl XhciController {
             let mps = (iface.max_pkt as u32).clamp(1, 1024);
 
             unsafe {
+                arch::hw::clflush_range(dev_ctx_virt as *const u8, 4096);
+                arch::hw::dma_rmb();
                 core::ptr::write_bytes(in_ctx_virt as *mut u8, 0, 4096);
                 // Input Control Context: add Slot (bit 0) + this Interrupt IN EP (bit dci)
                 self.ctx_write(in_ctx_virt, 0, 1, (1 << 0) | (1u32 << dci));
@@ -1210,8 +1648,9 @@ impl XhciController {
                 self.ctx_write(in_ctx_virt, ep_ctx_idx, 2, dq as u32);
                 self.ctx_write(in_ctx_virt, ep_ctx_idx, 3, (dq >> 32) as u32);
                 self.ctx_write(in_ctx_virt, ep_ctx_idx, 4, (mps << 16) | mps);
+                arch::hw::clflush_range(in_ctx_virt as *const u8, 4096);
             }
-            fence(Ordering::SeqCst);
+            arch::hw::dma_wmb();
 
             let Some((cc_cfg, _)) = self.run_command(
                 in_ctx_phys,
@@ -1260,6 +1699,18 @@ impl XhciController {
                         mps
                     );
                 }
+                HidKind::Consumer => {
+                    kprintln!(
+                        "[xhci] port {} (route {:#x}) {:04x}:{:04x} USB Consumer Media Keys online (if={}, rid={}, mps={})",
+                        root_port_id,
+                        route_string,
+                        vid,
+                        pid,
+                        iface.iface_num,
+                        parsed_desc.consumer_report_id,
+                        mps
+                    );
+                }
             }
 
             self.hid_eps.push(HidEndpoint {
@@ -1269,6 +1720,7 @@ impl XhciController {
                 iface_num: iface.iface_num,
                 kind,
                 boot_active,
+                consumer_report_id: parsed_desc.consumer_report_id,
                 mouse_layout,
                 fallback_layout,
                 max_pkt: mps as u16,
@@ -1332,6 +1784,8 @@ impl XhciController {
         };
 
         unsafe {
+            arch::hw::clflush_range(dev_ctx_virt as *const u8, 4096);
+            arch::hw::dma_rmb();
             core::ptr::write_bytes(in_ctx_virt as *mut u8, 0, 4096);
             let slot_dw0 = self.ctx_read(dev_ctx_virt, 0, 0);
             let slot_dw1 = self.ctx_read(dev_ctx_virt, 0, 1);
@@ -1399,8 +1853,9 @@ impl XhciController {
                 );
                 self.ctx_write(in_ctx_virt, 1, 3, slot_dw3);
             }
+            arch::hw::clflush_range(in_ctx_virt as *const u8, 4096);
         }
-        fence(Ordering::SeqCst);
+        arch::hw::dma_wmb();
 
         let _ = self.run_command(
             in_ctx_phys,
@@ -1577,6 +2032,8 @@ impl XhciController {
         // 3. Configure xHCI endpoints (Interrupt IN + Bulk IN + Bulk OUT) in a single CONFIGURE_EP command
         let evt_interval = compute_xhci_interval(speed, bt_if.intr_in_interval);
         unsafe {
+            arch::hw::clflush_range(dev_ctx_virt as *const u8, 4096);
+            arch::hw::dma_rmb();
             core::ptr::write_bytes(in_ctx_virt as *mut u8, 0, 4096);
             self.ctx_write(in_ctx_virt, 0, 1, add_flags);
             let slot_dw0 = self.ctx_read(dev_ctx_virt, 0, 0);
@@ -1620,8 +2077,9 @@ impl XhciController {
                 self.ctx_write(in_ctx_virt, bo, 3, (bdq >> 32) as u32);
                 self.ctx_write(in_ctx_virt, bo, 4, mps32.max(64));
             }
+            arch::hw::clflush_range(in_ctx_virt as *const u8, 4096);
         }
-        fence(Ordering::SeqCst);
+        arch::hw::dma_wmb();
 
         let (cc_cfg, _) = self.run_command(
             in_ctx_phys,
@@ -1639,7 +2097,16 @@ impl XhciController {
             return None;
         }
 
-        // 4. Arm Interrupt IN (HCI Events) & Bulk IN (ACL RX) immediately
+        // 4. Flush newly zeroed DMA buffers from CPU cache before arming initial RX TRBs
+        unsafe {
+            arch::hw::clflush_range(evt_buf_virt as *const u8, 4096);
+            if acl_in_buf_virt != 0 {
+                arch::hw::clflush_range(acl_in_buf_virt as *const u8, 4096);
+            }
+        }
+        arch::hw::dma_mb();
+
+        // Arm Interrupt IN (HCI Events) & Bulk IN (ACL RX) immediately
         evt_ring.push(evt_buf_phys, evt_mps, (TRB_NORMAL << 10) | (1 << 5) | (1 << 2));
         unsafe {
             self.ring_doorbell(slot_id, evt_dci as u32);
@@ -1701,7 +2168,7 @@ impl XhciController {
     }
 
     fn bt_send_cmd_inner(&mut self, cmd: &[u8]) -> bool {
-        let Some((ep0_idx, iface_num)) = self.bt_dev.as_ref().and_then(|b| {
+        let Some((ep0_idx, _iface_num)) = self.bt_dev.as_ref().and_then(|b| {
             if b.active {
                 Some((b.ep0_ring_idx, b.iface_num))
             } else {
@@ -1713,13 +2180,14 @@ impl XhciController {
         if cmd.len() < 3 || cmd.len() > 260 {
             return false;
         }
-        // USB Bluetooth HCI Command Transport: Class Request OUT (0x20), bRequest=0, wValue=0, wIndex=iface
+        // USB Bluetooth HCI Command Transport (Core Spec Vol 4 Part B §2.2):
+        // bmRequestType = 0x20 (Class, Device recipient), bRequest = 0, wValue = 0, wIndex = 0
         self.control_transfer(
             ep0_idx,
             0x20,
             0x00,
             0x0000,
-            iface_num as u16,
+            0x0000,
             false,
             cmd.len() as u16,
             Some(cmd),
@@ -1739,7 +2207,9 @@ impl XhciController {
             };
             unsafe {
                 core::ptr::copy_nonoverlapping(pkt.as_ptr(), bt.acl_out_buf_virt as *mut u8, pkt.len());
+                arch::hw::clflush_range(bt.acl_out_buf_virt as *const u8, pkt.len());
             }
+            arch::hw::dma_wmb();
             let tp = ring.push(
                 bt.acl_out_buf_phys,
                 pkt.len() as u32,
@@ -1761,7 +2231,9 @@ impl XhciController {
                         let cc = ((ev.status >> 24) & 0xFF) as u8;
                         return cc == CC_SUCCESS || cc == CC_SHORT_PACKET;
                     }
-                    self.handle_bt_transfer_event(ev);
+                    self.dispatch_background_event(ev);
+                } else {
+                    self.dispatch_background_event(ev);
                 }
             } else {
                 core::hint::spin_loop();
@@ -1770,7 +2242,421 @@ impl XhciController {
         false
     }
 
-    fn poll_events(&mut self) {
+    #[allow(clippy::too_many_arguments)]
+    fn setup_bulk_devices(
+        &mut self,
+        slot_id: u8,
+        ep0_idx: usize,
+        root_port_id: u8,
+        dev_ctx_virt: u64,
+        in_ctx_phys: u64,
+        in_ctx_virt: u64,
+        ifaces: &[ParsedBulkIface],
+        vid: u16,
+        pid: u16,
+    ) -> Option<()> {
+        let cfg_val = ifaces[0].config_val as u16;
+        if !self.control_transfer(ep0_idx, 0x00, 9, cfg_val, 0, false, 0, None) {
+            return None;
+        }
+        arch::busy_wait_ms(10);
+
+        let mut max_dci = 1u32;
+        let mut bound_any = false;
+
+        for iface in ifaces {
+            if iface.data_alt_setting != 0 {
+                // CDC-ECM / CDC-NCM data interfaces require SET_INTERFACE(alt=1) to activate Bulk EPs
+                let _ = self.control_transfer(
+                    ep0_idx,
+                    0x01, // Standard Interface OUT
+                    11,   // SET_INTERFACE
+                    iface.data_alt_setting as u16,
+                    iface.data_iface_num as u16,
+                    false,
+                    0,
+                    None,
+                );
+                arch::busy_wait_ms(5);
+            }
+
+            let in_dci = iface.bulk_in_ep * 2 + 1;
+            let out_dci = iface.bulk_out_ep * 2;
+            if !(3..=31).contains(&in_dci) || !(2..=31).contains(&out_dci) {
+                continue;
+            }
+            let Some(in_ring) = Ring::new() else {
+                continue;
+            };
+            let Some(out_ring) = Ring::new() else {
+                continue;
+            };
+            let Some(in_buf_phys) = frame::alloc_zeroed_frame() else {
+                continue;
+            };
+            let Some(out_buf_phys) = frame::alloc_zeroed_frame() else {
+                continue;
+            };
+            let in_buf_virt = phys_to_virt(in_buf_phys);
+            let out_buf_virt = phys_to_virt(out_buf_phys);
+
+            if (in_dci as u32) > max_dci {
+                max_dci = in_dci as u32;
+            }
+            if (out_dci as u32) > max_dci {
+                max_dci = out_dci as u32;
+            }
+
+            let in_mps = (iface.bulk_in_mps as u32).clamp(64, 1024);
+            let out_mps = (iface.bulk_out_mps as u32).clamp(64, 1024);
+            let add_flags = (1u32 << 0) | (1u32 << in_dci) | (1u32 << out_dci);
+
+            unsafe {
+                arch::hw::clflush_range(dev_ctx_virt as *const u8, 4096);
+                arch::hw::dma_rmb();
+                core::ptr::write_bytes(in_ctx_virt as *mut u8, 0, 4096);
+                self.ctx_write(in_ctx_virt, 0, 1, add_flags);
+                let slot_dw0 = self.ctx_read(dev_ctx_virt, 0, 0);
+                let slot_dw1 = self.ctx_read(dev_ctx_virt, 0, 1);
+                let slot_dw2 = self.ctx_read(dev_ctx_virt, 0, 2);
+                let slot_dw3 = self.ctx_read(dev_ctx_virt, 0, 3);
+                self.ctx_write(in_ctx_virt, 1, 0, (slot_dw0 & !(0x1F << 27)) | (max_dci << 27));
+                self.ctx_write(in_ctx_virt, 1, 1, slot_dw1);
+                self.ctx_write(in_ctx_virt, 1, 2, slot_dw2);
+                self.ctx_write(in_ctx_virt, 1, 3, slot_dw3);
+
+                // Bulk IN Endpoint Context (EP Type = 6)
+                let bi = 1 + (in_dci as usize);
+                self.ctx_write(in_ctx_virt, bi, 0, 0);
+                self.ctx_write(in_ctx_virt, bi, 1, (in_mps << 16) | (6 << 3) | (3 << 1));
+                let bdq = in_ring.phys | 1;
+                self.ctx_write(in_ctx_virt, bi, 2, bdq as u32);
+                self.ctx_write(in_ctx_virt, bi, 3, (bdq >> 32) as u32);
+                self.ctx_write(in_ctx_virt, bi, 4, in_mps.max(512));
+
+                // Bulk OUT Endpoint Context (EP Type = 2)
+                let bo = 1 + (out_dci as usize);
+                self.ctx_write(in_ctx_virt, bo, 0, 0);
+                self.ctx_write(in_ctx_virt, bo, 1, (out_mps << 16) | (2 << 3) | (3 << 1));
+                let odq = out_ring.phys | 1;
+                self.ctx_write(in_ctx_virt, bo, 2, odq as u32);
+                self.ctx_write(in_ctx_virt, bo, 3, (odq >> 32) as u32);
+                self.ctx_write(in_ctx_virt, bo, 4, out_mps.max(512));
+                arch::hw::clflush_range(in_ctx_virt as *const u8, 4096);
+            }
+            arch::hw::dma_wmb();
+
+            let Some((cc_cfg, _)) = self.run_command(
+                in_ctx_phys,
+                0,
+                (TRB_CONFIGURE_EP << 10) | ((slot_id as u32) << 24),
+            ) else {
+                continue;
+            };
+            if cc_cfg != CC_SUCCESS {
+                continue;
+            }
+
+            let async_rx_mode = matches!(
+                iface.kind,
+                UsbBulkKind::AndroidRndis | UsbBulkKind::AndroidCdcEcm | UsbBulkKind::AndroidCdcNcm
+            );
+            let mut in_ring_arm = in_ring;
+            if async_rx_mode {
+                unsafe {
+                    arch::hw::clflush_range(in_buf_virt as *const u8, 4096);
+                }
+                arch::hw::dma_mb();
+                in_ring_arm.push(
+                    in_buf_phys,
+                    4096,
+                    (TRB_NORMAL << 10) | (1 << 5) | (1 << 2),
+                );
+                unsafe {
+                    self.ring_doorbell(slot_id, in_dci as u32);
+                }
+            }
+
+            let handle = NEXT_BULK_HANDLE.fetch_add(1, Ordering::Relaxed);
+            self.bulk_devs.push(BulkUsbDevice {
+                handle,
+                slot_id,
+                root_port_idx: root_port_id.saturating_sub(1),
+                ep0_ring_idx: ep0_idx,
+                bulk_in_ep: iface.bulk_in_ep,
+                bulk_out_ep: iface.bulk_out_ep,
+                bulk_in_dci: in_dci,
+                bulk_out_dci: out_dci,
+                bulk_in_ring: in_ring_arm,
+                bulk_out_ring: out_ring,
+                bulk_in_buf_phys: in_buf_phys,
+                bulk_in_buf_virt: in_buf_virt,
+                bulk_out_buf_phys: out_buf_phys,
+                bulk_out_buf_virt: out_buf_virt,
+                kind: iface.kind,
+                async_rx_mode,
+                async_rx_queue: VecDeque::new(),
+                err_streak: 0,
+                active: true,
+            });
+            self.pending_bulk_attaches.push(PendingBulkAttach {
+                handle,
+                kind: iface.kind,
+                vid,
+                pid,
+                iface_num: iface.data_iface_num,
+                ctrl_iface_num: iface.ctrl_iface_num,
+                root_port_id,
+            });
+            bound_any = true;
+        }
+
+        if bound_any {
+            Some(())
+        } else {
+            None
+        }
+    }
+
+    fn reset_bulk_ep(&mut self, slot_id: u8, dci: u8, dq: u64) {
+        let _ = self.run_command(
+            0,
+            0,
+            (TRB_RESET_EP << 10) | ((dci as u32) << 16) | ((slot_id as u32) << 24),
+        );
+        let _ = self.run_command(
+            dq,
+            0,
+            (TRB_SET_TR_DEQUEUE << 10) | ((dci as u32) << 16) | ((slot_id as u32) << 24),
+        );
+    }
+
+    fn stop_and_resync_bulk_ep(&mut self, slot_id: u8, dci: u8, dq: u64) {
+        if self
+            .run_command(
+                0,
+                0,
+                (TRB_STOP_EP << 10) | ((dci as u32) << 16) | ((slot_id as u32) << 24),
+            )
+            .is_some()
+        {
+            let _ = self.run_command(
+                dq,
+                0,
+                (TRB_SET_TR_DEQUEUE << 10) | ((dci as u32) << 16) | ((slot_id as u32) << 24),
+            );
+        }
+    }
+
+    fn bulk_out_inner(&mut self, handle: u32, data: &[u8], timeout_ms: u64) -> bool {
+        if data.is_empty() || data.len() > BULK_DMA_BYTES {
+            return false;
+        }
+        let (slot_id, dci, trb_phys) = {
+            let Some(dev) = self
+                .bulk_devs
+                .iter_mut()
+                .find(|d| d.active && d.handle == handle)
+            else {
+                return false;
+            };
+            unsafe {
+                core::ptr::copy_nonoverlapping(
+                    data.as_ptr(),
+                    dev.bulk_out_buf_virt as *mut u8,
+                    data.len(),
+                );
+                arch::hw::clflush_range(dev.bulk_out_buf_virt as *const u8, data.len());
+            }
+            arch::hw::dma_wmb();
+            let tp = dev.bulk_out_ring.push(
+                dev.bulk_out_buf_phys,
+                data.len() as u32,
+                (TRB_NORMAL << 10) | (1 << 5),
+            );
+            (dev.slot_id, dev.bulk_out_dci, tp)
+        };
+        unsafe {
+            self.ring_doorbell(slot_id, dci as u32);
+        }
+        let dl = Timeout::from_ms(timeout_ms.max(10));
+        while !dl.expired() {
+            if let Some(ev) = self.pop_event() {
+                let ev_type = (ev.control >> 10) & 0x3F;
+                if ev_type == TRB_TRANSFER_EVENT {
+                    let ev_slot = ((ev.control >> 24) & 0xFF) as u8;
+                    let ev_dci = ((ev.control >> 16) & 0x1F) as u8;
+                    if ev_slot == slot_id && ev_dci == dci && ev.param == trb_phys {
+                        let cc = ((ev.status >> 24) & 0xFF) as u8;
+                        if cc == CC_SUCCESS || cc == CC_SHORT_PACKET {
+                            return true;
+                        }
+                        if cc == CC_STALL_ERROR || cc == CC_USB_TX_ERROR {
+                            if let Some(dev) = self.bulk_devs.iter().find(|d| d.handle == handle) {
+                                let dq = dev.bulk_out_ring.enqueue_ptr_with_cycle();
+                                self.reset_bulk_ep(slot_id, dci, dq);
+                            }
+                        }
+                        return false;
+                    }
+                    self.dispatch_background_event(ev);
+                } else {
+                    self.dispatch_background_event(ev);
+                }
+            } else {
+                core::hint::spin_loop();
+            }
+        }
+        if let Some(dev) = self.bulk_devs.iter().find(|d| d.handle == handle) {
+            let dq = dev.bulk_out_ring.enqueue_ptr_with_cycle();
+            self.stop_and_resync_bulk_ep(slot_id, dci, dq);
+        }
+        false
+    }
+
+    fn bulk_in_inner(&mut self, handle: u32, dst: &mut [u8], timeout_ms: u64) -> Option<usize> {
+        if dst.is_empty() {
+            return Some(0);
+        }
+        let req_len = dst.len().min(BULK_DMA_BYTES);
+        let (slot_id, dci, buf_virt, trb_phys) = {
+            let dev = self
+                .bulk_devs
+                .iter_mut()
+                .find(|d| d.active && !d.async_rx_mode && d.handle == handle)?;
+            unsafe {
+                arch::hw::clflush_range(dev.bulk_in_buf_virt as *const u8, req_len);
+            }
+            arch::hw::dma_mb();
+            let tp = dev.bulk_in_ring.push(
+                dev.bulk_in_buf_phys,
+                req_len as u32,
+                (TRB_NORMAL << 10) | (1 << 5) | (1 << 2),
+            );
+            (dev.slot_id, dev.bulk_in_dci, dev.bulk_in_buf_virt, tp)
+        };
+        unsafe {
+            self.ring_doorbell(slot_id, dci as u32);
+        }
+        let dl = Timeout::from_ms(timeout_ms.max(2));
+        while !dl.expired() {
+            if let Some(ev) = self.pop_event() {
+                let ev_type = (ev.control >> 10) & 0x3F;
+                if ev_type == TRB_TRANSFER_EVENT {
+                    let ev_slot = ((ev.control >> 24) & 0xFF) as u8;
+                    let ev_dci = ((ev.control >> 16) & 0x1F) as u8;
+                    if ev_slot == slot_id && ev_dci == dci && ev.param == trb_phys {
+                        let cc = ((ev.status >> 24) & 0xFF) as u8;
+                        let residual = (ev.status & 0x00FF_FFFF) as usize;
+                        if cc == CC_SUCCESS || cc == CC_SHORT_PACKET {
+                            let xfer = req_len.saturating_sub(residual);
+                            unsafe {
+                                if xfer > 0 {
+                                    arch::hw::clflush_range(buf_virt as *const u8, xfer);
+                                }
+                                arch::hw::dma_rmb();
+                                core::ptr::copy_nonoverlapping(
+                                    buf_virt as *const u8,
+                                    dst.as_mut_ptr(),
+                                    xfer,
+                                );
+                            }
+                            return Some(xfer);
+                        }
+                        if cc == CC_STALL_ERROR || cc == CC_USB_TX_ERROR {
+                            if let Some(dev) = self.bulk_devs.iter().find(|d| d.handle == handle) {
+                                let dq = dev.bulk_in_ring.enqueue_ptr_with_cycle();
+                                self.reset_bulk_ep(slot_id, dci, dq);
+                            }
+                        }
+                        return None;
+                    }
+                    self.dispatch_background_event(ev);
+                } else {
+                    self.dispatch_background_event(ev);
+                }
+            } else {
+                core::hint::spin_loop();
+            }
+        }
+        if timeout_ms >= 30 {
+            if let Some(dev) = self.bulk_devs.iter().find(|d| d.handle == handle) {
+                let dq = dev.bulk_in_ring.enqueue_ptr_with_cycle();
+                self.stop_and_resync_bulk_ep(slot_id, dci, dq);
+            }
+        }
+        None
+    }
+
+    fn bulk_ctrl_inner(
+        &mut self,
+        handle: u32,
+        bm_req: u8,
+        b_req: u8,
+        w_val: u16,
+        w_idx: u16,
+        dir_in: bool,
+        data: &mut [u8],
+    ) -> bool {
+        let Some(ep0_idx) = self
+            .bulk_devs
+            .iter()
+            .find(|d| d.active && d.handle == handle)
+            .map(|d| d.ep0_ring_idx)
+        else {
+            return false;
+        };
+        let len = data.len().min(CTRL_BUF_MAX);
+        if dir_in {
+            if !self.control_transfer(ep0_idx, bm_req, b_req, w_val, w_idx, true, len as u16, None) {
+                return false;
+            }
+            if len > 0 {
+                let virt = self.ep0_slots[ep0_idx].ctrl_buf_virt;
+                unsafe {
+                    core::ptr::copy_nonoverlapping(virt as *const u8, data.as_mut_ptr(), len);
+                }
+            }
+            true
+        } else {
+            let out_opt = if len > 0 { Some(&data[..len]) } else { None };
+            self.control_transfer(ep0_idx, bm_req, b_req, w_val, w_idx, false, len as u16, out_opt)
+        }
+    }
+
+    fn bulk_clear_stall_inner(&mut self, handle: u32, is_in: bool) -> bool {
+        let Some((slot_id, ep0_idx, ep_addr, dci, dq)) = self
+            .bulk_devs
+            .iter()
+            .find(|d| d.active && d.handle == handle)
+            .map(|d| {
+                if is_in {
+                    (
+                        d.slot_id,
+                        d.ep0_ring_idx,
+                        0x80u16 | (d.bulk_in_ep as u16),
+                        d.bulk_in_dci,
+                        d.bulk_in_ring.enqueue_ptr_with_cycle(),
+                    )
+                } else {
+                    (
+                        d.slot_id,
+                        d.ep0_ring_idx,
+                        d.bulk_out_ep as u16,
+                        d.bulk_out_dci,
+                        d.bulk_out_ring.enqueue_ptr_with_cycle(),
+                    )
+                }
+            })
+        else {
+            return false;
+        };
+        self.reset_bulk_ep(slot_id, dci, dq);
+        // Standard CLEAR_FEATURE(ENDPOINT_HALT = 0)
+        self.control_transfer(ep0_idx, 0x02, 1, 0, ep_addr, false, 0, None)
+    }
+
+    fn poll_events_inner(&mut self, allow_hotplug: bool) {
         let mut need_reset_ep: Option<(u8, u8, u64)> = None;
 
         for _ in 0..32 {
@@ -1780,139 +2666,24 @@ impl XhciController {
             let ev_type = (ev.control >> 10) & 0x3F;
 
             if ev_type == TRB_PORT_STATUS_CHANGE {
-                let port_id = ((ev.param >> 24) & 0xFF) as u8;
-                if port_id >= 1 && port_id <= self.max_ports {
-                    let idx = (port_id - 1) as usize;
-                    let off = 0x400 + idx * 0x10;
-                    let ps = unsafe { self.rd32(self.op_base, off) };
-                    // Acknowledge CSC/PRC/PEC change bits
-                    unsafe {
-                        self.wr32(
-                            self.op_base,
-                            off,
-                            (ps & 0x0E00_0200) | (1 << 17) | (1 << 18) | (1 << 21),
-                        );
-                    }
-                    if (ps & 1) == 0 {
-                        self.port_connected[idx] = false;
-                        self.hotplug_mask &= !(1u32 << idx);
-                        for ep in self.hid_eps.iter_mut() {
-                            if ep.root_port_idx as usize == idx {
-                                ep.active = false;
-                            }
-                        }
-                        if let Some(ref mut bt) = self.bt_dev {
-                            if bt.root_port_idx as usize == idx {
-                                bt.active = false;
-                            }
-                        }
-                    } else if !self.port_connected[idx] {
-                        self.hotplug_mask |= 1u32 << idx;
-                        self.hotplug_ready_tsc = arch::rdtsc().wrapping_add(arch::ticks_for_us(180_000));
-                    }
-                }
+                self.handle_port_status_event(ev);
                 continue;
             }
-
             if ev_type != TRB_TRANSFER_EVENT {
                 continue;
             }
-            if self.handle_bt_transfer_event(ev) {
+            let (bt_matched, bt_rst) = self.handle_bt_transfer_event(ev);
+            if let Some(rst) = bt_rst {
+                need_reset_ep = Some(rst);
+            }
+            if bt_matched {
                 continue;
             }
-            let slot_id = ((ev.control >> 24) & 0xFF) as u8;
-            let dci = ((ev.control >> 16) & 0x1F) as u8;
-            let cc = ((ev.status >> 24) & 0xFF) as u8;
-            let residual = (ev.status & 0x00FF_FFFF) as usize;
-
-            if let Some(ep) = self
-                .hid_eps
-                .iter_mut()
-                .find(|e| e.active && e.slot_id == slot_id && e.dci == dci)
-            {
-                if cc == CC_SUCCESS || cc == CC_SHORT_PACKET {
-                    ep.err_streak = 0;
-                    let transferred = (ep.max_pkt as usize).saturating_sub(residual);
-                    let mut report = [0u8; 64];
-                    let copy_len = transferred.min(report.len());
-                    unsafe {
-                        core::ptr::copy_nonoverlapping(
-                            ep.buf_virt as *const u8,
-                            report.as_mut_ptr(),
-                            copy_len,
-                        );
-                    }
-                    match ep.kind {
-                        HidKind::Keyboard if copy_len >= 8 => {
-                            let mut krep = [0u8; 8];
-                            krep.copy_from_slice(&report[..8]);
-                            keyboard::push_hid_boot_report(&krep);
-                        }
-                        HidKind::Mouse if copy_len >= 3 => {
-                            let slice = &report[..copy_len];
-                            if ep.boot_active {
-                                // Handle dongles that ACK SET_PROTOCOL(0) yet emit Report-ID packets
-                                if ep.fallback_layout.valid
-                                    && ep.fallback_layout.report_id != 0
-                                    && copy_len > 4
-                                    && slice[0] == ep.fallback_layout.report_id
-                                {
-                                    if let Some((btns, dx, dy, dz, is_abs)) =
-                                        ep.fallback_layout.decode(slice)
-                                    {
-                                        dispatch_mouse_sample(
-                                            &ep.fallback_layout,
-                                            btns,
-                                            dx,
-                                            dy,
-                                            dz,
-                                            is_abs,
-                                        );
-                                    }
-                                } else {
-                                    let buttons = slice[0] & 0x07;
-                                    let dx = slice[1] as i8 as i32;
-                                    let dy = slice[2] as i8 as i32;
-                                    let dz = if copy_len >= 4 { slice[3] as i8 as i32 } else { 0 };
-                                    mouse::push_relative(dx, dy, dz, buttons);
-                                }
-                            } else if let Some((btns, dx, dy, dz, is_abs)) =
-                                ep.mouse_layout.decode(slice)
-                            {
-                                dispatch_mouse_sample(
-                                    &ep.mouse_layout,
-                                    btns,
-                                    dx,
-                                    dy,
-                                    dz,
-                                    is_abs,
-                                );
-                            }
-                        }
-                        _ => {}
-                    }
-
-                    // Re-arm the next Interrupt IN transfer immediately
-                    let mps = ep.max_pkt as u32;
-                    let buf_phys = ep.buf_phys;
-                    ep.ring
-                        .push(buf_phys, mps, (TRB_NORMAL << 10) | (1 << 5) | (1 << 2));
-                    unsafe {
-                        self.ring_doorbell(slot_id, dci as u32);
-                    }
-                } else if cc == CC_STALL_ERROR || cc == CC_USB_TX_ERROR {
-                    ep.err_streak = ep.err_streak.saturating_add(1);
-                    if ep.err_streak <= 3 {
-                        let mps = ep.max_pkt as u32;
-                        let buf_phys = ep.buf_phys;
-                        let dq = ep.ring.enqueue_ptr_with_cycle();
-                        ep.ring
-                            .push(buf_phys, mps, (TRB_NORMAL << 10) | (1 << 5) | (1 << 2));
-                        need_reset_ep = Some((slot_id, dci, dq));
-                    } else {
-                        ep.active = false;
-                    }
-                }
+            if self.handle_async_bulk_rx_event(ev) {
+                continue;
+            }
+            if let Some(rst) = self.handle_hid_transfer_event(ev) {
+                need_reset_ep = Some(rst);
             }
         }
 
@@ -1932,13 +2703,18 @@ impl XhciController {
             }
         }
 
-        // Periodic cheap root-port connect scan (~once per second) to catch late-powering mice
+        if !allow_hotplug {
+            return;
+        }
+
+        // Periodic cheap root-port connect scan (~once per second) to catch late-powering devices
         let now = arch::rdtsc();
         if now.wrapping_sub(self.last_port_scan_tsc) >= arch::ticks_for_us(1_000_000) {
             self.last_port_scan_tsc = now;
             for idx in 0..(self.max_ports as usize) {
                 let ps = unsafe { self.rd32(self.op_base, 0x400 + idx * 0x10) };
                 if (ps & 1) == 0 {
+                    self.port_fail_count[idx] = 0;
                     if self.port_connected[idx] {
                         self.port_connected[idx] = false;
                         for ep in self.hid_eps.iter_mut() {
@@ -1946,21 +2722,36 @@ impl XhciController {
                                 ep.active = false;
                             }
                         }
+                        for bd in self.bulk_devs.iter_mut() {
+                            if bd.active && bd.root_port_idx as usize == idx {
+                                bd.active = false;
+                                self.pending_bulk_detaches.push((bd.handle, bd.kind));
+                            }
+                        }
+                        if let Some(ref mut bt) = self.bt_dev {
+                            if bt.root_port_idx as usize == idx {
+                                bt.active = false;
+                            }
+                        }
                     }
                 } else if !self.port_connected[idx] && (self.hotplug_mask & (1u32 << idx)) == 0 {
                     self.hotplug_mask |= 1u32 << idx;
-                    self.hotplug_ready_tsc = now.wrapping_add(arch::ticks_for_us(180_000));
+                    self.hotplug_ready_tsc = now.wrapping_add(arch::ticks_for_us(300_000));
                 }
             }
         }
 
-        // Process debounced hot-plug ports once settle window elapses
+        // Process at most ONE debounced hot-plug port per poll tick so UI input stays fluid
         if self.hotplug_mask != 0 && now.wrapping_sub(self.hotplug_ready_tsc) < (1u64 << 63) {
-            let mask = self.hotplug_mask;
-            self.hotplug_mask = 0;
             for idx in 0..(self.max_ports as usize) {
-                if (mask & (1u32 << idx)) != 0 && !self.port_connected[idx] {
-                    self.enumerate_root_port(idx as u8);
+                let bit = 1u32 << idx;
+                if (self.hotplug_mask & bit) != 0 {
+                    self.hotplug_mask &= !bit;
+                    if !self.port_connected[idx] {
+                        kprintln!("[xhci] hotplug enumerating port {}", idx + 1);
+                        self.enumerate_root_port(idx as u8);
+                        break;
+                    }
                 }
             }
         }
@@ -2197,7 +2988,249 @@ fn parse_bt_hci_iface(buf: &[u8], dev_is_bt: bool) -> Option<ParsedBtIface> {
     })
 }
 
-/// Probe all PCI USB xHCI controllers (`0x0C:0x03:0x30`) and bring up connected USB HID & Bluetooth HCI devices.
+/// Walk a USB Configuration Descriptor blob to extract Bulk-transfer interfaces for:
+/// - **Android USB Tethering**: RNDIS (`0xE0:0x01:0x03`, `0x02:0x02:0xFF`, `0xEF:0x04:0x01`),
+///   CDC-ECM (`0x02:0x06:0x00`), CDC-NCM (`0x02:0x0D:0x00`) + paired CDC Data (`0x0A`) interface
+/// - **Android MTP / PTP Storage**: Still Imaging (`0x06:0x01:0x01`) or Android VID Vendor MTP (`0xFF:0xFF:0x00`)
+/// - **USB Pendrives (Mass Storage BOT)**: `0x08:0x06:0x50` or `0x08:0x05:0x50`
+fn parse_bulk_interfaces(
+    buf: &[u8],
+    dev_class: u8,
+    dev_subclass: u8,
+    dev_proto: u8,
+    vid: u16,
+) -> Vec<ParsedBulkIface> {
+    let mut out = Vec::new();
+    if buf.len() < 9 || buf[1] != 2 {
+        return out;
+    }
+    let config_val = buf[5].max(1);
+    let is_android_vid = crate::drivers::zpk::lookup_android_vendor(vid).is_some();
+
+    #[derive(Clone, Copy)]
+    struct RawIf {
+        num: u8,
+        alt: u8,
+        class: u8,
+        subclass: u8,
+        proto: u8,
+        bulk_in: Option<(u8, u16)>,
+        bulk_out: Option<(u8, u16)>,
+    }
+
+    let mut raw_ifs: Vec<RawIf> = Vec::new();
+    let mut off = 0usize;
+    while off + 2 <= buf.len() {
+        let len = buf[off] as usize;
+        let dtype = buf[off + 1];
+        if len < 2 || off + len > buf.len() {
+            break;
+        }
+        if dtype == 4 && len >= 9 {
+            raw_ifs.push(RawIf {
+                num: buf[off + 2],
+                alt: buf[off + 3],
+                class: buf[off + 5],
+                subclass: buf[off + 6],
+                proto: buf[off + 7],
+                bulk_in: None,
+                bulk_out: None,
+            });
+        } else if dtype == 5 && len >= 7 {
+            if let Some(cur) = raw_ifs.last_mut() {
+                let ep_addr = buf[off + 2];
+                let attrs = buf[off + 3] & 0x03;
+                let ep_num = ep_addr & 0x0F;
+                let is_in = (ep_addr & 0x80) != 0;
+                let mps = (buf[off + 4] as u16) | ((buf[off + 5] as u16) << 8);
+                if attrs == 0x02 && (1..=15).contains(&ep_num) {
+                    if is_in && cur.bulk_in.is_none() {
+                        cur.bulk_in = Some((ep_num, mps.max(64)));
+                    } else if !is_in && cur.bulk_out.is_none() {
+                        cur.bulk_out = Some((ep_num, mps.max(64)));
+                    }
+                }
+            }
+        }
+        off += len;
+    }
+
+    // Helper: find paired CDC Data (class 0x0A) interface with Bulk IN + Bulk OUT
+    let find_cdc_data = |after_num: u8| -> Option<RawIf> {
+        // Prefer alt setting > 0 if it carries endpoints (CDC-ECM/NCM standard!), else alt 0
+        raw_ifs
+            .iter()
+            .copied()
+            .find(|r| r.class == 0x0A && r.num >= after_num && r.bulk_in.is_some() && r.bulk_out.is_some())
+            .or_else(|| {
+                raw_ifs
+                    .iter()
+                    .copied()
+                    .find(|r| r.class == 0x0A && r.bulk_in.is_some() && r.bulk_out.is_some())
+            })
+    };
+
+    let mut matched_data_ifs: Vec<u8> = Vec::new();
+    let _ = (dev_class, dev_subclass, dev_proto);
+
+    for r in &raw_ifs {
+        // 1. Android RNDIS / CDC-ECM / CDC-NCM Control Interface -> paired CDC Data Interface
+        let tether_kind = if (r.class == 0xE0 && r.subclass == 0x01 && r.proto == 0x03)
+            || (r.class == 0x02 && r.subclass == 0x02 && r.proto == 0xFF)
+            || (r.class == 0xEF && r.subclass == 0x04 && r.proto == 0x01)
+        {
+            Some(UsbBulkKind::AndroidRndis)
+        } else if r.class == 0x02 && r.subclass == 0x06 {
+            Some(UsbBulkKind::AndroidCdcEcm)
+        } else if r.class == 0x02 && r.subclass == 0x0D {
+            Some(UsbBulkKind::AndroidCdcNcm)
+        } else {
+            None
+        };
+
+        if let Some(kind) = tether_kind {
+            if let Some(data_if) = find_cdc_data(r.num) {
+                if !matched_data_ifs.contains(&data_if.num) {
+                    if let (Some((in_ep, in_mps)), Some((out_ep, out_mps))) =
+                        (data_if.bulk_in, data_if.bulk_out)
+                    {
+                        matched_data_ifs.push(data_if.num);
+                        out.push(ParsedBulkIface {
+                            config_val,
+                            kind,
+                            ctrl_iface_num: r.num,
+                            data_iface_num: data_if.num,
+                            data_alt_setting: data_if.alt,
+                            bulk_in_ep: in_ep,
+                            bulk_in_mps: in_mps,
+                            bulk_out_ep: out_ep,
+                            bulk_out_mps: out_mps,
+                        });
+                    }
+                }
+            }
+            continue;
+        }
+
+        // 2. USB Pendrive / Mass Storage BOT (0x08:0x06:0x50 or 0x08:0x05:0x50)
+        if r.alt == 0
+            && r.class == 0x08
+            && (r.subclass == 0x06 || r.subclass == 0x05)
+            && r.proto == 0x50
+            && !matched_data_ifs.contains(&r.num)
+        {
+            if let (Some((in_ep, in_mps)), Some((out_ep, out_mps))) = (r.bulk_in, r.bulk_out) {
+                matched_data_ifs.push(r.num);
+                out.push(ParsedBulkIface {
+                    config_val,
+                    kind: UsbBulkKind::MassStorage,
+                    ctrl_iface_num: r.num,
+                    data_iface_num: r.num,
+                    data_alt_setting: 0,
+                    bulk_in_ep: in_ep,
+                    bulk_in_mps: in_mps,
+                    bulk_out_ep: out_ep,
+                    bulk_out_mps: out_mps,
+                });
+            }
+            continue;
+        }
+
+        // 3. Android USB Storage Sharing (MTP / PTP Still Imaging 0x06:0x01:0x01 or Android VID 0xFF:0xFF:0x00)
+        let is_mtp = r.alt == 0
+            && ((r.class == 0x06 && r.subclass == 0x01 && r.proto == 0x01)
+                || (is_android_vid && r.class == 0xFF && (r.subclass == 0xFF || r.subclass == 0x00) && r.proto == 0x00));
+        if is_mtp && !matched_data_ifs.contains(&r.num) {
+            if let (Some((in_ep, in_mps)), Some((out_ep, out_mps))) = (r.bulk_in, r.bulk_out) {
+                matched_data_ifs.push(r.num);
+                out.push(ParsedBulkIface {
+                    config_val,
+                    kind: UsbBulkKind::AndroidMtp,
+                    ctrl_iface_num: r.num,
+                    data_iface_num: r.num,
+                    data_alt_setting: 0,
+                    bulk_in_ep: in_ep,
+                    bulk_in_mps: in_mps,
+                    bulk_out_ep: out_ep,
+                    bulk_out_mps: out_mps,
+                });
+            }
+        }
+    }
+
+    out
+}
+
+fn dispatch_bulk_events(
+    attaches: Vec<PendingBulkAttach>,
+    detaches: Vec<(u32, UsbBulkKind)>,
+    is_boot_init: bool,
+) {
+    for (handle, kind) in detaches {
+        match kind {
+            UsbBulkKind::MassStorage => crate::drivers::usb_storage::on_device_detached(handle),
+            UsbBulkKind::AndroidRndis
+            | UsbBulkKind::AndroidCdcEcm
+            | UsbBulkKind::AndroidCdcNcm
+            | UsbBulkKind::AndroidMtp => crate::drivers::usb_android::on_device_detached(handle),
+        }
+    }
+    for a in attaches {
+        match a.kind {
+            UsbBulkKind::MassStorage => {
+                crate::drivers::usb_storage::on_device_attached(
+                    a.handle,
+                    a.vid,
+                    a.pid,
+                    a.iface_num,
+                    a.root_port_id,
+                    is_boot_init,
+                );
+            }
+            UsbBulkKind::AndroidRndis => {
+                crate::drivers::usb_android::on_tether_attached(
+                    a.handle,
+                    crate::drivers::usb_android::AndroidTetherProto::Rndis,
+                    a.vid,
+                    a.pid,
+                    a.ctrl_iface_num,
+                    a.root_port_id,
+                );
+            }
+            UsbBulkKind::AndroidCdcEcm => {
+                crate::drivers::usb_android::on_tether_attached(
+                    a.handle,
+                    crate::drivers::usb_android::AndroidTetherProto::CdcEcm,
+                    a.vid,
+                    a.pid,
+                    a.ctrl_iface_num,
+                    a.root_port_id,
+                );
+            }
+            UsbBulkKind::AndroidCdcNcm => {
+                crate::drivers::usb_android::on_tether_attached(
+                    a.handle,
+                    crate::drivers::usb_android::AndroidTetherProto::CdcNcm,
+                    a.vid,
+                    a.pid,
+                    a.ctrl_iface_num,
+                    a.root_port_id,
+                );
+            }
+            UsbBulkKind::AndroidMtp => {
+                crate::drivers::usb_android::on_mtp_attached(
+                    a.handle,
+                    a.vid,
+                    a.pid,
+                    a.root_port_id,
+                );
+            }
+        }
+    }
+}
+
+/// Probe all PCI USB xHCI controllers (`0x0C:0x03:0x30`) and bring up connected USB HID,
+/// Bluetooth HCI, USB Pendrive (Mass Storage), and Android USB Tether / MTP devices.
 /// Returns `(controllers_online, usb_keyboards, usb_mice)`.
 pub fn init() -> (usize, usize, usize) {
     let devices = drivers::snapshot_devices();
@@ -2214,7 +3247,11 @@ pub fn init() -> (usize, usize, usize) {
     let kbd_count = XHCI_KBD_COUNT.load(Ordering::Relaxed);
     let mouse_count = XHCI_MOUSE_COUNT.load(Ordering::Relaxed);
 
+    let mut initial_attaches: Vec<PendingBulkAttach> = Vec::new();
     if ctrl_count > 0 {
+        for c in found.iter_mut() {
+            initial_attaches.append(&mut c.pending_bulk_attaches);
+        }
         *XHCI.lock() = found;
         XHCI_ACTIVE.store(true, Ordering::SeqCst);
         drivers::register(DriverInfo {
@@ -2223,6 +3260,11 @@ pub fn init() -> (usize, usize, usize) {
             domain: DriverDomain::InKernel,
             active: true,
         });
+    }
+
+    // Attach USB Pendrives & Android Phone Tether/MTP OUTSIDE the XHCI lock (zero deadlock!)
+    if !initial_attaches.is_empty() {
+        dispatch_bulk_events(initial_attaches, Vec::new(), true);
     }
 
     (ctrl_count, kbd_count, mouse_count)
@@ -2234,12 +3276,20 @@ pub fn poll() {
         return;
     }
     let mut has_bt_evts = false;
+    let mut attaches: Vec<PendingBulkAttach> = Vec::new();
+    let mut detaches: Vec<(u32, UsbBulkKind)> = Vec::new();
     {
         let Some(mut ctrls) = XHCI.try_lock() else {
             return;
         };
         for c in ctrls.iter_mut() {
-            c.poll_events();
+            c.poll_events_inner(true);
+            if !c.pending_bulk_attaches.is_empty() {
+                attaches.append(&mut c.pending_bulk_attaches);
+            }
+            if !c.pending_bulk_detaches.is_empty() {
+                detaches.append(&mut c.pending_bulk_detaches);
+            }
             if let Some(ref bt) = c.bt_dev {
                 if !bt.evt_rx_queue.is_empty() || !bt.acl_rx_queue.is_empty() {
                     has_bt_evts = true;
@@ -2247,9 +3297,113 @@ pub fn poll() {
             }
         }
     }
+    if !attaches.is_empty() || !detaches.is_empty() {
+        dispatch_bulk_events(attaches, detaches, false);
+    }
     if has_bt_evts {
         crate::drivers::bt_hci::poll_events();
     }
+}
+
+/// Synchronous USB Bulk OUT transfer for registered Bulk devices (USB Pendrive / Android Tether / MTP).
+pub fn bulk_out(handle: u32, data: &[u8], timeout_ms: u64) -> bool {
+    if !XHCI_ACTIVE.load(Ordering::Relaxed) {
+        return false;
+    }
+    let mut ctrls = XHCI.lock();
+    for c in ctrls.iter_mut() {
+        if c.bulk_devs.iter().any(|d| d.active && d.handle == handle) {
+            return c.bulk_out_inner(handle, data, timeout_ms);
+        }
+    }
+    false
+}
+
+/// Synchronous USB Bulk IN transfer for registered Bulk devices (USB Pendrive / Android Tether / MTP).
+pub fn bulk_in(handle: u32, dst: &mut [u8], timeout_ms: u64) -> Option<usize> {
+    if !XHCI_ACTIVE.load(Ordering::Relaxed) {
+        return None;
+    }
+    let mut ctrls = XHCI.lock();
+    for c in ctrls.iter_mut() {
+        if c.bulk_devs.iter().any(|d| d.active && d.handle == handle) {
+            return c.bulk_in_inner(handle, dst, timeout_ms);
+        }
+    }
+    None
+}
+
+/// Non-blocking pop of an asynchronously received Bulk IN packet (Android USB Tether RX).
+/// Never issues `TRB_STOP_EP` and never blocks UI or input polling.
+pub fn bulk_pop_rx(handle: u32, dst: &mut [u8]) -> Option<usize> {
+    if !XHCI_ACTIVE.load(Ordering::Relaxed) || dst.is_empty() {
+        return None;
+    }
+    let mut ctrls = XHCI.try_lock()?;
+    for c in ctrls.iter_mut() {
+        if let Some(bd) = c
+            .bulk_devs
+            .iter_mut()
+            .find(|d| d.active && d.async_rx_mode && d.handle == handle)
+        {
+            if let Some(pkt) = bd.async_rx_queue.pop_front() {
+                let n = pkt.len().min(dst.len());
+                dst[..n].copy_from_slice(&pkt[..n]);
+                return Some(n);
+            }
+            // Fast microsecond event-ring drain (no hot-plug enumeration!)
+            c.poll_events_inner(false);
+            if let Some(bd2) = c
+                .bulk_devs
+                .iter_mut()
+                .find(|d| d.active && d.async_rx_mode && d.handle == handle)
+            {
+                if let Some(pkt) = bd2.async_rx_queue.pop_front() {
+                    let n = pkt.len().min(dst.len());
+                    dst[..n].copy_from_slice(&pkt[..n]);
+                    return Some(n);
+                }
+            }
+            return None;
+        }
+    }
+    None
+}
+
+/// Synchronous EP0 Control transfer for registered Bulk devices (BOT Reset, RNDIS Encapsulated Cmd/Resp, CDC filter).
+pub fn bulk_ctrl_xfer(
+    handle: u32,
+    bm_req: u8,
+    b_req: u8,
+    w_val: u16,
+    w_idx: u16,
+    dir_in: bool,
+    data: &mut [u8],
+) -> bool {
+    if !XHCI_ACTIVE.load(Ordering::Relaxed) {
+        return false;
+    }
+    let mut ctrls = XHCI.lock();
+    for c in ctrls.iter_mut() {
+        if c.bulk_devs.iter().any(|d| d.active && d.handle == handle) {
+            return c.bulk_ctrl_inner(handle, bm_req, b_req, w_val, w_idx, dir_in, data);
+        }
+    }
+    false
+}
+
+/// Reset xHCI endpoint ring + issue USB `CLEAR_FEATURE(ENDPOINT_HALT)` for Bulk stall recovery.
+pub fn bulk_clear_stall(handle: u32, is_in: bool) -> bool {
+    if !XHCI_ACTIVE.load(Ordering::Relaxed) {
+        return false;
+    }
+    let mut ctrls = XHCI.lock();
+    for c in ctrls.iter_mut() {
+        if c.bulk_devs.iter().any(|d| d.active && d.handle == handle) {
+            return c.bulk_clear_stall_inner(handle, is_in);
+        }
+    }
+    false
 }
 
 /// Pump xHCI events once (blocking lock) for synchronous Bluetooth HCI command/response exchanges.
@@ -2259,7 +3413,7 @@ pub fn bt_pump() {
     }
     let mut ctrls = XHCI.lock();
     for c in ctrls.iter_mut() {
-        c.poll_events();
+        c.poll_events_inner(false);
     }
 }
 

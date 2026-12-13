@@ -923,6 +923,65 @@ fn dispatch(
                     drivers::bt_hci::disconnect(bd)?;
                     Ok(0)
                 }
+                zirvos_abi::NetOp::BtAudioConnect => {
+                    let bd: [u8; 6] = unsafe { read_user_struct(a1)? };
+                    drivers::bt_hci::connect_audio(bd)?;
+                    Ok(0)
+                }
+                zirvos_abi::NetOp::BtAudioShare => {
+                    if a1 == 0 {
+                        drivers::bt_audio::set_audio_sharing(false);
+                    } else if a1 == 1 {
+                        drivers::bt_audio::set_audio_sharing(true);
+                        let _ = drivers::audio::set_sink_mode(drivers::audio::AUDIO_SINK_BT_SHARE);
+                    }
+                    let on = if drivers::bt_audio::audio_sharing_enabled() { 1u64 } else { 0u64 };
+                    let sinks = (drivers::bt_audio::active_sinks() as u64) & 0xFF;
+                    Ok(on | (sinks << 8))
+                }
+                zirvos_abi::NetOp::AndroidStatus => {
+                    let report = drivers::usb_android::status_report();
+                    let cap = (a2 as usize).min(1024);
+                    let n = report.len().min(cap);
+                    unsafe { copy_to_user(a1, &report.as_bytes()[..n])? };
+                    Ok(n as u64)
+                }
+                zirvos_abi::NetOp::AndroidTetherEnable => {
+                    if zirvnet::attach_android_usb_tether(true) {
+                        Ok(1)
+                    } else {
+                        Err(Status::NotFound)
+                    }
+                }
+                zirvos_abi::NetOp::HwDriverReport => {
+                    let (zpk_r, zpk_c, _zpk_cnt) = drivers::zpk::compression_stats();
+                    let saved_pct = if zpk_r > 0 { ((zpk_r - zpk_c) * 100) / zpk_r } else { 0 };
+                    let tp = drivers::touchpad_hal::summary_line();
+                    let usb_list = drivers::usb_storage::summary_lines();
+                    let usb_str = if usb_list.is_empty() {
+                        alloc::string::String::from("None attached (USB BOT/SCSI ready)")
+                    } else {
+                        usb_list.join("; ")
+                    };
+                    let and_str = drivers::usb_android::summary_line();
+                    let bt_share = if drivers::bt_audio::audio_sharing_enabled() { "ON" } else { "OFF" };
+                    let report = alloc::format!(
+                        "Compressed Driver/FW (ZPK1): {} KiB -> {} KiB ({}% saved, RTL8723DE WiFi+BT+HWDB)\nTouchpad HAL: {}\nUSB Pendrives: {}\nAndroid USB: {}\nBT Audio Sink: {} ({} active, Audio Sharing: {})",
+                        zpk_r / 1024,
+                        zpk_c / 1024,
+                        saved_pct,
+                        tp,
+                        usb_str,
+                        and_str,
+                        drivers::audio::sink_mode_name(drivers::audio::sink_mode()),
+                        drivers::bt_audio::active_sinks(),
+                        bt_share
+                    );
+                    let cap = (a2 as usize).min(1536);
+                    let n = report.len().min(cap);
+                    unsafe { copy_to_user(a1, &report.as_bytes()[..n])? };
+                    Ok(n as u64)
+                }
             }
         }
 
@@ -952,6 +1011,23 @@ fn dispatch(
                 zirvos_abi::AudioOp::PlayChime => {
                     drivers::audio::play_chime();
                     Ok(0)
+                }
+                zirvos_abi::AudioOp::SetSink => {
+                    let mode = drivers::audio::set_sink_mode(a1 as u8);
+                    Ok(mode as u64)
+                }
+                zirvos_abi::AudioOp::GetSink => {
+                    let mode = drivers::audio::sink_mode() as u64;
+                    let sinks = (drivers::bt_audio::active_sinks() as u64) & 0xFF;
+                    let share = if drivers::bt_audio::audio_sharing_enabled() { 1u64 } else { 0u64 };
+                    Ok(mode | (sinks << 8) | (share << 16))
+                }
+                zirvos_abi::AudioOp::GetProbe => {
+                    let report = drivers::audio::probe_report();
+                    let cap = (a2 as usize).min(1536);
+                    let n = report.len().min(cap);
+                    unsafe { copy_to_user(a1, &report.as_bytes()[..n])? };
+                    Ok(n as u64)
                 }
             }
         }

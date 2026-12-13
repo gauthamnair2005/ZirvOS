@@ -14,14 +14,18 @@
 //!   ACL Connection / Disconnection (`0x0405` / `0x200D` / `0x0406`), and Radio Power control.
 
 use alloc::format;
+use alloc::string::String;
 use alloc::vec::Vec;
 use crate::arch::Timeout;
-use crate::drivers::{self, xhci, DriverDomain, DriverInfo};
+use crate::drivers::{self, bt_audio, xhci, zpk, DriverDomain, DriverInfo};
 use crate::kprintln;
 use crate::sched;
 use crate::sync::IrqSpinLock;
 use zirvos_abi::status::{KResult, Status};
-use zirvos_abi::{BtDeviceRecord, BtInfo, BT_DEV_BLE, BT_DEV_CONNECTED, BT_DEV_PAIRED};
+use zirvos_abi::{
+    BtDeviceRecord, BtInfo, BT_DEV_A2DP_ACTIVE, BT_DEV_AUDIO_SHARED, BT_DEV_AUDIO_SINK,
+    BT_DEV_BLE, BT_DEV_CONNECTED, BT_DEV_PAIRED,
+};
 
 // Standard Bluetooth HCI Command Opcodes (OGF << 10 | OCF)
 const HCI_INQUIRY: u16 = 0x0401;
@@ -84,26 +88,192 @@ struct BtPeerEntry {
     conn_handle: u16,
     link_key: [u8; 16],
     has_link_key: bool,
+    has_real_name: bool,
     name_requested: bool,
+    page_scan_rep_mode: u8,
+    clock_offset: u16,
     le_addr_type: u8,
 }
 
 impl BtPeerEntry {
     fn new(bd_addr: [u8; 6], rssi: i8, cod: u32, is_ble: bool, le_addr_type: u8) -> Self {
+        let mut flags = if is_ble { BT_DEV_BLE } else { 0 };
+        if is_audio_cod(cod) {
+            flags |= BT_DEV_AUDIO_SINK;
+        }
         Self {
             rec: BtDeviceRecord {
                 bd_addr,
                 rssi,
-                connected: if is_ble { BT_DEV_BLE } else { 0 },
+                connected: flags,
                 class_of_dev: cod,
                 name: [0; 32],
             },
             conn_handle: 0xFFFF,
             link_key: [0; 16],
             has_link_key: false,
+            has_real_name: false,
             name_requested: false,
+            page_scan_rep_mode: 0x01,
+            clock_offset: 0,
             le_addr_type,
         }
+    }
+}
+
+fn is_audio_cod(cod: u32) -> bool {
+    let major = (cod >> 8) & 0x1F;
+    let service_rendering = (cod & (1 << 18)) != 0;
+    let service_audio = (cod & (1 << 21)) != 0;
+    major == 0x04 || service_rendering || service_audio
+}
+
+fn mfg_company_name(mfg_id: u16) -> Option<&'static str> {
+    match mfg_id {
+        0x0006 => Some("Microsoft"),
+        0x000A => Some("Qualcomm"),
+        0x004C => Some("Apple"),
+        0x0057 => Some("Harman/JBL"),
+        0x005D => Some("Realtek"),
+        0x0075 => Some("Samsung"),
+        0x0087 => Some("Garmin"),
+        0x009E => Some("Bose"),
+        0x00E0 => Some("Google"),
+        0x012D => Some("Sony"),
+        0x0131 => Some("Anker/Soundcore"),
+        0x0157 => Some("Huawei"),
+        0x0171 => Some("Amazon"),
+        0x038F => Some("Xiaomi"),
+        0x0499 => Some("OnePlus"),
+        0x079A => Some("Nothing"),
+        _ => None,
+    }
+}
+
+fn cod_or_appearance_kind(cod: u32, appearance: u16, is_audio_uuid: bool) -> &'static str {
+    if appearance != 0 {
+        return match appearance {
+            0x0941 => "Headphones",
+            0x0942 => "Earbuds",
+            0x0943 => "Speaker",
+            0x0944 => "Headset",
+            0x0040..=0x007F => "Phone",
+            0x0080..=0x00BF => "PC",
+            0x00C0..=0x00FF => "Watch",
+            0x03C1 => "Keyboard",
+            0x03C2 => "Mouse",
+            0x03C3 | 0x03C4 => "Gamepad",
+            _ if (appearance >> 6) == 0x25 => "Audio Device",
+            _ => if is_audio_uuid { "Earphones" } else { "BT Device" },
+        };
+    }
+    let major = (cod >> 8) & 0x1F;
+    let minor = (cod >> 2) & 0x3F;
+    match major {
+        0x01 => "Computer",
+        0x02 => "Phone",
+        0x04 => match minor {
+            0x01 | 0x02 => "Headset",
+            0x05 => "Speaker",
+            0x06 => "Headphones",
+            0x07 => "Earphones",
+            0x08 => "Car Audio",
+            _ => "Audio Device",
+        },
+        0x05 => match (minor >> 4) & 0x03 {
+            1 => "Keyboard",
+            2 => "Mouse",
+            3 => "Combo HID",
+            _ => "Controller",
+        },
+        0x06 => "Printer",
+        0x07 => "Wearable",
+        _ => {
+            if is_audio_uuid {
+                "BT Earphones"
+            } else {
+                "Bluetooth Device"
+            }
+        }
+    }
+}
+
+fn synthesize_friendly_name(
+    bd_addr: [u8; 6],
+    cod: u32,
+    appearance: u16,
+    mfg_id: u16,
+    is_audio_uuid: bool,
+) -> String {
+    let kind = cod_or_appearance_kind(cod, appearance, is_audio_uuid);
+    // BD_ADDR is stored little-endian (`bd[5]:bd[4]:bd[3]` = IEEE OUI prefix)
+    let oui = [bd_addr[5], bd_addr[4], bd_addr[3]];
+    if let Some(mfg) = mfg_company_name(mfg_id) {
+        return format!("{} {} ({:02X}{:02X})", mfg, kind, bd_addr[1], bd_addr[0]);
+    }
+    if let Some(vendor) = zpk::lookup_bt_oui_vendor(oui) {
+        return format!("{} {} ({:02X}{:02X})", vendor, kind, bd_addr[1], bd_addr[0]);
+    }
+    format!("{} {:02X}:{:02X}", kind, bd_addr[1], bd_addr[0])
+}
+
+struct ParsedAdMeta<'a> {
+    name: Option<&'a [u8]>,
+    is_audio_sink: bool,
+    appearance: u16,
+    mfg_id: u16,
+}
+
+/// Extract Complete/Short Local Name (`0x09`/`0x08`), Audio Service UUIDs (`0x02`/`0x03`),
+/// BLE Appearance (`0x19`), and Manufacturer ID (`0xFF`) from EIR / BLE AD bytes.
+fn parse_ad_metadata(ad: &[u8]) -> ParsedAdMeta<'_> {
+    let mut i = 0usize;
+    let mut full_name: Option<&[u8]> = None;
+    let mut short_name: Option<&[u8]> = None;
+    let mut is_audio_sink = false;
+    let mut appearance = 0u16;
+    let mut mfg_id = 0u16;
+
+    while i < ad.len() {
+        let len = ad[i] as usize;
+        if len == 0 || i + 1 + len > ad.len() {
+            break;
+        }
+        let ad_type = ad[i + 1];
+        let payload = &ad[i + 2..i + 1 + len];
+        match ad_type {
+            0x09 if !payload.is_empty() => full_name = Some(payload),
+            0x08 if !payload.is_empty() && short_name.is_none() => short_name = Some(payload),
+            0x02 | 0x03 => {
+                // 16-bit Service Class UUIDs (A2DP Sink 0x110B, HFP 0x111E, HSP 0x1108, AdvAudio 0x110D)
+                let mut k = 0usize;
+                while k + 1 < payload.len() {
+                    let u = u16::from_le_bytes([payload[k], payload[k + 1]]);
+                    if matches!(u, 0x110B | 0x111E | 0x1108 | 0x110D | 0x110E | 0x184E | 0x1853) {
+                        is_audio_sink = true;
+                    }
+                    k += 2;
+                }
+            }
+            0x19 if payload.len() >= 2 => {
+                appearance = u16::from_le_bytes([payload[0], payload[1]]);
+                if matches!(appearance, 0x0940..=0x094F) {
+                    is_audio_sink = true;
+                }
+            }
+            0xFF if payload.len() >= 2 => {
+                mfg_id = u16::from_le_bytes([payload[0], payload[1]]);
+            }
+            _ => {}
+        }
+        i += 1 + len;
+    }
+
+    ParsedAdMeta {
+        name: full_name.or(short_name),
+        is_audio_sink,
+        appearance,
+        mfg_id,
     }
 }
 
@@ -142,6 +312,7 @@ impl BtState {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn upsert_peer(
         &mut self,
         bd_addr: [u8; 6],
@@ -150,12 +321,29 @@ impl BtState {
         is_ble: bool,
         le_addr_type: u8,
         name: Option<&[u8]>,
+        audio_hint: bool,
+        appearance: u16,
+        mfg_id: u16,
+        psr: u8,
+        clk_off: u16,
     ) -> usize {
         if let Some(pos) = self.peers.iter().position(|p| p.rec.bd_addr == bd_addr) {
             let p = &mut self.peers[pos];
             p.rec.rssi = rssi;
             if cod != 0 {
                 p.rec.class_of_dev = cod;
+                if is_audio_cod(cod) {
+                    p.rec.connected |= BT_DEV_AUDIO_SINK;
+                }
+            }
+            if audio_hint {
+                p.rec.connected |= BT_DEV_AUDIO_SINK;
+            }
+            if psr != 0 {
+                p.page_scan_rep_mode = psr;
+            }
+            if clk_off != 0 {
+                p.clock_offset = clk_off;
             }
             if is_ble {
                 p.rec.connected |= BT_DEV_BLE;
@@ -164,7 +352,19 @@ impl BtState {
             if let Some(nb) = name {
                 if !nb.is_empty() {
                     copy_name_bytes(&mut p.rec.name, nb);
+                    if p.rec.name[0] != 0 {
+                        p.has_real_name = true;
+                    }
                 }
+            } else if !p.has_real_name {
+                let fallback = synthesize_friendly_name(
+                    bd_addr,
+                    p.rec.class_of_dev,
+                    appearance,
+                    mfg_id,
+                    (p.rec.connected & BT_DEV_AUDIO_SINK) != 0,
+                );
+                copy_name_bytes(&mut p.rec.name, fallback.as_bytes());
             }
             pos
         } else {
@@ -181,10 +381,28 @@ impl BtState {
                 }
             }
             let mut entry = BtPeerEntry::new(bd_addr, rssi, cod, is_ble, le_addr_type);
+            if audio_hint {
+                entry.rec.connected |= BT_DEV_AUDIO_SINK;
+            }
+            entry.page_scan_rep_mode = if psr != 0 { psr } else { 0x01 };
+            entry.clock_offset = clk_off;
             if let Some(nb) = name {
                 if !nb.is_empty() {
                     copy_name_bytes(&mut entry.rec.name, nb);
+                    if entry.rec.name[0] != 0 {
+                        entry.has_real_name = true;
+                    }
                 }
+            }
+            if !entry.has_real_name {
+                let fallback = synthesize_friendly_name(
+                    bd_addr,
+                    cod,
+                    appearance,
+                    mfg_id,
+                    (entry.rec.connected & BT_DEV_AUDIO_SINK) != 0,
+                );
+                copy_name_bytes(&mut entry.rec.name, fallback.as_bytes());
             }
             self.peers.push(entry);
             self.peers.len() - 1
@@ -213,28 +431,6 @@ fn copy_name_bytes(dst: &mut [u8; 32], src: &[u8]) {
             out += 1;
         }
     }
-}
-
-/// Extract Complete Local Name (`0x09`) or Shortened Local Name (`0x08`) from EIR / BLE AD bytes.
-fn parse_ad_local_name(ad: &[u8]) -> Option<&[u8]> {
-    let mut i = 0usize;
-    let mut short_name: Option<&[u8]> = None;
-    while i < ad.len() {
-        let len = ad[i] as usize;
-        if len == 0 || i + 1 + len > ad.len() {
-            break;
-        }
-        let ad_type = ad[i + 1];
-        let payload = &ad[i + 2..i + 1 + len];
-        if ad_type == 0x09 && !payload.is_empty() {
-            return Some(payload);
-        }
-        if ad_type == 0x08 && !payload.is_empty() && short_name.is_none() {
-            short_name = Some(payload);
-        }
-        i += 1 + len;
-    }
-    short_name
 }
 
 /// Build and send an HCI Command packet `[ocf_lo, ogf_hi, param_len, params...]`.
@@ -324,11 +520,19 @@ fn load_firmware_blob(filename: &str) -> Option<Vec<u8>> {
             }
         }
     }
+    // Fallback to built-in ZPK1-compressed Realtek RTL8723DE Bluetooth firmware & config
+    if filename == "rtl8723d_fw.bin" {
+        return crate::drivers::zpk::load_rtl8723de_bt_fw();
+    }
+    if filename == "rtl8723d_config.bin" {
+        return crate::drivers::zpk::load_rtl8723de_bt_config();
+    }
     None
 }
 
 /// Parse a Realtek `"Realtech"` multi-patch container (`rtl8723d_fw.bin`) for `rom_ver`,
-/// optionally append `rtl8723d_config.bin`, and download in 252-byte chunks via `0xFC20`.
+/// append authentic `rtl8723d_config.bin` (`55 AB 23 87 ...`), and download in 252-byte chunks
+/// via `0xFC20` matching Linux `drivers/bluetooth/btrtl.c:819-886` byte-for-byte.
 fn upload_realtek_rtl8723d_patch(rom_ver: u8) -> bool {
     let Some(fw_raw) = load_firmware_blob("rtl8723d_fw.bin") else {
         return false;
@@ -376,8 +580,11 @@ fn upload_realtek_rtl8723d_patch(rom_ver: u8) -> bool {
         payload = fw_raw;
     }
 
-    // Append Realtek RTL8723D BT board/antenna config blob if present
+    // Append authentic Realtek RTL8723D BT board/antenna config blob (`rtl8723d_config.bin`)
+    let base_len = payload.len();
+    let mut cfg_len = 0usize;
     if let Some(cfg) = load_firmware_blob("rtl8723d_config.bin") {
+        cfg_len = cfg.len();
         payload.extend_from_slice(&cfg);
     }
 
@@ -385,38 +592,87 @@ fn upload_realtek_rtl8723d_patch(rom_ver: u8) -> bool {
         return false;
     }
 
-    const FRAG_LEN: usize = 252;
-    let total_frags = (payload.len() + FRAG_LEN - 1) / FRAG_LEN;
-    for i in 0..total_frags {
-        let start = i * FRAG_LEN;
-        let end = (start + FRAG_LEN).min(payload.len());
-        let is_last = i + 1 == total_frags;
-        // Realtek download index wraps 1..=0x7F after 0x7F, with bit 7 set on final fragment
-        let raw_idx = if i < 0x80 {
-            i as u8
-        } else {
-            (((i - 0x80) % 0x7F) + 1) as u8
-        };
-        let hdr_idx = if is_last { raw_idx | 0x80 } else { raw_idx };
+    // Helper implementing exact btrtl.c:823-869 fragment loop:
+    // frag_num = fw_len / 252 + 1 (final fragment sets index |= 0x80 and len = fw_len % 252)
+    let send_blob = |blob: &[u8]| -> bool {
+        const FRAG_LEN: usize = 252;
+        let total_frags = (blob.len() / FRAG_LEN) + 1;
+        let total_dl = Timeout::from_ms(10_000);
+        let mut j: u8 = 0;
 
-        let mut cmd_params = [0u8; 253];
-        cmd_params[0] = hdr_idx;
-        let clen = end - start;
-        cmd_params[1..1 + clen].copy_from_slice(&payload[start..end]);
-
-        match send_hci_cmd_sync(RTL_HCI_DOWNLOAD_PATCH, &cmd_params[..1 + clen], 300) {
-            Some((0x00, _)) => {}
-            _ => {
-                kprintln!("[bt]  Realtek RTL8723D patch fragment {}/{} failed", i + 1, total_frags);
+        for i in 0..total_frags {
+            if total_dl.expired() {
+                kprintln!(
+                    "[bt]  Realtek BT patch timed out at {}/{}",
+                    i + 1,
+                    total_frags
+                );
                 return false;
             }
+            let mut idx = j;
+            j = j.wrapping_add(1);
+            if idx == 0x7F {
+                j = 1;
+            }
+            let is_last = i + 1 == total_frags;
+            let start = i * FRAG_LEN;
+            let clen = if is_last {
+                idx |= 0x80;
+                blob.len() % FRAG_LEN
+            } else {
+                FRAG_LEN
+            };
+
+            let mut cmd_params = [0u8; 253];
+            cmd_params[0] = idx;
+            if clen > 0 {
+                cmd_params[1..1 + clen].copy_from_slice(&blob[start..start + clen]);
+            }
+
+            // Final fragment triggers full CRC verify + RAM patch reboot inside RTL8723D MCU (~150-600 ms!)
+            let frag_timeout = if is_last { 2000 } else { 300 };
+            match send_hci_cmd_sync(RTL_HCI_DOWNLOAD_PATCH, &cmd_params[..1 + clen], frag_timeout) {
+                Some((0x00, _)) => {}
+                other => {
+                    kprintln!(
+                        "[bt]  Realtek BT patch fragment {}/{} failed (idx={:#04x}, len={}, resp={:?})",
+                        i + 1,
+                        total_frags,
+                        idx,
+                        clen,
+                        other.map(|(s, _)| s)
+                    );
+                    return false;
+                }
+            }
+        }
+        true
+    };
+
+    if !send_blob(&payload) {
+        // Fallback: if controller rejected config trailer, reset & retry pure patch payload once
+        if cfg_len > 0 && base_len > 0 {
+            let _ = send_hci_cmd_sync(HCI_RESET, &[], 700);
+            crate::arch::busy_wait_ms(40);
+            cfg_len = 0;
+            payload.truncate(base_len);
+            if !send_blob(&payload) {
+                return false;
+            }
+        } else {
+            return false;
         }
     }
 
+    // Exact btrtl.c:871-881: read local version after final fragment to confirm patch activation
+    let _ = send_hci_cmd_sync(HCI_READ_LOCAL_VERSION, &[], 500);
+    crate::arch::busy_wait_ms(50);
+
     kprintln!(
-        "[bt]  Realtek RTL8723D firmware patch uploaded ({} B in {} fragments)",
-        payload.len(),
-        total_frags
+        "[bt]  Realtek RTL8723D patch uploaded ({} B + {} B cfg in {} fragments)",
+        payload.len().saturating_sub(cfg_len),
+        cfg_len,
+        (payload.len() / 252) + 1
     );
     true
 }
@@ -467,7 +723,7 @@ pub fn register_usb_hci(vid: u16, pid: u16, hci_ver: u8, bd_addr: [u8; 6]) {
 pub fn initialize_controller() {
     let (present, vid, pid) = {
         let bt = BT.lock();
-        if !bt.present || bt.initialized {
+        if !bt.present || (bt.initialized && bt.fw_loaded) {
             return;
         }
         (bt.present, bt.vendor_id, bt.product_id)
@@ -476,8 +732,14 @@ pub fn initialize_controller() {
         return;
     }
 
-    // 1. HCI_Reset (0x0C03)
-    let _ = send_hci_cmd_sync(HCI_RESET, &[], 500);
+    // 1. HCI_Reset (0x0C03): allow generous cold-boot window (700 ms + 1 retry)
+    if send_hci_cmd_sync(HCI_RESET, &[], 700).is_none() {
+        crate::arch::busy_wait_ms(60);
+        if send_hci_cmd_sync(HCI_RESET, &[], 700).is_none() {
+            kprintln!("[bt]  HCI_Reset timed out (will retry lazily when Bluetooth is used)");
+            return;
+        }
+    }
 
     // 2. Read Local Version Information (0x1001)
     let mut hci_ver = 0x08u8;
@@ -489,12 +751,14 @@ pub fn initialize_controller() {
         }
     }
 
-    // 3. Realtek RTL8723DE / Realtek USB BT ROM check & patch download
+    // 3. Realtek RTL8723DE / rebranded Foxconn/AzureWave/Lite-On USB BT ROM check & patch download
+    let is_realtek =
+        matches!(vid, 0x0BDA | 0x13D3 | 0x0489 | 0x04CA) || lmp_sub == 0x8723;
     let mut fw_loaded = false;
-    if vid == 0x0BDA || vid == 0x13D3 {
-        let rom_ver = match send_hci_cmd_sync(RTL_HCI_READ_ROM_VER, &[], 250) {
+    if is_realtek {
+        let rom_ver = match send_hci_cmd_sync(RTL_HCI_READ_ROM_VER, &[], 300) {
             Some((0, ret)) if !ret.is_empty() => ret[0],
-            _ => 0x01,
+            _ => 0x02, // RTL8723D B-cut default
         };
         kprintln!(
             "[bt]  Realtek {:04x}:{:04x} ROM v{} LMP subver {:#06x}",
@@ -503,10 +767,13 @@ pub fn initialize_controller() {
             rom_ver,
             lmp_sub
         );
-        if upload_realtek_rtl8723d_patch(rom_ver) {
+        if lmp_sub != 0 && lmp_sub != 0x8723 {
+            // Firmware patch already active in controller RAM (warm reboot)
             fw_loaded = true;
-            // Post-patch HCI Reset & re-read local version
-            let _ = send_hci_cmd_sync(HCI_RESET, &[], 500);
+        } else if upload_realtek_rtl8723d_patch(rom_ver) {
+            fw_loaded = true;
+            // Post-patch HCI Reset & re-read local version to confirm new firmware revision
+            let _ = send_hci_cmd_sync(HCI_RESET, &[], 700);
             if let Some((0, ret)) = send_hci_cmd_sync(HCI_READ_LOCAL_VERSION, &[], 350) {
                 if ret.len() >= 8 {
                     hci_ver = ret[0];
@@ -521,7 +788,7 @@ pub fn initialize_controller() {
 
     // 4. Read real hardware BD_ADDR (0x1009)
     let mut hw_bd = None;
-    if let Some((0, ret)) = send_hci_cmd_sync(HCI_READ_BD_ADDR, &[], 350) {
+    if let Some((0, ret)) = send_hci_cmd_sync(HCI_READ_BD_ADDR, &[], 400) {
         if ret.len() >= 6 {
             let mut a = [0u8; 6];
             a.copy_from_slice(&ret[0..6]);
@@ -533,7 +800,7 @@ pub fn initialize_controller() {
 
     // 5. Read ACL buffer MTU (0x1005)
     let mut acl_mtu = 256u16;
-    if let Some((0, ret)) = send_hci_cmd_sync(HCI_READ_BUFFER_SIZE, &[], 250) {
+    if let Some((0, ret)) = send_hci_cmd_sync(HCI_READ_BUFFER_SIZE, &[], 300) {
         if ret.len() >= 2 {
             let m = u16::from_le_bytes([ret[0], ret[1]]);
             if m >= 64 {
@@ -544,25 +811,25 @@ pub fn initialize_controller() {
 
     // 6. Standard HCI Host Setup: Event Mask, SSP, EIR Inquiry Mode, Local Name, CoD, Scan Enable
     let evt_mask: u64 = 0x2000_1FFF_FFFF_FFFF; // Classic + SSP + LE Meta
-    let _ = send_hci_cmd_sync(HCI_SET_EVENT_MASK, &evt_mask.to_le_bytes(), 250);
-    let _ = send_hci_cmd_sync(HCI_WRITE_SSP_MODE, &[0x01], 250);
-    let _ = send_hci_cmd_sync(HCI_WRITE_INQUIRY_MODE, &[0x02], 250); // Extended Inquiry Response
+    let _ = send_hci_cmd_sync(HCI_SET_EVENT_MASK, &evt_mask.to_le_bytes(), 300);
+    let _ = send_hci_cmd_sync(HCI_WRITE_SSP_MODE, &[0x01], 300);
+    let _ = send_hci_cmd_sync(HCI_WRITE_INQUIRY_MODE, &[0x02], 300); // Extended Inquiry Response
 
     let mut local_name = [0u8; 248];
     let nm = b"ZirvOS Workstation";
     local_name[..nm.len()].copy_from_slice(nm);
-    let _ = send_hci_cmd_sync(HCI_WRITE_LOCAL_NAME, &local_name, 250);
+    let _ = send_hci_cmd_sync(HCI_WRITE_LOCAL_NAME, &local_name, 300);
 
     // Class of Device: Desktop Workstation (Major=Computer 0x01, Minor=Desktop 0x04, Service=Networking+Audio)
-    let _ = send_hci_cmd_sync(HCI_WRITE_CLASS_OF_DEV, &[0x04, 0x01, 0x22], 250);
+    let _ = send_hci_cmd_sync(HCI_WRITE_CLASS_OF_DEV, &[0x04, 0x01, 0x22], 300);
 
     // Enable Inquiry Scan + Page Scan (discoverable & connectable)
-    let _ = send_hci_cmd_sync(HCI_WRITE_SCAN_ENABLE, &[0x03], 250);
+    let _ = send_hci_cmd_sync(HCI_WRITE_SCAN_ENABLE, &[0x03], 300);
 
     // Enable LE Meta Event Mask & Read LE Buffer Size (Bluetooth 4.0+)
     let le_mask: u64 = 0x0000_0000_0000_001F;
-    let _ = send_hci_cmd_sync(HCI_LE_SET_EVENT_MASK, &le_mask.to_le_bytes(), 200);
-    let _ = send_hci_cmd_sync(HCI_LE_READ_BUFFER_SIZE, &[], 200);
+    let _ = send_hci_cmd_sync(HCI_LE_SET_EVENT_MASK, &le_mask.to_le_bytes(), 300);
+    let _ = send_hci_cmd_sync(HCI_LE_READ_BUFFER_SIZE, &[], 300);
 
     {
         let mut bt = BT.lock();
@@ -614,31 +881,20 @@ fn handle_hci_event(code: u8, body: &[u8]) {
                 return;
             }
             let num = body[0] as usize;
-            let mut need_names: Vec<[u8; 6]> = Vec::new();
-            {
-                let mut bt = BT.lock();
-                for i in 0..num {
-                    let base = 1 + i * 14;
-                    if base + 14 > body.len() {
-                        break;
-                    }
-                    let mut bd = [0u8; 6];
-                    bd.copy_from_slice(&body[base..base + 6]);
-                    let cod = (body[base + 9] as u32)
-                        | ((body[base + 10] as u32) << 8)
-                        | ((body[base + 11] as u32) << 16);
-                    let idx = bt.upsert_peer(bd, -65, cod, false, 0, None);
-                    if idx < bt.peers.len()
-                        && bt.peers[idx].rec.name[0] == 0
-                        && !bt.peers[idx].name_requested
-                    {
-                        bt.peers[idx].name_requested = true;
-                        need_names.push(bd);
-                    }
+            let mut bt = BT.lock();
+            for i in 0..num {
+                let base = 1 + i * 14;
+                if base + 14 > body.len() {
+                    break;
                 }
-            }
-            for bd in need_names {
-                request_remote_name(bd);
+                let mut bd = [0u8; 6];
+                bd.copy_from_slice(&body[base..base + 6]);
+                let psr = body[base + 6];
+                let cod = (body[base + 9] as u32)
+                    | ((body[base + 10] as u32) << 8)
+                    | ((body[base + 11] as u32) << 16);
+                let clk = u16::from_le_bytes([body[base + 12], body[base + 13]]);
+                bt.upsert_peer(bd, -65, cod, false, 0, None, false, 0, 0, psr, clk);
             }
         }
         EVT_INQUIRY_RESULT_RSSI => {
@@ -646,57 +902,47 @@ fn handle_hci_event(code: u8, body: &[u8]) {
                 return;
             }
             let num = body[0] as usize;
-            let mut need_names: Vec<[u8; 6]> = Vec::new();
-            {
-                let mut bt = BT.lock();
-                for i in 0..num {
-                    let base = 1 + i * 14;
-                    if base + 14 > body.len() {
-                        break;
-                    }
-                    let mut bd = [0u8; 6];
-                    bd.copy_from_slice(&body[base..base + 6]);
-                    let cod = (body[base + 8] as u32)
-                        | ((body[base + 9] as u32) << 8)
-                        | ((body[base + 10] as u32) << 16);
-                    let rssi = body[base + 13] as i8;
-                    let idx = bt.upsert_peer(bd, rssi, cod, false, 0, None);
-                    if idx < bt.peers.len()
-                        && bt.peers[idx].rec.name[0] == 0
-                        && !bt.peers[idx].name_requested
-                    {
-                        bt.peers[idx].name_requested = true;
-                        need_names.push(bd);
-                    }
+            let mut bt = BT.lock();
+            for i in 0..num {
+                let base = 1 + i * 14;
+                if base + 14 > body.len() {
+                    break;
                 }
-            }
-            for bd in need_names {
-                request_remote_name(bd);
+                let mut bd = [0u8; 6];
+                bd.copy_from_slice(&body[base..base + 6]);
+                let psr = body[base + 6];
+                let cod = (body[base + 8] as u32)
+                    | ((body[base + 9] as u32) << 8)
+                    | ((body[base + 10] as u32) << 16);
+                let clk = u16::from_le_bytes([body[base + 11], body[base + 12]]);
+                let rssi = body[base + 13] as i8;
+                bt.upsert_peer(bd, rssi, cod, false, 0, None, false, 0, 0, psr, clk);
             }
         }
         EVT_EXTENDED_INQUIRY_RESULT => {
             if body.len() >= 15 {
                 let mut bd = [0u8; 6];
                 bd.copy_from_slice(&body[1..7]);
+                let psr = body[7];
                 let cod = (body[9] as u32) | ((body[10] as u32) << 8) | ((body[11] as u32) << 16);
+                let clk = u16::from_le_bytes([body[12], body[13]]);
                 let rssi = body[14] as i8;
                 let eir = if body.len() > 15 { &body[15..] } else { &[] };
-                let name = parse_ad_local_name(eir);
-                let mut ask_name = false;
-                {
-                    let mut bt = BT.lock();
-                    let idx = bt.upsert_peer(bd, rssi, cod, false, 0, name);
-                    if idx < bt.peers.len()
-                        && bt.peers[idx].rec.name[0] == 0
-                        && !bt.peers[idx].name_requested
-                    {
-                        bt.peers[idx].name_requested = true;
-                        ask_name = true;
-                    }
-                }
-                if ask_name {
-                    request_remote_name(bd);
-                }
+                let meta = parse_ad_metadata(eir);
+                let mut bt = BT.lock();
+                bt.upsert_peer(
+                    bd,
+                    rssi,
+                    cod,
+                    false,
+                    0,
+                    meta.name,
+                    meta.is_audio_sink,
+                    meta.appearance,
+                    meta.mfg_id,
+                    psr,
+                    clk,
+                );
             }
         }
         EVT_REMOTE_NAME_COMPLETE => {
@@ -707,6 +953,9 @@ fn handle_hci_event(code: u8, body: &[u8]) {
                 let mut bt = BT.lock();
                 if let Some(p) = bt.peers.iter_mut().find(|p| p.rec.bd_addr == bd) {
                     copy_name_bytes(&mut p.rec.name, name_slice);
+                    if p.rec.name[0] != 0 {
+                        p.has_real_name = true;
+                    }
                 }
             }
         }
@@ -727,7 +976,7 @@ fn handle_hci_event(code: u8, body: &[u8]) {
                 bd.copy_from_slice(&body[3..9]);
                 let mut bt = BT.lock();
                 if st == 0 {
-                    let idx = bt.upsert_peer(bd, -55, 0, false, 0, None);
+                    let idx = bt.upsert_peer(bd, -55, 0, false, 0, None, false, 0, 0, 0, 0);
                     if idx < bt.peers.len() {
                         bt.peers[idx].conn_handle = handle;
                         bt.peers[idx].rec.connected |= BT_DEV_CONNECTED | BT_DEV_PAIRED;
@@ -743,11 +992,13 @@ fn handle_hci_event(code: u8, body: &[u8]) {
         EVT_DISCONN_COMPLETE => {
             if body.len() >= 4 && body[0] == 0 {
                 let handle = u16::from_le_bytes([body[1], body[2]]) & 0x0FFF;
+                bt_audio::disconnect_a2dp(handle);
                 let mut bt = BT.lock();
                 for p in bt.peers.iter_mut() {
                     if p.conn_handle == handle {
                         p.conn_handle = 0xFFFF;
-                        p.rec.connected &= !BT_DEV_CONNECTED;
+                        p.rec.connected &=
+                            !(BT_DEV_CONNECTED | BT_DEV_A2DP_ACTIVE | BT_DEV_AUDIO_SHARED);
                     }
                 }
             }
@@ -789,7 +1040,7 @@ fn handle_hci_event(code: u8, body: &[u8]) {
                 let mut key = [0u8; 16];
                 key.copy_from_slice(&body[6..22]);
                 let mut bt = BT.lock();
-                let idx = bt.upsert_peer(bd, -55, 0, false, 0, None);
+                let idx = bt.upsert_peer(bd, -55, 0, false, 0, None, false, 0, 0, 0, 0);
                 if idx < bt.peers.len() {
                     bt.peers[idx].link_key = key;
                     bt.peers[idx].has_link_key = true;
@@ -835,8 +1086,21 @@ fn handle_hci_event(code: u8, body: &[u8]) {
                     }
                     let ad = &body[off + 9..off + 9 + dlen];
                     let rssi = body[off + 9 + dlen] as i8;
-                    let name = parse_ad_local_name(ad);
-                    bt.upsert_peer(bd, rssi, 0x0000_0500, true, addr_type, name);
+                    let meta = parse_ad_metadata(ad);
+                    let cod = if meta.is_audio_sink { 0x0024_0404 } else { 0x0000_0500 };
+                    bt.upsert_peer(
+                        bd,
+                        rssi,
+                        cod,
+                        true,
+                        addr_type,
+                        meta.name,
+                        meta.is_audio_sink,
+                        meta.appearance,
+                        meta.mfg_id,
+                        0,
+                        0,
+                    );
                     off += 10 + dlen;
                 }
             } else if sub == 0x01 && body.len() >= 12 {
@@ -847,11 +1111,31 @@ fn handle_hci_event(code: u8, body: &[u8]) {
                 let mut bd = [0u8; 6];
                 bd.copy_from_slice(&body[6..12]);
                 if st == 0 {
-                    let mut bt = BT.lock();
-                    let idx = bt.upsert_peer(bd, -55, 0x0000_0500, true, addr_type, None);
-                    if idx < bt.peers.len() {
-                        bt.peers[idx].conn_handle = handle;
-                        bt.peers[idx].rec.connected |= BT_DEV_CONNECTED | BT_DEV_PAIRED;
+                    let need_gatt_name = {
+                        let mut bt = BT.lock();
+                        let idx = bt.upsert_peer(
+                            bd,
+                            -55,
+                            0x0000_0500,
+                            true,
+                            addr_type,
+                            None,
+                            false,
+                            0,
+                            0,
+                            0,
+                            0,
+                        );
+                        if idx < bt.peers.len() {
+                            bt.peers[idx].conn_handle = handle;
+                            bt.peers[idx].rec.connected |= BT_DEV_CONNECTED | BT_DEV_PAIRED;
+                            !bt.peers[idx].has_real_name
+                        } else {
+                            false
+                        }
+                    };
+                    if need_gatt_name {
+                        send_ble_gatt_read_device_name(handle);
                     }
                 }
             }
@@ -860,21 +1144,69 @@ fn handle_hci_event(code: u8, body: &[u8]) {
     }
 }
 
-fn request_remote_name(bd: [u8; 6]) {
+/// Issue a single Classic BR/EDR `HCI_Remote_Name_Request` (`0x0419`) and wait briefly for
+/// `EVT_REMOTE_NAME_COMPLETE (0x07)` so real Realtek controllers never drop concurrent requests.
+fn resolve_remote_name_sync(bd: [u8; 6], psr: u8, clk_off: u16, timeout_ms: u64) {
     let mut params = [0u8; 10];
     params[0..6].copy_from_slice(&bd);
-    params[6] = 0x01; // Page Scan Repetition Mode R1
+    params[6] = psr;
     params[7] = 0x00;
-    params[8] = 0x00;
-    params[9] = 0x00;
-    let _ = send_hci_cmd(HCI_REMOTE_NAME_REQ, &params);
+    let clk_val = if clk_off != 0 { clk_off | 0x8000 } else { 0 };
+    params[8..10].copy_from_slice(&clk_val.to_le_bytes());
+    if !send_hci_cmd(HCI_REMOTE_NAME_REQ, &params) {
+        return;
+    }
+    let dl = Timeout::from_ms(timeout_ms);
+    let mut ev_buf = [0u8; 260];
+    while !dl.expired() {
+        xhci::bt_pump();
+        while let Some(n) = xhci::bt_pop_event(&mut ev_buf) {
+            if n < 2 {
+                continue;
+            }
+            let code = ev_buf[0];
+            let plen = (ev_buf[1] as usize).min(n - 2);
+            let body = &ev_buf[2..2 + plen];
+            handle_hci_event(code, body);
+            if code == EVT_REMOTE_NAME_COMPLETE && body.len() >= 7 && body[1..7] == bd {
+                return;
+            }
+            if code == EVT_CMD_STATUS && body.len() >= 4 {
+                let op = u16::from_le_bytes([body[2], body[3]]);
+                if op == HCI_REMOTE_NAME_REQ && body[0] != 0 {
+                    return;
+                }
+            }
+        }
+        sched::sleep_ns(8_000_000);
+    }
+}
+
+/// Send a BLE ATT `Read By Type Request (0x08)` for GAP Device Name (`UUID 0x2A00`) on `CID 0x0004`.
+fn send_ble_gatt_read_device_name(conn_handle: u16) {
+    let hdr_h = (conn_handle & 0x0FFF) | 0x2000;
+    let pkt: [u8; 15] = [
+        (hdr_h & 0xFF) as u8,
+        (hdr_h >> 8) as u8,
+        11,
+        0,
+        7,
+        0,
+        0x04,
+        0x00, // ATT CID 0x0004
+        0x08, // ATT_READ_BY_TYPE_REQ
+        0x01,
+        0x00, // Start Handle 0x0001
+        0xFF,
+        0xFF, // End Handle 0xFFFF
+        0x00,
+        0x2A, // UUID 0x2A00 (GAP Device Name)
+    ];
+    let _ = xhci::bt_send_acl(&pkt);
 }
 
 /// Send an L2CAP Signaling Information Request (Extended Features) over ACL Bulk OUT on a new handle.
 fn send_l2cap_info_probe(conn_handle: u16) {
-    // HCI ACL Header (4 bytes): handle | PB=0b10 (first auto-flushable) | BC=0b00, length=10
-    // L2CAP Header (4 bytes): len=6, CID=0x0001 (Signaling)
-    // L2CAP Info Req (6 bytes): code=0x0A, id=0x01, len=2, info_type=0x0002 (Extended Features)
     let hdr_h = (conn_handle & 0x0FFF) | 0x2000;
     let pkt: [u8; 14] = [
         (hdr_h & 0xFF) as u8,
@@ -895,7 +1227,32 @@ fn send_l2cap_info_probe(conn_handle: u16) {
     let _ = xhci::bt_send_acl(&pkt);
 }
 
-/// Drain pending HCI Events & ACL RX packets queued by `xhci::poll()`.
+/// Called by `bt_audio` once AVDTP SBC streaming begins or stops for a peer.
+pub fn mark_peer_a2dp_state(bd_addr: [u8; 6], streaming: bool, shared: bool) {
+    let mut bt = BT.lock();
+    for p in bt.peers.iter_mut() {
+        if p.rec.bd_addr == bd_addr {
+            p.rec.connected |= BT_DEV_AUDIO_SINK;
+            if streaming {
+                p.rec.connected |= BT_DEV_A2DP_ACTIVE;
+            } else {
+                p.rec.connected &= !BT_DEV_A2DP_ACTIVE;
+            }
+        }
+        if (p.rec.connected & BT_DEV_A2DP_ACTIVE) != 0 {
+            if shared {
+                p.rec.connected |= BT_DEV_AUDIO_SHARED;
+            } else {
+                p.rec.connected &= !BT_DEV_AUDIO_SHARED;
+            }
+        } else {
+            p.rec.connected &= !BT_DEV_AUDIO_SHARED;
+        }
+    }
+}
+
+/// Drain pending HCI Events & ACL RX packets queued by `xhci::poll()`, dispatching
+/// L2CAP/AVDTP packets to `bt_audio` and BLE ATT Device Name responses to peer records!
 pub fn poll_events() {
     let mut buf = [0u8; 260];
     for _ in 0..16 {
@@ -909,9 +1266,29 @@ pub fn poll_events() {
         }
     }
     let mut acl = [0u8; 512];
-    for _ in 0..8 {
-        if xhci::bt_pop_acl(&mut acl).is_none() {
+    for _ in 0..12 {
+        let Some(n) = xhci::bt_pop_acl(&mut acl) else {
             break;
+        };
+        if n >= 8 {
+            let conn_handle = u16::from_le_bytes([acl[0], acl[1]]) & 0x0FFF;
+            let cid = u16::from_le_bytes([acl[6], acl[7]]);
+            if cid == 0x0004 && n >= 12 && acl[8] == 0x09 {
+                // BLE ATT_READ_BY_TYPE_RSP for UUID 0x2A00 (GAP Device Name)
+                let pair_len = acl[9] as usize;
+                if pair_len > 2 && 10 + pair_len <= n {
+                    let name_bytes = &acl[12..10 + pair_len];
+                    let mut bt = BT.lock();
+                    if let Some(p) = bt.peers.iter_mut().find(|p| p.conn_handle == conn_handle) {
+                        copy_name_bytes(&mut p.rec.name, name_bytes);
+                        if p.rec.name[0] != 0 {
+                            p.has_real_name = true;
+                        }
+                    }
+                }
+            } else {
+                bt_audio::handle_acl_rx(&acl[..n]);
+            }
         }
     }
 }
@@ -945,16 +1322,24 @@ pub fn status() -> BtInfo {
     info
 }
 
-/// Trigger an active Classic BR/EDR (`HCI_Inquiry`) + BLE (`LE_Set_Scan_Enable`) discovery scan
-/// and return up to `max` discovered/paired Bluetooth devices.
+/// Trigger a sequential Classic BR/EDR (`HCI_Inquiry`) -> BLE (`LE_Set_Scan_Enable`) discovery scan,
+/// then run sequential `HCI_Remote_Name_Request` resolution so every nearby Bluetooth device shows
+/// its true friendly name (never just a bare MAC address!).
+/// Running Classic and BLE scans sequentially (rather than concurrently) is essential on single-radio
+/// Realtek RTL8723DE combos where concurrent Inquiry + LE Scan stalls baseband scheduling.
 pub fn scan(max: usize) -> Vec<BtDeviceRecord> {
-    let (present, powered) = {
+    let (present, need_init) = {
         let bt = BT.lock();
-        (bt.present, bt.powered)
+        (bt.present, bt.present && (!bt.initialized || !bt.fw_loaded))
     };
     if !present {
         return Vec::new();
     }
+    if need_init {
+        initialize_controller();
+    }
+
+    let powered = BT.lock().powered;
     if !powered {
         return BT
             .lock()
@@ -967,48 +1352,90 @@ pub fn scan(max: usize) -> Vec<BtDeviceRecord> {
 
     BT.lock().scanning = true;
 
-    // 1. Start Classic BR/EDR General Inquiry (LAP=0x9E8B33, len=3 [~3.84s], max_resp=16)
-    let inq_params = [0x33u8, 0x8B, 0x9E, 0x03, 0x10];
-    let _ = send_hci_cmd_sync(HCI_INQUIRY, &inq_params, 250);
+    // Ensure any stale scan state is cleared before starting
+    let _ = send_hci_cmd_sync(HCI_INQUIRY_CANCEL, &[], 120);
+    let _ = send_hci_cmd_sync(HCI_LE_SET_SCAN_ENABLE, &[0x00, 0x00], 120);
 
-    // 2. Start Bluetooth Low Energy Active Scan (interval=0x0060 [60ms], window=0x0030 [30ms])
-    let le_params = [0x01u8, 0x60, 0x00, 0x30, 0x00, 0x00, 0x00];
-    let _ = send_hci_cmd_sync(HCI_LE_SET_SCAN_PARAMS, &le_params, 200);
-    let _ = send_hci_cmd_sync(HCI_LE_SET_SCAN_ENABLE, &[0x01, 0x01], 200);
-
-    // 3. Actively collect inquiry & BLE advertising reports (~1.6 s responsive window)
-    let dl = Timeout::from_ms(1600);
-    while !dl.expired() {
+    // 1. Phase 1: Classic BR/EDR General Inquiry (LAP=0x9E8B33, len=3 [~3.84s], max_resp=24)
+    let inq_params = [0x33u8, 0x8B, 0x9E, 0x03, 0x18];
+    let _ = send_hci_cmd_sync(HCI_INQUIRY, &inq_params, 300);
+    let dl_classic = Timeout::from_ms(2200);
+    while !dl_classic.expired() {
         xhci::bt_pump();
         poll_events();
-        sched::sleep_ns(12_000_000);
+        sched::sleep_ns(10_000_000);
+    }
+    let _ = send_hci_cmd_sync(HCI_INQUIRY_CANCEL, &[], 200);
+    sched::sleep_ns(60_000_000); // Allow RTL8723D radio baseband to settle before switching to BLE
+
+    // 2. Phase 2: Bluetooth Low Energy Active Scan (interval=0x0060 [60ms], window=0x0050 [50ms])
+    //    filter_duplicates=0 so Active Scan receives both ADV_IND and SCAN_RSP carrying friendly names.
+    let le_params = [0x01u8, 0x60, 0x00, 0x50, 0x00, 0x00, 0x00];
+    let _ = send_hci_cmd_sync(HCI_LE_SET_SCAN_PARAMS, &le_params, 250);
+    let _ = send_hci_cmd_sync(HCI_LE_SET_SCAN_ENABLE, &[0x01, 0x00], 250);
+    let dl_ble = Timeout::from_ms(1800);
+    while !dl_ble.expired() {
+        xhci::bt_pump();
+        poll_events();
+        sched::sleep_ns(10_000_000);
+    }
+    let _ = send_hci_cmd_sync(HCI_LE_SET_SCAN_ENABLE, &[0x00, 0x00], 200);
+    sched::sleep_ns(40_000_000);
+
+    // 3. Phase 3: Sequential HCI_Remote_Name_Request (1 in-flight at a time, up to 6 Classic peers)
+    let to_resolve: Vec<([u8; 6], u8, u16)> = {
+        let mut bt = BT.lock();
+        let mut list = Vec::new();
+        for p in bt.peers.iter_mut() {
+            if list.len() >= 6 {
+                break;
+            }
+            if !p.has_real_name && (p.rec.connected & BT_DEV_BLE) == 0 && !p.name_requested {
+                p.name_requested = true;
+                list.push((p.rec.bd_addr, p.page_scan_rep_mode, p.clock_offset));
+            }
+        }
+        list
+    };
+    for (bd, psr, clk) in to_resolve {
+        resolve_remote_name_sync(bd, psr, clk, 350);
     }
 
-    // 4. Disable LE scan cleanly after discovery burst
-    let _ = send_hci_cmd_sync(HCI_LE_SET_SCAN_ENABLE, &[0x00, 0x00], 150);
-    BT.lock().scanning = false;
-
-    BT.lock()
-        .peers
-        .iter()
-        .map(|p| p.rec)
-        .take(max)
-        .collect()
+    let (peers, init_ok, fw_ok) = {
+        let mut bt = BT.lock();
+        bt.scanning = false;
+        let out: Vec<BtDeviceRecord> = bt.peers.iter().map(|p| p.rec).take(max).collect();
+        (out, bt.initialized, bt.fw_loaded)
+    };
+    kprintln!(
+        "[bt]  scan complete: peers={} (init={}, fw={})",
+        peers.len(),
+        init_ok,
+        fw_ok
+    );
+    peers
 }
 
 /// Toggle Bluetooth controller radio power (`on = true` enables Inquiry+Page Scan;
-/// `on = false` cancels scans, disconnects active ACL handles, and disables radio visibility).
+/// `on = false` cancels scans, disconnects active ACL & A2DP handles, and disables radio visibility).
 pub fn set_power(on: bool) -> KResult<()> {
-    let present = BT.lock().present;
+    let (present, need_init) = {
+        let bt = BT.lock();
+        (bt.present, bt.present && (!bt.initialized || !bt.fw_loaded))
+    };
     if !present {
         return Err(Status::NotFound);
     }
     if on {
+        if need_init {
+            initialize_controller();
+        }
         let _ = send_hci_cmd_sync(HCI_WRITE_SCAN_ENABLE, &[0x03], 250);
         BT.lock().powered = true;
     } else {
         let _ = send_hci_cmd_sync(HCI_INQUIRY_CANCEL, &[], 150);
         let _ = send_hci_cmd_sync(HCI_LE_SET_SCAN_ENABLE, &[0x00, 0x00], 150);
+        bt_audio::disconnect_all();
         let active_handles: Vec<u16> = {
             let bt = BT.lock();
             bt.peers
@@ -1027,15 +1454,17 @@ pub fn set_power(on: bool) -> KResult<()> {
         bt.scanning = false;
         for p in bt.peers.iter_mut() {
             p.conn_handle = 0xFFFF;
-            p.rec.connected &= !BT_DEV_CONNECTED;
+            p.rec.connected &= !(BT_DEV_CONNECTED | BT_DEV_A2DP_ACTIVE | BT_DEV_AUDIO_SHARED);
         }
     }
     Ok(())
 }
 
 /// Pair & establish an ACL connection to `bd_addr` (Classic BR/EDR or BLE).
+/// If the peer is a Bluetooth audio sink (Earphones / Headphones / Speaker), automatically
+/// initiates A2DP SBC audio streaming!
 pub fn connect(bd_addr: [u8; 6]) -> KResult<()> {
-    let (present, powered, is_ble, le_addr_type) = {
+    let (present, powered, is_ble, le_addr_type, is_audio) = {
         let bt = BT.lock();
         let peer = bt.peers.iter().find(|p| p.rec.bd_addr == bd_addr);
         (
@@ -1043,6 +1472,7 @@ pub fn connect(bd_addr: [u8; 6]) -> KResult<()> {
             bt.powered,
             peer.is_some_and(|p| (p.rec.connected & BT_DEV_BLE) != 0),
             peer.map(|p| p.le_addr_type).unwrap_or(0),
+            peer.is_some_and(|p| (p.rec.connected & BT_DEV_AUDIO_SINK) != 0),
         )
     };
     if !present {
@@ -1058,26 +1488,25 @@ pub fn connect(bd_addr: [u8; 6]) -> KResult<()> {
 
     if is_ble {
         let mut p = [0u8; 25];
-        p[0..2].copy_from_slice(&0x0060u16.to_le_bytes()); // Scan interval
-        p[2..4].copy_from_slice(&0x0030u16.to_le_bytes()); // Scan window
-        p[4] = 0x00; // Initiator filter policy
+        p[0..2].copy_from_slice(&0x0060u16.to_le_bytes());
+        p[2..4].copy_from_slice(&0x0030u16.to_le_bytes());
+        p[4] = 0x00;
         p[5] = le_addr_type;
         p[6..12].copy_from_slice(&bd_addr);
-        p[12] = 0x00; // Own addr type: Public
-        p[13..15].copy_from_slice(&0x0018u16.to_le_bytes()); // Conn interval min (30 ms)
-        p[15..17].copy_from_slice(&0x0028u16.to_le_bytes()); // Conn interval max (50 ms)
-        p[17..19].copy_from_slice(&0u16.to_le_bytes()); // Latency
-        p[19..21].copy_from_slice(&0x00C8u16.to_le_bytes()); // Supervision timeout (2 s)
+        p[12] = 0x00;
+        p[13..15].copy_from_slice(&0x0018u16.to_le_bytes());
+        p[15..17].copy_from_slice(&0x0028u16.to_le_bytes());
+        p[17..19].copy_from_slice(&0u16.to_le_bytes());
+        p[19..21].copy_from_slice(&0x00C8u16.to_le_bytes());
         let _ = send_hci_cmd_sync(HCI_LE_CREATE_CONN, &p, 350);
     } else {
-        // Classic BR/EDR HCI_Create_Connection (0x0405)
         let mut p = [0u8; 13];
         p[0..6].copy_from_slice(&bd_addr);
-        p[6..8].copy_from_slice(&0xCC18u16.to_le_bytes()); // DM1/DH1/DM3/DH3/DM5/DH5
-        p[8] = 0x01; // Page Scan Repetition Mode R1
+        p[6..8].copy_from_slice(&0xCC18u16.to_le_bytes());
+        p[8] = 0x01;
         p[9] = 0x00;
-        p[10..12].copy_from_slice(&0u16.to_le_bytes()); // Clock offset
-        p[12] = 0x01; // Allow role switch
+        p[10..12].copy_from_slice(&0u16.to_le_bytes());
+        p[12] = 0x01;
         let _ = send_hci_cmd_sync(HCI_CREATE_CONNECTION, &p, 350);
     }
 
@@ -1096,6 +1525,16 @@ pub fn connect(bd_addr: [u8; 6]) -> KResult<()> {
         if let Some(h) = connected_handle {
             if h != 0xFFFF {
                 send_l2cap_info_probe(h);
+                if is_audio && !is_ble {
+                    let _ = bt_audio::connect_a2dp(h, bd_addr);
+                    // Pump AVDTP signaling briefly so A2DP opens quickly
+                    let adl = Timeout::from_ms(600);
+                    while !adl.expired() && !bt_audio::is_peer_streaming(bd_addr) {
+                        xhci::bt_pump();
+                        poll_events();
+                        sched::sleep_ns(12_000_000);
+                    }
+                }
             }
             return Ok(());
         }
@@ -1105,7 +1544,56 @@ pub fn connect(bd_addr: [u8; 6]) -> KResult<()> {
     Err(Status::TimedOut)
 }
 
-/// Disconnect an active Bluetooth peer by `bd_addr`.
+/// Explicitly connect (or upgrade) a Bluetooth peer to **A2DP Audio Sink** (BT Earphones / Speaker /
+/// Dual-Device Bluetooth Audio Sharing)!
+pub fn connect_audio(bd_addr: [u8; 6]) -> KResult<()> {
+    let existing_handle = {
+        let mut bt = BT.lock();
+        if !bt.present {
+            return Err(Status::NotFound);
+        }
+        if !bt.powered {
+            return Err(Status::BadState);
+        }
+        if let Some(p) = bt.peers.iter_mut().find(|p| p.rec.bd_addr == bd_addr) {
+            p.rec.connected |= BT_DEV_AUDIO_SINK;
+            if (p.rec.connected & BT_DEV_CONNECTED) != 0 && p.conn_handle != 0xFFFF {
+                Some(p.conn_handle)
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    };
+
+    let handle = if let Some(h) = existing_handle {
+        h
+    } else {
+        connect(bd_addr)?;
+        BT.lock()
+            .peers
+            .iter()
+            .find(|p| p.rec.bd_addr == bd_addr)
+            .map(|p| p.conn_handle)
+            .filter(|&h| h != 0xFFFF)
+            .ok_or(Status::NotFound)?
+    };
+
+    if !bt_audio::connect_a2dp(handle, bd_addr) {
+        return Err(Status::Internal);
+    }
+
+    let dl = Timeout::from_ms(1200);
+    while !dl.expired() && !bt_audio::is_peer_streaming(bd_addr) {
+        xhci::bt_pump();
+        poll_events();
+        sched::sleep_ns(12_000_000);
+    }
+    Ok(())
+}
+
+/// Disconnect an active Bluetooth peer (and any active A2DP audio stream) by `bd_addr`.
 pub fn disconnect(bd_addr: [u8; 6]) -> KResult<()> {
     let handle = {
         let bt = BT.lock();
@@ -1119,13 +1607,14 @@ pub fn disconnect(bd_addr: [u8; 6]) -> KResult<()> {
             .ok_or(Status::NotFound)?
     };
     if handle != 0xFFFF {
+        bt_audio::disconnect_a2dp(handle);
         let params = [(handle & 0xFF) as u8, (handle >> 8) as u8, 0x13];
         let _ = send_hci_cmd_sync(HCI_DISCONNECT, &params, 350);
     }
     let mut bt = BT.lock();
     if let Some(p) = bt.peers.iter_mut().find(|p| p.rec.bd_addr == bd_addr) {
         p.conn_handle = 0xFFFF;
-        p.rec.connected &= !BT_DEV_CONNECTED;
+        p.rec.connected &= !(BT_DEV_CONNECTED | BT_DEV_A2DP_ACTIVE | BT_DEV_AUDIO_SHARED);
     }
     Ok(())
 }

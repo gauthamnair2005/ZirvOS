@@ -100,7 +100,7 @@ impl InstallerApp {
 
     fn status_str(&self) -> &str {
         if self.status_len == 0 {
-            "Choose a target SATA or NVMe disk to install ZirvOS."
+            "Choose a drive below to install ZirvOS."
         } else {
             core::str::from_utf8(&self.status_buf[..self.status_len]).unwrap_or("Ready")
         }
@@ -108,7 +108,11 @@ impl InstallerApp {
 
     fn is_installable(d: &DiskRecord) -> bool {
         let name = cstr_trim(&d.name);
-        d.is_live_media == 0 && d.read_only == 0 && !name.starts_with("ram") && d.capacity_bytes >= 8 * 1024 * 1024
+        // Physical SATA/NVMe/USB drives boot write-locked (`read_only == 1`) by default for safety
+        // until the Installer unlocks them in `run_install()`. Never confuse that with LiveCD media!
+        d.is_live_media == 0
+            && !name.starts_with("ram")
+            && d.capacity_bytes >= 8 * 1024 * 1024
     }
 
     pub fn refresh(&mut self) {
@@ -170,8 +174,8 @@ impl InstallerApp {
 
     fn execute_install(&mut self) -> AppEffect {
         let Some(sel) = self.selected_disk else {
-            self.set_status("Select a writable SATA or NVMe disk first.");
-            return AppEffect::Toast("No target disk selected", Tone::Caution);
+            self.set_status("Select an internal drive first.");
+            return AppEffect::Toast("No target drive selected", Tone::Caution);
         };
         if sel >= self.disk_count || !Self::is_installable(&self.disks[sel]) {
             self.set_status("Protected LiveCD media cannot be overwritten.");
@@ -319,7 +323,7 @@ impl InstallerApp {
                         if self.selected_disk.is_some() {
                             self.step = InstallStep::Configure;
                         } else {
-                            self.set_status("Attach or select a writable SATA/NVMe drive to continue.");
+                            self.set_status("Select an internal drive to continue.");
                         }
                     }
                     InstallStep::Configure => {
@@ -358,7 +362,7 @@ impl InstallerApp {
     pub fn view(&self, ui: &mut Ui) {
         ui.page_header(
             "Install ZirvOS",
-            "Install ZirvOS from LiveCD onto an internal SATA or NVMe drive with ZirvFS v2.0.",
+            "Install ZirvOS onto your computer's internal drive.",
         );
 
         let step_idx = self.step as usize;
@@ -375,25 +379,29 @@ impl InstallerApp {
         match self.step {
             InstallStep::SelectDisk => {
                 ui.card(214, |c| {
-                    c.section_title("Detected Storage Drives", Tone::Accent);
+                    c.section_title("Available Drives", Tone::Accent);
                     for i in 0..self.disk_count.min(6) {
                         let d = &self.disks[i];
                         let ok = Self::is_installable(d);
                         let mut lb = [0u8; 64];
                         let mut lw = BufWriter::new(&mut lb);
-                        let _ = write!(
-                            lw,
-                            "{}  -  {} ({} MB)",
-                            cstr_trim(&d.name),
-                            cstr_trim(&d.model),
-                            d.capacity_bytes / (1024 * 1024)
-                        );
-                        let badge = if !ok {
-                            "LiveCD (Protected)"
+                        let cap_mb = d.capacity_bytes / (1024 * 1024);
+                        if cap_mb >= 1024 {
+                            let _ = write!(lw, "Drive {}  -  {} GB", i + 1, cap_mb / 1024);
+                        } else {
+                            let _ = write!(lw, "Drive {}  -  {} MB", i + 1, cap_mb);
+                        }
+                        let name_s = cstr_trim(&d.name);
+                        let badge = if d.is_live_media != 0 || name_s.starts_with("ram") {
+                            "Live System (Protected)"
+                        } else if !ok {
+                            "Too Small"
                         } else if self.selected_disk == Some(i) {
                             "Selected"
+                        } else if name_s.starts_with("usb") {
+                            "USB Drive"
                         } else {
-                            cstr_trim(&d.driver)
+                            "Internal Drive"
                         };
                         c.list_row(
                             WidgetId(ID_DISK_BASE + i),

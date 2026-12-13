@@ -23,11 +23,11 @@
   "use strict";
 
   var ZIRVOS_SITE_CONFIG = {
-    ver: "v1.0",
+    ver: "v1.2",
     stage: "Beta",
-    tag: "v1.0-beta",
-    kernel: "v1.0-beta",
-    legacy: "v0.7.x \u2013 v0.9.x",
+    tag: "v1.2-beta",
+    kernel: "v1.2-beta",
+    legacy: "v0.7.x \u2013 v1.0",
   };
 
   var V = {

@@ -11,6 +11,11 @@ Every pull request must preserve ZirvOS's foundational guarantees:
 
 ---
 
+## Completed in `v1.2 Beta`
+- **Real Hardware Wi-Fi (`RTL8723DE`):** Complete PCIe MAC power-on (`card_enable_flow_8723d`), PCIe ASPM L0s/L1 disable, 512-byte PCIe EFUSE MAC/antenna decode (`0xD0`), TXDMA/Auto-LLT queues, official MAC/BB/AGC/RF register tables, RF SIPI 3-wire 2.4 GHz channel tuning & LCK calibration, exact 8-byte RXBD / 16-byte TXBD DMA rings, LTECOEX/PTA shared antenna arbiter with automatic S1/S0 single-antenna probing, and compressed built-in firmware.
+- **Real Hardware Bluetooth (`RTL8723DE` & USB HCI):** Authentic `rtl8723d_fw.bin` + `rtl8723d_config.bin` (`ZPK1` + `/lib/firmware/rtl_bt/`) with exact `btrtl` patch fragment upload, generous final-fragment MCU reboot timeout, xHCI endpoint stall recovery & DMA cache flushes, sequential Classic BR/EDR + BLE Active Scan discovery, friendly remote device names, and A2DP audio sharing.
+- **Bare-Metal Stability & Input:** Zero-deadlock Android USB tether/MTP hot-plugging, clean PS/2 ELAN touchpad reset/streaming recovery, clean SATA/NVMe vs LiveCD root detection, and consumer-friendly zero-jargon Settings UI.
+
 ## Completed in `v1.0 Beta`
 - **Hardware & Storage:** non-mandatory AVX2 NASM CPU prober (safe on Pentium Gold 6405U), NVMe 1.4, ext4/FAT32/exFAT drivers + NTFS/Btrfs read-only, Intel iGPU transparency, generic touchpad + OEM F-keys.
 - **Wireless:** full Realtek RTL8723DE Wi-Fi (WPA2-PSK) + USB Bluetooth HCI (BR/EDR + BLE) with Settings Wi-Fi/Bluetooth GUIs.

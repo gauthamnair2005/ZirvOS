@@ -3142,11 +3142,45 @@ impl Desktop {
                 self.show_toast(msg, self.tone_color(tone));
                 false
             }
+            settings_app::ID_BT_AUDIO_CONNECT => {
+                let (msg, tone) = wireless_ui().connect_bt_audio_selected(&mut tel.bt);
+                self.show_toast(msg, self.tone_color(tone));
+                false
+            }
+            settings_app::ID_BT_AUDIO_SHARE => {
+                let (msg, tone) = wireless_ui().toggle_bt_audio_share();
+                self.show_toast(msg, self.tone_color(tone));
+                false
+            }
             200..=215 => {
                 let idx = v - settings_app::ID_BT_DEV_BASE;
                 let ws = wireless_ui();
                 if idx < ws.bt_count {
                     ws.selected_bt = Some(idx);
+                }
+                false
+            }
+            220..=223 => {
+                let mode = (v - settings_app::ID_SOUND_SINK_BASE) as u8;
+                let _ = sys::audio_set_sink(mode);
+                let label = match mode {
+                    1 => "Output: Bluetooth Audio",
+                    2 => "Output: Bluetooth Audio Sharing",
+                    3 => "Output: Speakers & Bluetooth",
+                    _ => "Output: Built-in Speakers",
+                };
+                self.show_toast(label, self.tone_color(Tone::Positive));
+                false
+            }
+            settings_app::ID_ANDROID_TETHER => {
+                match sys::android_tether_enable() {
+                    Ok(()) => {
+                        tel.refresh();
+                        self.show_toast("Phone USB Internet connected!", self.tone_color(Tone::Positive));
+                    }
+                    Err(_) => {
+                        self.show_toast("Plug in your phone and turn on USB Tethering", self.tone_color(Tone::Caution));
+                    }
                 }
                 false
             }
@@ -5426,9 +5460,23 @@ pub extern "sysv64" fn _start(_arg: u64) -> ! {
                 continue;
             }
 
-            // 2. OEM Laptop Function & Media Keys (#29)
+            // 2. OEM Laptop Function & Media Keys (plus Ctrl/Super+F2/F3/F6/F7/F8 fallbacks
+            //    for laptops whose EC swallows native Fn scancodes or runs with Fn-Lock active).
+            let fallback_fn_key = if (ev.modifiers & (KeyEvent::MOD_CTRL | KeyEvent::MOD_SUPER)) != 0 {
+                match ev.code {
+                    KeyCode::F2 => Some(KeyCode::BrightnessDown),
+                    KeyCode::F3 => Some(KeyCode::BrightnessUp),
+                    KeyCode::F6 => Some(KeyCode::VolumeMute),
+                    KeyCode::F7 => Some(KeyCode::VolumeDown),
+                    KeyCode::F8 => Some(KeyCode::VolumeUp),
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            let effective_fn_code = fallback_fn_key.unwrap_or(ev.code);
             if matches!(
-                ev.code,
+                effective_fn_code,
                 KeyCode::VolumeUp
                     | KeyCode::VolumeDown
                     | KeyCode::VolumeMute
@@ -5436,14 +5484,42 @@ pub extern "sysv64" fn _start(_arg: u64) -> ! {
                     | KeyCode::BrightnessDown
                     | KeyCode::KbdBacklight
             ) {
-                match ev.code {
+                match effective_fn_code {
                     KeyCode::VolumeUp => {
                         audio_nudge_volume(tel, 10);
-                        desktop.show_toast("Volume +10%", desktop.tone_color(Tone::Accent));
+                        let _ = sys::audio_play_tone(660, 35);
+                        let msg = match tel.audio.volume_pct {
+                            0 => "Volume 0%",
+                            1..=15 => "Volume 10%",
+                            16..=25 => "Volume 20%",
+                            26..=35 => "Volume 30%",
+                            36..=45 => "Volume 40%",
+                            46..=55 => "Volume 50%",
+                            56..=65 => "Volume 60%",
+                            66..=75 => "Volume 70%",
+                            76..=85 => "Volume 80%",
+                            86..=95 => "Volume 90%",
+                            _ => "Volume 100%",
+                        };
+                        desktop.show_toast(msg, desktop.tone_color(Tone::Accent));
                     }
                     KeyCode::VolumeDown => {
                         audio_nudge_volume(tel, -10);
-                        desktop.show_toast("Volume -10%", desktop.tone_color(Tone::Accent));
+                        let _ = sys::audio_play_tone(480, 35);
+                        let msg = match tel.audio.volume_pct {
+                            0 => "Volume 0%",
+                            1..=15 => "Volume 10%",
+                            16..=25 => "Volume 20%",
+                            26..=35 => "Volume 30%",
+                            36..=45 => "Volume 40%",
+                            46..=55 => "Volume 50%",
+                            56..=65 => "Volume 60%",
+                            66..=75 => "Volume 70%",
+                            76..=85 => "Volume 80%",
+                            86..=95 => "Volume 90%",
+                            _ => "Volume 100%",
+                        };
+                        desktop.show_toast(msg, desktop.tone_color(Tone::Accent));
                     }
                     KeyCode::VolumeMute => {
                         audio_toggle_mute(tel);
@@ -5456,13 +5532,35 @@ pub extern "sysv64" fn _start(_arg: u64) -> ! {
                         let next = (tel.gpu.brightness_pct + 10).min(100);
                         let _ = sys::display_set_mode(0, 0, 0, 0, next as u32);
                         tel.refresh();
-                        desktop.show_toast("Brightness Increased", desktop.tone_color(Tone::Positive));
+                        let msg = match tel.gpu.brightness_pct {
+                            0..=25 => "Brightness 20%",
+                            26..=35 => "Brightness 30%",
+                            36..=45 => "Brightness 40%",
+                            46..=55 => "Brightness 50%",
+                            56..=65 => "Brightness 60%",
+                            66..=75 => "Brightness 70%",
+                            76..=85 => "Brightness 80%",
+                            86..=95 => "Brightness 90%",
+                            _ => "Brightness 100%",
+                        };
+                        desktop.show_toast(msg, desktop.tone_color(Tone::Positive));
                     }
                     KeyCode::BrightnessDown => {
-                        let next = tel.gpu.brightness_pct.saturating_sub(10).max(20);
+                        let next = tel.gpu.brightness_pct.saturating_sub(10).max(15);
                         let _ = sys::display_set_mode(0, 0, 0, 0, next as u32);
                         tel.refresh();
-                        desktop.show_toast("Brightness Decreased", desktop.tone_color(Tone::Positive));
+                        let msg = match tel.gpu.brightness_pct {
+                            0..=25 => "Brightness 20%",
+                            26..=35 => "Brightness 30%",
+                            36..=45 => "Brightness 40%",
+                            46..=55 => "Brightness 50%",
+                            56..=65 => "Brightness 60%",
+                            66..=75 => "Brightness 70%",
+                            76..=85 => "Brightness 80%",
+                            86..=95 => "Brightness 90%",
+                            _ => "Brightness 100%",
+                        };
+                        desktop.show_toast(msg, desktop.tone_color(Tone::Positive));
                     }
                     KeyCode::KbdBacklight => {
                         desktop.show_toast("Keyboard Backlight Toggled", desktop.tone_color(Tone::Info));

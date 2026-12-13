@@ -30,7 +30,7 @@ pub trait NetDriver {
     fn poll_rx(&mut self, out: &mut [u8]) -> Option<usize>;
 }
 
-/// Concrete bound PCI/PCIe NIC device instance owned by **ZirvNet**.
+/// Concrete bound PCI/PCIe or USB NIC device instance owned by **ZirvNet**.
 pub enum ActiveNic {
     None,
     E1000(E1000Nic),
@@ -38,6 +38,7 @@ pub enum ActiveNic {
     Rtl8168(Rtl8168Nic),
     Rtl8139(Rtl8139Nic),
     Wifi,
+    AndroidUsb,
 }
 
 impl NetDriver for ActiveNic {
@@ -46,6 +47,7 @@ impl NetDriver for ActiveNic {
         match self {
             ActiveNic::None => false,
             ActiveNic::Wifi => crate::drivers::wifi::is_present(),
+            ActiveNic::AndroidUsb => crate::drivers::usb_android::is_tether_present(),
             _ => true,
         }
     }
@@ -59,6 +61,7 @@ impl NetDriver for ActiveNic {
             ActiveNic::Rtl8168(n) => n.mac,
             ActiveNic::Rtl8139(n) => n.mac,
             ActiveNic::Wifi => crate::drivers::wifi::mac_addr(),
+            ActiveNic::AndroidUsb => crate::drivers::usb_android::tether_mac(),
         }
     }
 
@@ -71,6 +74,10 @@ impl NetDriver for ActiveNic {
             ActiveNic::Rtl8168(n) => (n.adapter_name, "rtl8168-net"),
             ActiveNic::Rtl8139(_) => ("Realtek RTL8139 Fast Ethernet", "rtl8139-net"),
             ActiveNic::Wifi => (crate::drivers::wifi::chip_name(), "rtl8723de-wifi"),
+            ActiveNic::AndroidUsb => (
+                crate::drivers::usb_android::tether_adapter_name(),
+                "android-usb-net",
+            ),
         }
     }
 
@@ -88,6 +95,7 @@ impl NetDriver for ActiveNic {
             ActiveNic::Rtl8168(n) => n.link_status(),
             ActiveNic::Rtl8139(n) => n.link_status(),
             ActiveNic::Wifi => (crate::drivers::wifi::is_associated(), 150),
+            ActiveNic::AndroidUsb => (crate::drivers::usb_android::is_tether_present(), 480),
         }
     }
 
@@ -100,6 +108,7 @@ impl NetDriver for ActiveNic {
             ActiveNic::Rtl8168(n) => n.send_frame(frame),
             ActiveNic::Rtl8139(n) => n.send_frame(frame),
             ActiveNic::Wifi => crate::drivers::wifi::net_send_ethernet(frame),
+            ActiveNic::AndroidUsb => crate::drivers::usb_android::tether_send_ethernet(frame),
         }
     }
 
@@ -112,6 +121,7 @@ impl NetDriver for ActiveNic {
             ActiveNic::Rtl8168(n) => n.poll_rx(out),
             ActiveNic::Rtl8139(n) => n.poll_rx(out),
             ActiveNic::Wifi => crate::drivers::wifi::net_poll_ethernet(out),
+            ActiveNic::AndroidUsb => crate::drivers::usb_android::tether_poll_ethernet(out),
         }
     }
 }

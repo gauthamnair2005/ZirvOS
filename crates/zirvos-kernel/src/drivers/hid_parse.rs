@@ -222,6 +222,8 @@ pub struct ParsedHidDescriptor {
     pub mouse: HidMouseLayout,
     pub touchpad: HidTouchpadLayout,
     pub has_keyboard: bool,
+    pub has_consumer: bool,
+    pub consumer_report_id: u8,
     pub uses_report_ids: bool,
     /// Report ID for Digitizer `Input Mode` (Usage Page 0x0D, Usage 0x52) Feature Report, if present.
     pub input_mode_feature_id: Option<u8>,
@@ -235,6 +237,8 @@ impl ParsedHidDescriptor {
             mouse: HidMouseLayout::empty(),
             touchpad: HidTouchpadLayout::empty(),
             has_keyboard: false,
+            has_consumer: false,
+            consumer_report_id: 0,
             uses_report_ids: false,
             input_mode_feature_id: None,
             selective_report_feature_id: None,
@@ -417,6 +421,13 @@ pub fn parse_report_descriptor(desc: &[u8]) -> ParsedHidDescriptor {
                                     AppKind::Keyboard
                                 }
                                 (0x0D, 0x05) | (0x0D, 0x04) => AppKind::Touchpad,
+                                (0x0C, 0x01) => {
+                                    out.has_consumer = true;
+                                    if global.report_id != 0 {
+                                        out.consumer_report_id = global.report_id;
+                                    }
+                                    AppKind::Other
+                                }
                                 _ => AppKind::Other,
                             };
                             finger_count = 0;

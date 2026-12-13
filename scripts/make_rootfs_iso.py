@@ -389,7 +389,7 @@ def build_bootable_uefi_iso(esp_img: bytes, out_iso: Path) -> None:
 
 def main() -> None:
     profile = sys.argv[1] if len(sys.argv) > 1 else "release"
-    tag = sys.argv[2] if len(sys.argv) > 2 else "v1.0-beta"
+    tag = sys.argv[2] if len(sys.argv) > 2 else "v1.2-beta"
     repo = Path(__file__).resolve().parent.parent
     esp = repo / "build" / "esp"
     dist = repo / "build" / "dist"
@@ -453,18 +453,30 @@ def main() -> None:
 
     rootfs_out = esp / "boot" / "rootfs.zirvfs"
     merkle_out = esp / "boot" / "rootfs.sha256"
+    rootfs_files = [
+        ("bin/init.elf", init_elf),
+        ("bin/zirvui.elf", ui_elf),
+        ("bin/zirvshell.elf", shell_elf),
+        ("etc/os-release", os_release),
+        ("etc/fstab", fstab),
+        ("etc/security.conf", sec_conf),
+        ("etc/ui/theme.conf", ui_theme_conf),
+        ("usr/share/README.txt", readme),
+    ]
+    wifi_fw = repo / "assets" / "firmware" / "rtw8723d_fw.bin"
+    if wifi_fw.exists():
+        wbytes = wifi_fw.read_bytes()
+        rootfs_files.append(("lib/firmware/rtw8723d_fw.bin", wbytes))
+        rootfs_files.append(("lib/firmware/rtw88/rtw8723d_fw.bin", wbytes))
+    bt_fw = repo / "assets" / "firmware" / "rtl8723d_fw.bin"
+    if bt_fw.exists():
+        rootfs_files.append(("lib/firmware/rtl_bt/rtl8723d_fw.bin", bt_fw.read_bytes()))
+    bt_cfg = repo / "assets" / "firmware" / "rtl8723d_config.bin"
+    if bt_cfg.exists():
+        rootfs_files.append(("lib/firmware/rtl_bt/rtl8723d_config.bin", bt_cfg.read_bytes()))
     merkle_hex = build_zirvfs_root_image(
-        ["bin", "etc", "etc/ui", "usr", "usr/share"],
-        [
-            ("bin/init.elf", init_elf),
-            ("bin/zirvui.elf", ui_elf),
-            ("bin/zirvshell.elf", shell_elf),
-            ("etc/os-release", os_release),
-            ("etc/fstab", fstab),
-            ("etc/security.conf", sec_conf),
-            ("etc/ui/theme.conf", ui_theme_conf),
-            ("usr/share/README.txt", readme),
-        ],
+        ["bin", "etc", "etc/ui", "lib", "lib/firmware", "lib/firmware/rtw88", "lib/firmware/rtl_bt", "usr", "usr/share"],
+        rootfs_files,
         rootfs_out,
     )
     merkle_out.write_text(merkle_hex, encoding="ascii")

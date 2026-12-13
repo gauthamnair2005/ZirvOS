@@ -443,7 +443,10 @@ pub fn init() -> NetInfo {
         active: true,
     });
 
-    let nic = net::probe_primary_nic();
+    let mut nic = net::probe_primary_nic();
+    if !nic.is_present() && crate::drivers::usb_android::is_tether_present() {
+        nic = ActiveNic::AndroidUsb;
+    }
     let has_nic = nic.is_present();
     {
         let mut st = ZIRVNET.lock();
@@ -451,7 +454,8 @@ pub fn init() -> NetInfo {
         st.rebuild_routes();
     }
 
-    if has_nic {
+    let link_up = has_nic && ZIRVNET.lock().nic.link_status().0;
+    if has_nic && link_up {
         if dhcp_renew_inner(false).is_ok() {
             // Pre-resolve default gateway MAC into the ARP table so the very first ping/DNS is instant!
             let gw = ZIRVNET.lock().gateway;
@@ -470,8 +474,67 @@ pub fn info() -> NetInfo {
     let now = sched::monotonic_ns();
     let mut st = ZIRVNET.lock();
     for _ in 0..12 {
-        if matches!(st.poll_rx_once(now, None), RxEvent::None) {
-            break;
+        match st.poll_rx_once(now, None) {
+            RxEvent::None => break,
+            RxEvent::Dhcp(msg) if !st.dhcp_ok && st.nic.is_present() => {
+                if msg.msg_type == DHCP_OFFER && msg.yiaddr != [0; 4] {
+                    let mut pkt = [0u8; 320];
+                    let xid = st.dhcp_xid;
+                    let mac = st.nic.mac();
+                    let n = build_dhcp_packet(
+                        &mut pkt,
+                        DHCP_REQUEST,
+                        xid,
+                        mac,
+                        [0; 4],
+                        Some(msg.yiaddr),
+                        Some(msg.server_id),
+                    );
+                    let _ = st.send_udp_src(
+                        BROADCAST_MAC,
+                        [0, 0, 0, 0],
+                        [255, 255, 255, 255],
+                        DHCP_CLIENT_PORT,
+                        DHCP_SERVER_PORT,
+                        &pkt[..n],
+                    );
+                    st.ip = msg.yiaddr;
+                    st.mask = if msg.mask != [0; 4] { msg.mask } else { [255, 255, 255, 0] };
+                    st.gateway = msg.router;
+                    st.dns_primary = msg.dns_primary;
+                    st.dns_secondary = msg.dns_secondary;
+                    st.dhcp_server = msg.server_id;
+                    st.lease_secs = msg.lease_secs;
+                } else if msg.msg_type == DHCP_ACK && (msg.yiaddr != [0; 4] || st.ip != [0; 4]) {
+                    if msg.yiaddr != [0; 4] {
+                        st.ip = msg.yiaddr;
+                    }
+                    if msg.mask != [0; 4] {
+                        st.mask = msg.mask;
+                    }
+                    if msg.router != [0; 4] {
+                        st.gateway = msg.router;
+                    }
+                    if msg.dns_primary != [0; 4] {
+                        st.dns_primary = msg.dns_primary;
+                    }
+                    if msg.dns_secondary != [0; 4] {
+                        st.dns_secondary = msg.dns_secondary;
+                    }
+                    if msg.server_id != [0; 4] {
+                        st.dhcp_server = msg.server_id;
+                    }
+                    if msg.lease_secs > 0 {
+                        st.lease_secs = msg.lease_secs;
+                    }
+                    st.dhcp_ok = true;
+                    st.static_cfg = false;
+                    st.lease_acquired_ns = now;
+                    st.rebuild_routes();
+                    st.send_gratuitous_arp();
+                }
+            }
+            _ => {}
         }
     }
     st.info(now)
@@ -504,6 +567,83 @@ pub fn attach_wifi_if_offline() {
     };
     if should_switch {
         let _ = dhcp_renew_inner(true);
+    }
+}
+
+/// Bind `ActiveNic::AndroidUsb` non-blockingly when a phone is hot-plugged during runtime.
+/// Sends one DHCPv4 DISCOVER without blocking UI or input; OFFER/ACK complete asynchronously in `info()`.
+pub fn bind_android_usb_nonblocking() {
+    if !crate::drivers::usb_android::is_tether_present() {
+        return;
+    }
+    let mut st = ZIRVNET.lock();
+    let already_online = st.nic.is_present()
+        && !matches!(st.nic, ActiveNic::AndroidUsb)
+        && st.nic.link_status().0
+        && st.ip != [0; 4];
+    if already_online {
+        return;
+    }
+    st.nic = ActiveNic::AndroidUsb;
+    st.ip = [0; 4];
+    st.dhcp_ok = false;
+    st.arp.flush_dynamic();
+    st.rebuild_routes();
+    st.dhcp_xid = st.dhcp_xid.wrapping_add(1);
+    let xid = st.dhcp_xid;
+    let mac = st.nic.mac();
+    let mut pkt = [0u8; 320];
+    let n = build_dhcp_packet(&mut pkt, DHCP_DISCOVER, xid, mac, [0; 4], None, None);
+    let _ = st.send_udp_src(
+        BROADCAST_MAC,
+        [0, 0, 0, 0],
+        [255, 255, 255, 255],
+        DHCP_CLIENT_PORT,
+        DHCP_SERVER_PORT,
+        &pkt[..n],
+    );
+}
+
+/// Detach `ActiveNic::AndroidUsb` cleanly when the tethered phone is unplugged.
+pub fn on_android_usb_detached() {
+    let mut st = ZIRVNET.lock();
+    if matches!(st.nic, ActiveNic::AndroidUsb) {
+        st.nic = ActiveNic::None;
+        st.ip = [0; 4];
+        st.dhcp_ok = false;
+        st.arp.flush_dynamic();
+        st.rebuild_routes();
+    }
+}
+
+/// Bind `ActiveNic::AndroidUsb` (incoming Android USB Internet Tethering via RNDIS/CDC-ECM/NCM)
+/// into **ZirvNet** and immediately acquire a DHCPv4 lease from the Android phone!
+pub fn attach_android_usb_tether(force: bool) -> bool {
+    if !crate::drivers::usb_android::is_tether_present() {
+        return false;
+    }
+    let should_switch = {
+        let mut st = ZIRVNET.lock();
+        let already_online = st.nic.is_present()
+            && !matches!(st.nic, ActiveNic::AndroidUsb)
+            && st.nic.link_status().0
+            && st.ip != [0; 4];
+        if already_online && !force {
+            false
+        } else {
+            st.nic = ActiveNic::AndroidUsb;
+            st.ip = [0; 4];
+            st.dhcp_ok = false;
+            st.arp.flush_dynamic();
+            st.rebuild_routes();
+            true
+        }
+    };
+    if should_switch {
+        let _ = dhcp_renew_inner(true);
+        true
+    } else {
+        false
     }
 }
 

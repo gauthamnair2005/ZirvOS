@@ -134,22 +134,22 @@ impl OfficeApp {
 
     pub fn init_defaults(&mut self) {
         self.load_doc_template(
-            "# ZirvOS Quarterly Summary\n\nWelcome to ZirvOffice Write - pure-Rust document editor.\n\n- Zero external crates, instant startup\n- Saved directly to ZirvFS v2.0 with automatic snapshots\n- Use Ctrl+C / Ctrl+V to share text across ZirvOS apps.",
+            "# ZirvOS Welcome Notes\n\nWelcome to ZirvOffice Write - your clean document editor.\n\n- Instant startup and distraction-free layout\n- Automatic file history and safe saves\n- Use Ctrl+C and Ctrl+V to copy and paste text across apps.",
         );
         self.load_demo_sheet();
         self.slides[0].set(
-            "ZirvOS Workstation",
-            "- Pure-Rust x86_64 Microkernel\n- Crystal Glass ZirvFlux Compositor\n- Hardware-Probed SIMD (AVX2 Optional)\n- Native ZirvOffice & ZirvWeb Browser",
+            "Welcome to ZirvOS",
+            "- Fast, modern Crystal Glass desktop\n- Light and dark modes with scenic wallpapers\n- Smooth animations and crisp typography\n- Built-in Office, Files, Browser, and App Store",
             0,
         );
         self.slides[1].set(
-            "ZirvFS v2.0 & Security",
-            "- Copy-on-Write Snapshots & Instant Rollback\n- FAT32, exFAT, ext4, NTFS & Btrfs Support\n- Multi-User PBKDF2 + Scoped 'admin' Elevation\n- Built-In TLS 1.3 (X25519 + ChaCha20)",
+            "Everyday Connectivity",
+            "- Wi-Fi, wired internet, and Bluetooth audio\n- Dual Bluetooth audio sharing for headphones\n- USB phone internet sharing and photo browsing\n- Automatic support for USB drives and local storage",
             1,
         );
         self.slides[2].set(
-            "Apps & OTA Ecosystem",
-            "- Native .zapp Application Packages\n- GitHub Releases App Store & OTA Updater\n- LiveCD RAM Hot-Updates & Disk Installer\n- Ready for Everyday Bare-Metal Hardware",
+            "Simple & Safe",
+            "- Easy one-click ZirvOS Installer\n- Built-in App Store and System Updates\n- Protected user accounts and admin controls\n- Ready for everyday laptops and desktops",
             2,
         );
         self.slide_count = 3;
@@ -188,23 +188,23 @@ impl OfficeApp {
         self.set_cell(0, 3, "Total");
         self.set_cell(0, 4, "Note");
 
-        self.set_cell(1, 0, "SSD NVMe");
+        self.set_cell(1, 0, "Storage");
         self.set_cell(1, 1, "2");
         self.set_cell(1, 2, "85");
         self.set_cell(1, 3, "=B2*C2");
-        self.set_cell(1, 4, "Storage");
+        self.set_cell(1, 4, "Disk");
 
-        self.set_cell(2, 0, "RAM 16GB");
+        self.set_cell(2, 0, "Memory 16G");
         self.set_cell(2, 1, "2");
         self.set_cell(2, 2, "45");
         self.set_cell(2, 3, "=B3*C3");
-        self.set_cell(2, 4, "Memory");
+        self.set_cell(2, 4, "RAM");
 
-        self.set_cell(3, 0, "WiFi Card");
+        self.set_cell(3, 0, "Wi-Fi Card");
         self.set_cell(3, 1, "1");
         self.set_cell(3, 2, "24");
         self.set_cell(3, 3, "=B4*C4");
-        self.set_cell(3, 4, "RTL8723");
+        self.set_cell(3, 4, "Wireless");
 
         self.set_cell(4, 0, "USB Hub");
         self.set_cell(4, 1, "3");

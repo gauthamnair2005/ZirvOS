@@ -82,10 +82,16 @@ fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
     haystack.windows(needle.len()).any(|w| w == needle)
 }
 
+#[inline]
+fn is_safe_phys(phys: u64, len: u64, max_mapped: u64) -> bool {
+    phys >= 0x1000 && len > 0 && phys.checked_add(len).is_some_and(|end| end <= max_mapped)
+}
+
 /// Discover ACPI-declared I2C-HID touchpad slave addresses from DSDT & SSDTs.
 pub fn discover_i2c_hid_hints(rsdp_phys: u64) -> Vec<AcpiI2cHidHint> {
     let mut hints = Vec::new();
-    if rsdp_phys == 0 {
+    let max_mapped = crate::mm::frame::stats().max_phys_addr.max(0x1_0000_0000);
+    if !is_safe_phys(rsdp_phys, 36, max_mapped) {
         return hints;
     }
 
@@ -106,12 +112,12 @@ pub fn discover_i2c_hid_hints(rsdp_phys: u64) -> Vec<AcpiI2cHidHint> {
         } else {
             (read_u32_unaligned(rsdp_phys + 16) as u64, false)
         };
-        if table_phys == 0 {
+        if !is_safe_phys(table_phys, 36, max_mapped) {
             return hints;
         }
 
         let total_len = read_u32_unaligned(table_phys + 4) as usize;
-        if total_len < 36 || total_len > 65536 {
+        if total_len < 36 || total_len > 65536 || !is_safe_phys(table_phys, total_len as u64, max_mapped) {
             return hints;
         }
         let entry_sz = if is_xsdt { 8usize } else { 4usize };
@@ -124,27 +130,36 @@ pub fn discover_i2c_hid_hints(rsdp_phys: u64) -> Vec<AcpiI2cHidHint> {
             } else {
                 read_u32_unaligned(e_off) as u64
             };
-            if sdt_phys == 0 {
+            if !is_safe_phys(sdt_phys, 36, max_mapped) {
                 continue;
             }
             let sdt_sig = core::slice::from_raw_parts((HHDM_BASE + sdt_phys) as *const u8, 4);
             let sdt_len = read_u32_unaligned(sdt_phys + 4) as usize;
-            if sdt_len < 36 || sdt_len > 2 * 1024 * 1024 {
+            if sdt_len < 36
+                || sdt_len > 2 * 1024 * 1024
+                || !is_safe_phys(sdt_phys, sdt_len as u64, max_mapped)
+            {
                 continue;
             }
 
             if sdt_sig == b"FACP" && sdt_len >= 44 {
-                // Extract DSDT physical pointer (prefer X_DSDT at +140 if present & non-zero)
+                // Extract DSDT physical pointer (prefer X_DSDT at +140 if present & safe)
                 let dsdt32 = read_u32_unaligned(sdt_phys + 40) as u64;
                 let dsdt64 = if sdt_len >= 148 {
                     read_u64_unaligned(sdt_phys + 140)
                 } else {
                     0
                 };
-                let dsdt_phys = if dsdt64 != 0 { dsdt64 } else { dsdt32 };
-                if dsdt_phys != 0 {
+                let dsdt_phys = if is_safe_phys(dsdt64, 36, max_mapped) {
+                    dsdt64
+                } else {
+                    dsdt32
+                };
+                if is_safe_phys(dsdt_phys, 36, max_mapped) {
                     let dsdt_len = read_u32_unaligned(dsdt_phys + 4) as usize;
-                    if (36..=2 * 1024 * 1024).contains(&dsdt_len) {
+                    if (36..=2 * 1024 * 1024).contains(&dsdt_len)
+                        && is_safe_phys(dsdt_phys, dsdt_len as u64, max_mapped)
+                    {
                         let aml = core::slice::from_raw_parts((HHDM_BASE + dsdt_phys) as *const u8, dsdt_len);
                         scan_aml_bytes(aml, &mut hints);
                     }

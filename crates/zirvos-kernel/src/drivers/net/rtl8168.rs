@@ -3,7 +3,9 @@
 //! Covers onboard RJ45 Gigabit LAN found on HP 15s laptops (`10EC:8168`), desktops,
 //! and motherboards with zero proprietary firmware blobs required.
 
-use crate::arch::hw::{mmio_read8, mmio_write16, mmio_write32, mmio_write8};
+use crate::arch::hw::{
+    clflush_range, dma_mb, dma_rmb, dma_wmb, mmio_read8, mmio_write16, mmio_write32, mmio_write8,
+};
 use crate::arch::Timeout;
 use crate::drivers::net::NetDriver;
 use crate::drivers::{pci, DeviceNode};
@@ -59,11 +61,8 @@ pub struct Rtl8168Nic {
 }
 
 fn alloc_zero_page() -> Option<u64> {
-    let p = mm::frame::alloc_frame()?;
-    unsafe {
-        core::ptr::write_bytes((HHDM_BASE + p) as *mut u8, 0, 4096);
-    }
-    Some(p)
+    // Keep RTL8168 rings/buffers strictly below 4 GiB (CPLUS_CMD DAC=0 on 20 GiB+ systems!)
+    mm::frame::alloc_zeroed_frame_below_4g()
 }
 
 impl Rtl8168Nic {
@@ -98,6 +97,9 @@ impl Rtl8168Nic {
         }
 
         let mmio = mm::map_mmio_uc(bar_phys, 0x1000)?;
+        if unsafe { mmio_read8(mmio + REG_CR) } == 0xFF {
+            return None;
+        }
         let rx_ring_phys = alloc_zero_page()?;
         let tx_ring_phys = alloc_zero_page()?;
 
@@ -151,6 +153,9 @@ impl Rtl8168Nic {
                     },
                 );
             }
+            clflush_range(rx_ring as *const u8, RX_DESC_COUNT * core::mem::size_of::<RtlDesc>());
+            clflush_range(tx_ring as *const u8, TX_DESC_COUNT * core::mem::size_of::<RtlDesc>());
+            dma_mb();
 
             // 4. Unlock config registers, set RX/TX rings, max packet size, enable RX+TX
             mmio_write8(mmio + REG_9346CR, 0xC0);
@@ -202,6 +207,9 @@ impl NetDriver for Rtl8168Nic {
 
     fn link_status(&self) -> (bool, u32) {
         let phy = unsafe { mmio_read8(self.mmio + REG_PHYSTATUS) };
+        if phy == 0xFF {
+            return (false, 0);
+        }
         let up = (phy & 0x02) != 0;
         let speed = if (phy & 0x10) != 0 {
             1000
@@ -222,15 +230,19 @@ impl NetDriver for Rtl8168Nic {
         let idx = self.tx_idx;
         unsafe {
             let tx_ring = (HHDM_BASE + self.tx_ring_phys) as *mut RtlDesc;
-            let d = core::ptr::read_volatile(tx_ring.add(idx));
+            let desc_ptr = tx_ring.add(idx);
+            clflush_range(desc_ptr as *const u8, core::mem::size_of::<RtlDesc>());
+            dma_rmb();
+            let d = core::ptr::read_volatile(desc_ptr);
             if (d.opts1 & DESC_OWN) != 0 {
                 return false;
             }
             let buf = (HHDM_BASE + self.tx_buf_phys[idx]) as *mut u8;
             core::ptr::copy_nonoverlapping(frame.as_ptr(), buf, frame.len());
+            clflush_range(buf as *const u8, frame.len());
             let eor = if idx + 1 == TX_DESC_COUNT { DESC_EOR } else { 0 };
             core::ptr::write_volatile(
-                tx_ring.add(idx),
+                desc_ptr,
                 RtlDesc {
                     opts1: DESC_OWN | eor | DESC_FS | DESC_LS | (frame.len() as u32),
                     opts2: 0,
@@ -238,7 +250,8 @@ impl NetDriver for Rtl8168Nic {
                     addr_hi: (self.tx_buf_phys[idx] >> 32) as u32,
                 },
             );
-            core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+            clflush_range(desc_ptr as *const u8, core::mem::size_of::<RtlDesc>());
+            dma_wmb();
             mmio_write8(self.mmio + REG_TPPOLL, 0x40); // Normal Priority Queue Poll
         }
         self.tx_idx = (idx + 1) % TX_DESC_COUNT;
@@ -249,7 +262,10 @@ impl NetDriver for Rtl8168Nic {
         let idx = self.rx_idx;
         unsafe {
             let rx_ring = (HHDM_BASE + self.rx_ring_phys) as *mut RtlDesc;
-            let d = core::ptr::read_volatile(rx_ring.add(idx));
+            let desc_ptr = rx_ring.add(idx);
+            clflush_range(desc_ptr as *const u8, core::mem::size_of::<RtlDesc>());
+            dma_rmb();
+            let d = core::ptr::read_volatile(desc_ptr);
             if (d.opts1 & DESC_OWN) != 0 {
                 return None;
             }
@@ -257,11 +273,13 @@ impl NetDriver for Rtl8168Nic {
             let copy_len = raw_len.saturating_sub(4).min(out.len());
             if copy_len > 0 {
                 let buf = (HHDM_BASE + self.rx_buf_phys[idx]) as *const u8;
+                clflush_range(buf, copy_len);
+                dma_rmb();
                 core::ptr::copy_nonoverlapping(buf, out.as_mut_ptr(), copy_len);
             }
             let eor = if idx + 1 == RX_DESC_COUNT { DESC_EOR } else { 0 };
             core::ptr::write_volatile(
-                rx_ring.add(idx),
+                desc_ptr,
                 RtlDesc {
                     opts1: DESC_OWN | eor | (BUF_SIZE as u32),
                     opts2: 0,
@@ -269,6 +287,8 @@ impl NetDriver for Rtl8168Nic {
                     addr_hi: (self.rx_buf_phys[idx] >> 32) as u32,
                 },
             );
+            clflush_range(desc_ptr as *const u8, core::mem::size_of::<RtlDesc>());
+            dma_wmb();
             self.rx_idx = (idx + 1) % RX_DESC_COUNT;
             if copy_len > 0 {
                 Some(copy_len)

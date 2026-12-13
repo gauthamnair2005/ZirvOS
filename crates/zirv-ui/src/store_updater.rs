@@ -233,7 +233,7 @@ pub const STORE_CATALOG: [CatalogApp; 6] = [
     CatalogApp {
         id: "zirv-netdiag",
         name: "NetPulse Radar",
-        tagline: "Wi-Fi, BT & TLS 1.3",
+        tagline: "Wi-Fi, Bluetooth & Speed",
         version: "1.1.0",
         author: "ZirvOS Network",
         category: 1,
@@ -243,11 +243,11 @@ pub const STORE_CATALOG: [CatalogApp; 6] = [
         glow_rgb: 0x22D3EE,
         icon: IconId::SysMon,
         perms: ZappPerms::NET_HTTP | ZappPerms::NET_HTTPS,
-        desc: "Realtek RTL8723DE Wi-Fi, Bluetooth HCI, SNTP & latency telemetry.",
+        desc: "Wi-Fi signal meter, Bluetooth device radar, clock sync & speed monitor.",
         launch_win: Some(3),
         screenshots: [
             ScreenshotSlot {
-                title: "RTL8723DE Spectrum & Signal",
+                title: "Wi-Fi Signal & Speed",
                 github_path: "/gauthamnair2005/ZirvOS/main/assets/screenshots/apps/zirv-netdiag/shot-1.png",
                 grad_top: 0x083344,
                 grad_bot: 0x0E7490,
@@ -255,7 +255,7 @@ pub const STORE_CATALOG: [CatalogApp; 6] = [
                 style_kind: 5,
             },
             ScreenshotSlot {
-                title: "Bluetooth HCI Live Radar",
+                title: "Bluetooth Live Radar",
                 github_path: "/gauthamnair2005/ZirvOS/main/assets/screenshots/apps/zirv-netdiag/shot-2.png",
                 grad_top: 0x172554,
                 grad_bot: 0x0284C7,
@@ -1504,7 +1504,7 @@ impl UpdaterApp {
         let tv = &self.latest_ver[..self.latest_len.min(16)];
         hdr.target_version[..tv.len()].copy_from_slice(tv);
         hdr.min_from_version[..6].copy_from_slice(b"v0.7.0");
-        hdr.build_commit[..7].copy_from_slice(b"v10-bet");
+        hdr.build_commit[..7].copy_from_slice(b"v12-bet");
         let payload = b"# ZirvOS OTA Hot-Update Overlay\nui.glass.strength = 212\n";
         hdr.payload_offset = ZupdHeader::SIZE as u32;
         hdr.payload_len = payload.len() as u32;
@@ -1562,7 +1562,7 @@ impl UpdaterApp {
                 if self.build_and_parse_zupd().is_some() {
                     let _ = sys::fs_write(
                         "/tmp/overlay-update.conf",
-                        b"# LiveCD RAM-Update Overlay Applied\nversion=1.0-beta-ota\n",
+                        b"# LiveCD RAM-Update Overlay Applied\nversion=1.2-beta-ota\n",
                     );
                     self.ram_patched = true;
                     self.progress_pct = 100;

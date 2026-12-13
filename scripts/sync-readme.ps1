@@ -56,7 +56,7 @@ $iconCount = if (Test-Path $iconsDir) { @(Get-ChildItem $iconsDir -Filter *.svg 
 
 # Determine version from Cargo.toml if Tag not supplied
 $cargoToml = Get-Content -Raw (Join-Path $RepoRoot "Cargo.toml")
-$cargoTag = "v1.0-beta"
+$cargoTag = "v1.2-beta"
 if ($cargoToml -match '(?m)^\s*version\s*=\s*"(\d+)\.(\d+)\.(\d+)(?:-([A-Za-z0-9.]+))?"') {
     $maj = $Matches[1]; $min = $Matches[2]; $pat = $Matches[3]; $pre = $Matches[4]
     if ($pre -and $pat -eq "0" -and $pre.ToLowerInvariant() -eq "beta") {
@@ -172,7 +172,7 @@ $locFmt = "{0:N0}" -f $loc
 
 $isBeta = $Tag -match '(?i)beta'
 $baseVer = [regex]::Replace($Tag, '(?i)[- ]?beta.*$', '')
-if (-not $baseVer) { $baseVer = "v1.0" }
+if (-not $baseVer) { $baseVer = "v1.2" }
 $verSvg = if ($isBeta) {
     "<text x=`"16`" y=`"52`" class=`"val`" fill=`"#1D4ED8`">$baseVer</text><rect x=`"86`" y=`"32`" width=`"54`" height=`"22`" rx=`"6`" fill=`"#EA580C`"/><text x=`"113`" y=`"47`" text-anchor=`"middle`" font-family=`"Inter,Segoe UI,sans-serif`" font-size=`"11.5`" font-weight=`"800`" letter-spacing=`"0.8`" fill=`"#FFFFFF`">BETA</text>"
 } else {

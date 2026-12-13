@@ -21,7 +21,7 @@ const CHAR_W: u32 = 8;
 const CHAR_H: u32 = 10;
 
 /// Compact 8x8 ASCII bitmap font (printable ASCII 0x20..=0x7E).
-fn glyph_8x8(ch: u8) -> [u8; 8] {
+pub fn glyph_8x8(ch: u8) -> [u8; 8] {
     match ch {
         b' ' => [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
         b'!' => [0x18, 0x18, 0x18, 0x18, 0x18, 0x00, 0x18, 0x00],
@@ -435,6 +435,7 @@ pub fn flush_rect(x: u32, y: u32, w: u32, h: u32) {
                 }
             }
         }
+        hw::dma_wmb();
         c.virtio_scanout
     };
     if virtio {

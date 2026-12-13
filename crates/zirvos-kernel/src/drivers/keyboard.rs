@@ -240,7 +240,7 @@ impl KeyboardState {
                 0x53 => KeyCode::Delete,
                 0x37 => KeyCode::PrintScreen,
                 0x1C => KeyCode::Enter,
-                // OEM Laptop / USB Multimedia & ACPI Function Scancodes (HP, Dell, Lenovo, Generic)
+                // OEM Laptop / USB Multimedia & ACPI Function Scancodes (HP, Dell, Lenovo, ASUS, Acer, Generic)
                 0x30 => KeyCode::VolumeUp,
                 0x2E => KeyCode::VolumeDown,
                 0x20 => KeyCode::VolumeMute,
@@ -248,8 +248,9 @@ impl KeyboardState {
                 0x19 => KeyCode::MediaNext,
                 0x10 => KeyCode::MediaPrev,
                 0x24 => KeyCode::MediaStop,
-                0x6C | 0x21 => KeyCode::BrightnessDown,
-                0x65 | 0x1E => KeyCode::BrightnessUp,
+                0x6C | 0x21 | 0x05 | 0x4C | 0x17 | 0x5F | 0x0B => KeyCode::BrightnessDown,
+                0x65 | 0x1E | 0x06 | 0x54 | 0x12 | 0x63 | 0x0C => KeyCode::BrightnessUp,
+                0x6E | 0x2B => KeyCode::KbdBacklight,
                 _ => return,
             };
             if self.super_down {
@@ -893,6 +894,25 @@ pub fn handle_serial_irq() {
 /// Inject an 8-byte USB HID Boot Protocol Keyboard report from `drivers::xhci`.
 pub fn push_hid_boot_report(report: &[u8; 8]) {
     KEYBOARD.lock().decode_hid_boot_report(report);
+}
+
+/// Inject a USB HID Consumer Control usage (`Usage Page 0x0C` media/brightness keys) from `drivers::xhci`.
+pub fn push_hid_consumer_usage(usage: u16) {
+    let code = match usage {
+        0x00E9 => KeyCode::VolumeUp,
+        0x00EA => KeyCode::VolumeDown,
+        0x00E2 => KeyCode::VolumeMute,
+        0x006F => KeyCode::BrightnessUp,
+        0x0070 => KeyCode::BrightnessDown,
+        0x00CD => KeyCode::MediaPlayPause,
+        0x00B5 => KeyCode::MediaNext,
+        0x00B6 => KeyCode::MediaPrev,
+        0x00B7 => KeyCode::MediaStop,
+        _ => return,
+    };
+    let mut k = KEYBOARD.lock();
+    let mods = k.modifiers();
+    k.push(KeyEvent { code, modifiers: mods, ascii: 0 });
 }
 
 /// Non-blocking poll for the next `KeyEvent` from PS/2 (IRQ1 + hybrid poll), USB xHCI HID, or COM1 Serial.

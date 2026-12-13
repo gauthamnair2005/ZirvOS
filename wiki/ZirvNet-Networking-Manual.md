@@ -61,7 +61,7 @@ zirv> http example.com /     # Live HTTP/1.1 GET over real TCP :80
 ---
 
 ## 4. Security, Wireless & Future Roadmap
-- **Wireless & TLS 1.3 (`v1.0 Beta`):** Realtek **RTL8723DE** PCIe Wi-Fi (802.11n + BT-Coexistence + WPA2-PSK CCMP), **USB Bluetooth HCI 4.2/5.x** (BR/EDR + BLE), pure-Rust **TLS 1.3** (`X25519` + `HKDF-SHA256` + `ChaCha20-Poly1305`) HTTPS client, and **SNTP** network time sync are integrated in `v1.0 Beta`.
+- **Wireless & TLS 1.3 (`v1.2 Beta`):** Realtek **RTL8723DE** PCIe Wi-Fi (802.11n + BT-Coexistence + WPA2-PSK CCMP), **USB Bluetooth HCI 4.2/5.x** (BR/EDR + BLE), pure-Rust **TLS 1.3** (`X25519` + `HKDF-SHA256` + `ChaCha20-Poly1305`) HTTPS client, and **SNTP** network time sync are integrated in `v1.2 Beta`.
 - All parsers strictly bounds-check slice lengths and checksums before reading packet fields, dropping malformed frames without panicking.
 - Fixed-capacity ARP and DNS tables prevent unbounded kernel heap allocation under LAN floods.
 - **Notice:** Full X.509 CA trust-chain pinning, IPv6, and DNS-over-HTTPS/TLS are queued for post-Beta milestones.

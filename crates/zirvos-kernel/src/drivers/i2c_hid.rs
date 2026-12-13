@@ -669,15 +669,19 @@ impl I2cHidTouchpad {
         func: u8,
         acpi_hints: &[crate::drivers::acpi_aml::AcpiI2cHidHint],
     ) -> Option<Self> {
+        let ctrl_budget = Timeout::from_ms(320);
         unsafe {
             // Try 400 kHz Fast Mode first, then fall back to universal 100 kHz Standard Mode
             for &fast_mode in &[true, false] {
-                if !dw_init_controller(mmio, fast_mode) {
+                if ctrl_budget.expired() || !dw_init_controller(mmio, fast_mode) {
                     return None;
                 }
 
                 // Pass 0: Exact vendor slave addresses parsed from ACPI DSDT/SSDT AML (`I2cSerialBusV2`)
                 for h in acpi_hints {
+                    if ctrl_budget.expired() {
+                        return None;
+                    }
                     let addr = (h.slave_addr & 0x7F) as u8;
                     for &desc_reg in &[0x0001u16, 0x0020u16, 0x0000u16, 0x0002u16] {
                         if let Some(tp) = Self::try_bind_device(mmio, addr, desc_reg, fast_mode) {
@@ -688,15 +692,21 @@ impl I2cHidTouchpad {
 
                 // Pass 1: Known laptop Precision Touchpad (address, desc_reg) pairs
                 for &(addr, hid_desc_reg) in &CANDIDATE_TOUCHPADS {
+                    if ctrl_budget.expired() {
+                        return None;
+                    }
                     if let Some(tp) = Self::try_bind_device(mmio, addr, hid_desc_reg, fast_mode) {
                         return Some(tp);
                     }
                 }
 
-                // Pass 2: Full 7-bit I2C bus discovery scan for uncommon touchpad addresses
+                // Pass 2: Bounded 7-bit I2C bus discovery scan for uncommon touchpad addresses
                 let mut acked = [0u8; 8];
                 let mut ack_cnt = 0usize;
                 for addr in 0x08u8..=0x77u8 {
+                    if ctrl_budget.expired() {
+                        break;
+                    }
                     if !dw_probe_ack(mmio, addr) {
                         continue;
                     }
@@ -705,6 +715,9 @@ impl I2cHidTouchpad {
                         ack_cnt += 1;
                     }
                     for &desc_reg in &[0x0001u16, 0x0020u16, 0x0000u16, 0x0002u16] {
+                        if ctrl_budget.expired() {
+                            break;
+                        }
                         if let Some(tp) = Self::try_bind_device(mmio, addr, desc_reg, fast_mode) {
                             return Some(tp);
                         }
@@ -924,13 +937,16 @@ impl I2cHidTouchpad {
                 let dz = if valid_end >= 7 { buf[6] as i8 as i32 } else { 0 };
                 if dx != 0 || dy != 0 || dz != 0 || buttons != self.last_buttons {
                     self.last_buttons = buttons;
-                    mouse::push_relative(dx, dy, dz, buttons);
+                    let adj_dz = if crate::drivers::touchpad_hal::natural_scroll_enabled() { -dz } else { dz };
+                    crate::drivers::touchpad_hal::record_packet();
+                    mouse::push_relative(dx, dy, adj_dz, buttons);
                 }
             } else if valid_end >= 10 {
                 let tip = (buf[3] & 0x03) != 0;
                 let x = u16::from_le_bytes([buf[4], buf[5]]) as i32;
                 let y = u16::from_le_bytes([buf[6], buf[7]]) as i32;
                 let btn = if valid_end >= 12 { buf[valid_end - 1] & 0x01 } else { 0 };
+                crate::drivers::touchpad_hal::record_packet();
                 self.handle_ptp_contact(tip, x, y, btn, if tip { 1 } else { 0 });
             }
         }
@@ -999,6 +1015,13 @@ pub fn init_with_acpi(rsdp_phys: u64) -> (usize, usize) {
                     tp.mouse_layout.valid,
                     tp.tp_layout.valid
                 );
+                crate::drivers::touchpad_hal::register_device(
+                    crate::drivers::touchpad_hal::TouchpadTransport::I2cHid,
+                    tp.vendor_id,
+                    tp.product_id,
+                    tp.i2c_addr,
+                    if tp.tp_layout.valid { 5 } else { 2 },
+                );
                 found.push(tp);
             }
         } else {
@@ -1016,6 +1039,7 @@ pub fn init_with_acpi(rsdp_phys: u64) -> (usize, usize) {
         }
     }
 
+    crate::drivers::touchpad_hal::set_i2c_bus_count(controllers);
     let tp_count = found.len();
     if tp_count > 0 {
         *TOUCHPADS.lock() = found;

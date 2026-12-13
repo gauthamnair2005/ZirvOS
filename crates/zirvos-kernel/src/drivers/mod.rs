@@ -7,6 +7,7 @@
 pub mod acpi_aml;
 pub mod ahci;
 pub mod audio;
+pub mod bt_audio;
 pub mod bt_hci;
 pub mod console;
 pub mod edid;
@@ -24,10 +25,15 @@ pub mod rtc;
 pub mod serial;
 pub mod splash;
 pub mod storage;
+pub mod touchpad_hal;
+pub mod usb_android;
+pub mod usb_storage;
 pub mod virtio_gpu;
 pub mod virtio_input;
 pub mod wifi;
+pub mod wifi_rtl8723d_tables;
 pub mod xhci;
+pub mod zpk;
 
 use alloc::vec::Vec;
 use crate::sync::IrqSpinLock;

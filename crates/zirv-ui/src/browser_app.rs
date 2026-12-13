@@ -644,49 +644,49 @@ impl BrowserApp {
 // Built-In Rich HTML5 + CSS + ZirvJS Pages
 // =============================================================================
 
-const HOME_HTML: &str = r#"<html><head><title>ZirvWeb - Pure-Rust HTML5/CSS/JS Browser</title>
+const HOME_HTML: &str = r#"<html><head><title>ZirvWeb - Built-in Web Browser</title>
 <style>h1 { color: #1D4ED8; }</style></head>
 <body>
 <h1>Welcome to ZirvWeb</h1>
-<p>Native pure-Rust HTML5, CSS &amp; ZirvJS browser running directly on ZirvOS TLS 1.3.</p>
+<p>Fast, lightweight web browsing built directly into ZirvOS.</p>
 <hr/>
-<h2>Engine Capabilities</h2>
+<h2>What You Can Do</h2>
 <ul>
-<li>HTML5 DOM Tokenizer &amp; CSS Color / Box Layout Engine</li>
-<li>Embedded ZirvJS Engine (let/var, arithmetic, document.title, console.log)</li>
-<li>Ring-0 TLS 1.3 (X25519 + HKDF-SHA256 + ChaCha20-Poly1305)</li>
-<li>Type any https:// URL in the address bar and press Enter!</li>
+<li>Browse modern web pages with secure HTTPS connections</li>
+<li>Run interactive page scripts and dynamic titles</li>
+<li>Bookmark and revisit your favorite pages with one click</li>
+<li>Type any https:// address above and press Enter to go!</li>
 </ul>
-<script>let cores = 4; let fps = 60; console.log("ZirvWeb ready: ", cores * fps, " frames/core-sec");</script>
+<script>let cores = 4; let fps = 60; console.log("ZirvWeb ready: ", cores * fps, " frames/sec");</script>
 </body></html>"#;
 
 const JS_DEMO_HTML: &str = r#"<html><head><title>Initial Title</title>
 <style>h1 { color: #059669; }</style></head>
 <body>
-<h1>ZirvJS Live Engine Test</h1>
-<p>Inline JavaScript below runs automatically when this page loads:</p>
+<h1>Interactive Page Demo</h1>
+<p>This page runs a small script automatically as it opens:</p>
 <code>let a = 12; let b = 8; console.log("12 * 8 + 4 = ", a * b + 4);</code>
 <hr/>
 <script>
-document.title = "ZirvJS Live Execution - Passed!";
+document.title = "Interactive Script Demo - Ready!";
 let a = 12;
 let b = 8;
 let total = a * b;
 console.log("Computed a * b = " + total);
-console.log("Engine: ZirvJS v1.0 (Zero Heap, Pure Rust)");
+console.log("ZirvWeb scripting ready");
 </script>
-<p style="color: #0284C7">Notice the page title above was updated dynamically by document.title!</p>
+<p style="color: #0284C7">Notice the page title above updated automatically when the page loaded.</p>
 </body></html>"#;
 
-const DOCS_HTML: &str = r#"<html><head><title>ZirvOS Architecture Quick Reference</title></head>
+const DOCS_HTML: &str = r#"<html><head><title>ZirvOS Quick Guide</title></head>
 <body>
-<h1>ZirvOS v1.0 Beta Architecture</h1>
-<p>Designed from scratch in pure Rust &amp; NASM assembly with zero external crates.</p>
+<h1>Welcome to ZirvOS v1.2 Beta</h1>
+<p>A clean, fast, modern desktop designed to feel effortless right out of the box.</p>
 <ul>
-<li>Non-mandatory AVX2 runtime CPU/GPU capability prober (safe on Pentium Gold 6405U)</li>
-<li>Drivers: NVMe 1.4, SATA AHCI, Realtek RTL8723DE Wi-Fi, RTL8168 GbE, USB BT HCI</li>
-<li>Filesystems: ZirvFS v2.0 CoW, FAT32, exFAT, ext4, NTFS RO, Btrfs RO</li>
-<li>Security: Multi-user PBKDF2-HMAC-SHA256, scoped 'admin' elevation, .zapp/.zupd</li>
+<li>Crystal Glass desktop with light and dark themes, wallpapers, and smooth controls</li>
+<li>Built-in Wi-Fi, Bluetooth audio, USB phone internet sharing, and multi-drive file access</li>
+<li>Safe updates, protected user accounts, and built-in Office, Files, Browser, and App Store</li>
+<li>Open Settings anytime to personalize your desktop, display, sound, and wireless devices</li>
 </ul>
 </body></html>"#;
 
