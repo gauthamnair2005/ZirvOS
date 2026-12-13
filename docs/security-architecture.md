@@ -2,7 +2,7 @@
 
 > **Coordinated Vulnerability Disclosure:** Never open public GitHub issues for security vulnerabilities. Follow [SECURITY.md](../SECURITY.md) and submit private advisories at [GitHub Private Vulnerability Reporting](https://github.com/gauthamnair2005/ZirvOS/security/advisories/new).
 
-This specification documents the complete trust boundaries, CPU/syscall isolation invariants (`SMEP`, `SMAP`, `UMIP`, `NXE`), capability security model, **ZirvFS v2.0** ChaCha20-Poly1305 AEAD encryption, Sealed Read-Only RootFS Merkle verification, WORM immutability, Boot-ESP safeguards, **ZirvNet v1.0** parser defenses, Ring-0 security audit ring, and hardening roadmap for **ZirvOS (`v0.6.x`)**.
+This specification documents the complete trust boundaries, CPU/syscall isolation invariants (`SMEP`, `SMAP`, `UMIP`, `NXE`), capability security model, **ZirvFS v2.0** ChaCha20-Poly1305 AEAD encryption, Sealed Read-Only RootFS Merkle verification, WORM immutability, Boot-ESP safeguards, **ZirvNet v1.0** parser defenses, Ring-0 security audit ring, and hardening roadmap for **ZirvOS (`v1.5 Beta`)**.
 
 ---
 

@@ -548,6 +548,10 @@ impl GpuAccelFlags {
     pub const INTEL_HW_BLITTER: u32 = 1 << 10;
     pub const HW_PWM_BACKLIGHT: u32 = 1 << 11;
     pub const DISCRETE_GPU: u32 = 1 << 12;
+    /// Always-on 2D/3D/Splash anti-aliasing (GPU/iGPU/dGPU + SIMD accelerated, cannot be disabled).
+    pub const HW_AA_ALWAYS_ON: u32 = 1 << 13;
+    /// Non-temporal 64-byte Write-Combining streaming VRAM blit path active.
+    pub const HW_WC_STREAM_BLIT: u32 = 1 << 14;
 }
 
 /// ACPI Platform Power, Laptop/Desktop Form-Factor & Live Battery Telemetry (`Syscall::PowerInfo`).

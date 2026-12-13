@@ -431,7 +431,11 @@ pub fn flush_rect(x: u32, y: u32, w: u32, h: u32) {
             let off = ((y0 as usize + row) * stride) + (x0 as usize);
             if off + cw <= c.backbuf.len() {
                 unsafe {
-                    core::ptr::copy_nonoverlapping(c.backbuf.as_ptr().add(off), c.ptr.add(off), cw);
+                    hw::fb_copy_wc(
+                        c.ptr.add(off) as *mut u8,
+                        c.backbuf.as_ptr().add(off) as *const u8,
+                        cw * 4,
+                    );
                 }
             }
         }
@@ -440,6 +444,8 @@ pub fn flush_rect(x: u32, y: u32, w: u32, h: u32) {
     };
     if virtio {
         crate::drivers::virtio_gpu::flush_rect(x, y, w, h);
+    } else {
+        crate::drivers::intel_gpu::flush_plane_mmio();
     }
 }
 
@@ -611,6 +617,8 @@ pub fn present_vmo(
     drop(c);
     if virtio_scanout {
         crate::drivers::virtio_gpu::flush_rect(dst_x, dst_y, copy_w as u32, copy_h as u32);
+    } else {
+        crate::drivers::intel_gpu::flush_plane_mmio();
     }
     Ok(())
 }

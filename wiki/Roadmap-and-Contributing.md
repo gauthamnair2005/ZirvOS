@@ -11,6 +11,11 @@ Every pull request must preserve ZirvOS's foundational guarantees:
 
 ---
 
+## Completed in `v1.5 Beta`
+- **Always-On Anti-Aliasing & GPU/iGPU/dGPU Acceleration:** Adaptive **8×8 (64-sample) MSAA** boot logo and **analytic polar-SDF** dual-orbital loading indicator across Ring-0 early boot and Ring-3 ZirvFlux, exact Euclidean SDF circles/rings, always-on Zirv3D **FXAA-Lite** edge anti-aliasing, baseline x86_64 **SSE2 128-bit SIMD** surface fill/blend kernels (zero AVX2 required), 64-byte PAT-WC non-temporal streaming blits, Intel UHD 610 Comet Lake eDP VBlank/Forcewake/PWM + posting fence, and multi-GPU/dGPU enumeration.
+- **Mica & Acrylic Modern Metro UI + Revamped Lock Screen:** Smooth AA rounded Mica windows and Acrylic shell surfaces (with separate Crystal Glass theme), **Pine Forest** default wallpaper, revamped Lock & Login screen with giant bilinear-AA hero clock, top Wi-Fi/ACPI battery strip, 68px AA circular avatar medallion, AA password dots + Show/Hide toggle, interactive sound & brightness sliders, scrollable Wi-Fi/Bluetooth lists, redesigned Games Hub, native `100%–140%` UI scaling, and animated screensavers + hardware screen blanking.
+- **Full ACPI Platform Power & Battery Support:** ACPI FADT/ECDT/DSDT/SSDT AML parser, laptop/desktop chassis detection, bounded-timeout laptop EC battery polling, Taskbar & Lock Screen battery percentage with pulsing **red low-battery warning light** (`<= 15%`), real ACPI FADT S5 hardware shutdown, and **Settings → Power & Saver**.
+
 ## Completed in `v1.2 Beta`
 - **Real Hardware Wi-Fi (`RTL8723DE`):** Complete PCIe MAC power-on (`card_enable_flow_8723d`), PCIe ASPM L0s/L1 disable, 512-byte PCIe EFUSE MAC/antenna decode (`0xD0`), TXDMA/Auto-LLT queues, official MAC/BB/AGC/RF register tables, RF SIPI 3-wire 2.4 GHz channel tuning & LCK calibration, exact 8-byte RXBD / 16-byte TXBD DMA rings, LTECOEX/PTA shared antenna arbiter with automatic S1/S0 single-antenna probing, and compressed built-in firmware.
 - **Real Hardware Bluetooth (`RTL8723DE` & USB HCI):** Authentic `rtl8723d_fw.bin` + `rtl8723d_config.bin` (`ZPK1` + `/lib/firmware/rtl_bt/`) with exact `btrtl` patch fragment upload, generous final-fragment MCU reboot timeout, xHCI endpoint stall recovery & DMA cache flushes, sequential Classic BR/EDR + BLE Active Scan discovery, friendly remote device names, and A2DP audio sharing.

@@ -56,6 +56,70 @@ fn avg_rgb_fast(a: u32, b: u32) -> u32 {
     ((a & 0x00FE_FEFE) >> 1) + ((b & 0x00FE_FEFE) >> 1) + (a & b & 0x0001_0101)
 }
 
+#[inline(always)]
+fn fast_luma(px: u32) -> i32 {
+    let r = ((px >> 16) & 0xFF) as i32;
+    let g = ((px >> 8) & 0xFF) as i32;
+    let b = (px & 0xFF) as i32;
+    (r + (g << 1) + b) >> 2
+}
+
+/// Always-on **Fast Luma Edge Anti-Aliasing (FXAA-Lite)** running directly on the compact
+/// L2-resident 3D render target (`rw x rh`). Smooths high-contrast geometric silhouette edges
+/// along horizontal/vertical edge orientation without blurring interior textures.
+fn apply_edge_aa_compact(src: *mut u32, rw: i32, rh: i32, x0: i32, y0: i32, x1: i32, y1: i32) {
+    if src.is_null() || rw < 4 || rh < 4 {
+        return;
+    }
+    let sx0 = x0.max(1);
+    let sy0 = y0.max(1);
+    let sx1 = x1.min(rw - 1);
+    let sy1 = y1.min(rh - 1);
+    if sx0 >= sx1 || sy0 >= sy1 {
+        return;
+    }
+    let stride = rw as usize;
+    for y in sy0..sy1 {
+        let row = (y as usize) * stride;
+        let row_u = ((y - 1) as usize) * stride;
+        let row_d = ((y + 1) as usize) * stride;
+        for x in sx0..sx1 {
+            let xi = x as usize;
+            unsafe {
+                let c = *src.add(row + xi);
+                let l = *src.add(row + xi - 1);
+                let r = *src.add(row + xi + 1);
+                let u = *src.add(row_u + xi);
+                let d = *src.add(row_d + xi);
+
+                let lc = fast_luma(c);
+                let ll = fast_luma(l);
+                let lr = fast_luma(r);
+                let lu = fast_luma(u);
+                let ld = fast_luma(d);
+
+                let lmin = lc.min(ll).min(lr).min(lu).min(ld);
+                let lmax = lc.max(ll).max(lr).max(lu).max(ld);
+                let contrast = lmax - lmin;
+                // Only smooth true silhouette edges (`contrast >= 26`), keeping textures crisp
+                if contrast < 26 {
+                    continue;
+                }
+                let grad_h = (ll - lr).abs();
+                let grad_v = (lu - ld).abs();
+                let blend_target = if grad_h >= grad_v {
+                    avg_rgb_fast(l, r)
+                } else {
+                    avg_rgb_fast(u, d)
+                };
+                // 25% directional sub-pixel smoothing (75% original + 25% edge neighbor pair)
+                let half = avg_rgb_fast(c, blend_target);
+                *src.add(row + xi) = avg_rgb_fast(c, half);
+            }
+        }
+    }
+}
+
 /// VMO-backed tiny 1/4-resolution bloom ping-pong buffers (~20 KiB total — fits in L1 cache).
 pub struct BloomBuffers {
     vmo: Handle,
@@ -222,6 +286,13 @@ pub fn present_with_postfx(
     if src.is_null() || fb_ptr.is_null() || rw <= 1 || rh <= 1 || out_x0 >= out_x1 || out_y0 >= out_y1 {
         return;
     }
+
+    // Always-on Fast Luma Edge Anti-Aliasing (FXAA-Lite) on the compact L2-resident render target
+    let aa_sy0 = ((out_y0 * rh) / vp_h.max(1)).clamp(0, rh - 1);
+    let aa_sy1 = (((out_y1 * rh + vp_h - 1) / vp_h.max(1)) + 1).clamp(aa_sy0, rh);
+    let aa_sx0 = ((out_x0 * rw) / vp_w.max(1)).clamp(0, rw - 1);
+    let aa_sx1 = (((out_x1 * rw + vp_w - 1) / vp_w.max(1)) + 1).clamp(aa_sx0, rw);
+    apply_edge_aa_compact(src, rw, rh, aa_sx0, aa_sy0, aa_sx1, aa_sy1);
 
     let do_bloom = enable_bloom && bloom.ensure(rw, rh);
     if do_bloom {

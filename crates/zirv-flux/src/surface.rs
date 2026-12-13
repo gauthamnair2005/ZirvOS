@@ -38,26 +38,102 @@ pub fn lerp_rgb(c0: u32, c1: u32, t: u32) -> u32 {
     blend_rgb_fast(c0, c1, t)
 }
 
-/// Fill `count` 32-bit pixels at `dst` with `rgb` using 64-bit paired-pixel bursts (2 pixels/store).
+/// Fill `count` 32-bit pixels at `dst` with `rgb` using hardware **x86_64 SSE2 128-bit SIMD**
+/// (4 pixels / 16 bytes per store, 100% baseline x86_64 — zero AVX2 required).
 #[inline(always)]
 pub unsafe fn fill_span_u32_fast(mut dst: *mut u32, mut count: usize, rgb: u32) {
     if count == 0 {
         return;
     }
-    if ((dst as usize) & 4) != 0 {
-        *dst = rgb;
-        dst = dst.add(1);
-        count -= 1;
+    #[cfg(target_arch = "x86_64")]
+    {
+        if count >= 4 {
+            let chunks = count >> 2;
+            let mut ptr = dst;
+            core::arch::asm!(
+                "movd xmm0, {col:e}",
+                "pshufd xmm0, xmm0, 0x00",
+                "2:",
+                "movdqu [{p}], xmm0",
+                "add {p}, 16",
+                "dec {n}",
+                "jnz 2b",
+                col = in(reg) rgb,
+                p = inout(reg) ptr,
+                n = inout(reg) chunks => _,
+                out("xmm0") _,
+                options(nostack)
+            );
+            dst = ptr;
+            count &= 3;
+        }
     }
-    let pair = (rgb as u64) | ((rgb as u64) << 32);
-    let mut dst64 = dst as *mut u64;
-    let pairs = count >> 1;
-    for _ in 0..pairs {
-        *dst64 = pair;
-        dst64 = dst64.add(1);
+    for i in 0..count {
+        *dst.add(i) = rgb;
     }
-    if (count & 1) != 0 {
-        *(dst64 as *mut u32) = rgb;
+}
+
+/// Hardware **x86_64 SSE2 128-bit SIMD** solid-color alpha-blend over `count` ARGB32 pixels
+/// (`alpha` in `1..=254`). Blends 2 pixels simultaneously in 16-bit channels using
+/// `punpcklbw` + `pmullw` + `paddw` + `psrlw` + `packuswb` (zero AVX2 required).
+#[inline(always)]
+pub unsafe fn blend_span_solid_sse2(mut dst: *mut u32, mut count: usize, rgb: u32, alpha: u32) {
+    if count == 0 || alpha == 0 {
+        return;
+    }
+    if alpha >= 255 {
+        fill_span_u32_fast(dst, count, rgb);
+        return;
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        if count >= 2 {
+            let a = (alpha + (alpha >> 7)) as u16;
+            let inv = (256u16).saturating_sub(a);
+            let fg_lo = [
+                ((rgb & 0xFF) as u16) * a,
+                (((rgb >> 8) & 0xFF) as u16) * a,
+                (((rgb >> 16) & 0xFF) as u16) * a,
+                0u16,
+                ((rgb & 0xFF) as u16) * a,
+                (((rgb >> 8) & 0xFF) as u16) * a,
+                (((rgb >> 16) & 0xFF) as u16) * a,
+                0u16,
+            ];
+            let inv_vec = [inv; 8];
+            let pairs = count >> 1;
+            let mut ptr = dst;
+            core::arch::asm!(
+                "pxor xmm4, xmm4",
+                "movdqu xmm2, [{fg}]",
+                "movdqu xmm3, [{iv}]",
+                "2:",
+                "movq xmm0, qword ptr [{p}]",
+                "punpcklbw xmm0, xmm4",
+                "pmullw xmm0, xmm3",
+                "paddw xmm0, xmm2",
+                "psrlw xmm0, 8",
+                "packuswb xmm0, xmm4",
+                "movq qword ptr [{p}], xmm0",
+                "add {p}, 8",
+                "dec {n}",
+                "jnz 2b",
+                fg = in(reg) fg_lo.as_ptr(),
+                iv = in(reg) inv_vec.as_ptr(),
+                p = inout(reg) ptr,
+                n = inout(reg) pairs => _,
+                out("xmm0") _,
+                out("xmm2") _,
+                out("xmm3") _,
+                out("xmm4") _,
+                options(nostack)
+            );
+            dst = ptr;
+            count &= 1;
+        }
+    }
+    if count > 0 {
+        *dst = blend_rgb_fast(*dst, rgb, alpha);
     }
 }
 

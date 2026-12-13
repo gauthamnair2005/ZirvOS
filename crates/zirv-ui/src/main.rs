@@ -1547,7 +1547,7 @@ fn audio_test_chime(tel: &mut CachedTelemetry) {
     refresh_audio(tel);
 }
 
-/// Minimal 20x18 speaker glyph (no dedicated icon in the atlas).
+/// Crisp anti-aliased 20x18 speaker glyph (smooth rounded body, AA diagonals & wave bars).
 fn draw_speaker_glyph(comp: &mut FluxCompositor, x: i32, y: i32, rgb: u32, muted: bool, level: u8) {
     let mut col = rgb;
     if comp.is_transparent() {
@@ -1560,24 +1560,24 @@ fn draw_speaker_glyph(comp: &mut FluxCompositor, x: i32, y: i32, rgb: u32, muted
             col = if bg_luma < 132 { 0xF1F5F9 } else { 0x0F172A };
         }
     }
-    comp.fill_rect(x + 1, y + 6, 4, 6, col);
+    comp.fill_rounded_rect_r(x + 1, y + 6, 5, 6, 2, col, 245);
     for i in 0..5 {
-        comp.fill_rect(x + 5 + i, y + 6 - i, 1, 6 + i * 2, col);
+        comp.fill_rect_alpha(x + 5 + i, y + 6 - i, 1, 6 + i * 2, col, 245);
     }
+    comp.draw_line_aa(x + 5, y + 6, x + 9, y + 2, col);
+    comp.draw_line_aa(x + 5, y + 11, x + 9, y + 15, col);
     if muted {
-        for i in 0..6 {
-            comp.fill_rect(x + 12 + i, y + 6 + i, 1, 1, col);
-            comp.fill_rect(x + 17 - i, y + 6 + i, 1, 1, col);
-        }
+        comp.draw_line_aa(x + 12, y + 6, x + 18, y + 12, col);
+        comp.draw_line_aa(x + 18, y + 6, x + 12, y + 12, col);
     } else {
         if level > 0 {
-            comp.fill_rect(x + 12, y + 7, 2, 4, col);
+            comp.fill_rounded_rect_r(x + 12, y + 7, 2, 4, 1, col, 240);
         }
         if level > 33 {
-            comp.fill_rect(x + 15, y + 5, 2, 8, col);
+            comp.fill_rounded_rect_r(x + 15, y + 5, 2, 8, 1, col, 240);
         }
         if level > 66 {
-            comp.fill_rect(x + 18, y + 3, 2, 12, col);
+            comp.fill_rounded_rect_r(x + 18, y + 3, 2, 12, 1, col, 240);
         }
     }
 }
@@ -3683,6 +3683,10 @@ impl Desktop {
                     self.show_toast(msg, self.tone_color(Tone::Positive));
                     return MouseAction::Damage(DirtyRect::full(sw, sh));
                 }
+                LoginEvent::BlankScreen => {
+                    screensaver().blank_now(sys::clock_monotonic());
+                    return MouseAction::Damage(DirtyRect::full(sw, sh));
+                }
                 LoginEvent::Power(act) => return MouseAction::Power(act),
                 LoginEvent::Redraw => return MouseAction::Damage(DirtyRect::full(sw, sh)),
                 LoginEvent::None => return if moved { MouseAction::CursorOnly } else { MouseAction::None },
@@ -4743,7 +4747,7 @@ impl Desktop {
 
         // Full-screen Lock / Login Screen overlay takes over rendering cleanly
         if login_overlay().locked {
-            login_overlay().render(comp, &tel.rtc);
+            login_overlay().render(comp, &tel.rtc, &tel.power, &tel.wifi, &tel.net);
             comp.commit_frame(clip, self.mouse.x, self.mouse.y);
             return;
         }
@@ -5960,6 +5964,10 @@ pub extern "sysv64" fn _start(_arg: u64) -> ! {
                     LoginEvent::Unlocked(msg) => {
                         tel.refresh();
                         desktop.show_toast(msg, desktop.tone_color(Tone::Positive));
+                        damage = DirtyRect::full(sw, sh);
+                    }
+                    LoginEvent::BlankScreen => {
+                        screensaver().blank_now(sys::clock_monotonic());
                         damage = DirtyRect::full(sw, sh);
                     }
                     LoginEvent::Power(act) => run_power_transition(&mut comp, act),

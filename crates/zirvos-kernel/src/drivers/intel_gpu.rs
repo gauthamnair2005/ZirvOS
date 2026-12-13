@@ -365,3 +365,23 @@ pub fn set_screen_blank(blank: bool) -> bool {
     }
     true
 }
+
+/// Non-destructive Intel Display Engine Write-Combining posting fence: ensures burst
+/// PAT-WC framebuffer writes are ordered ahead of eDP primary-plane scanout.
+#[inline]
+pub fn flush_plane_mmio() {
+    if !INTEL_GPU_ACTIVE.load(Ordering::Relaxed) {
+        return;
+    }
+    if let Some(guard) = INTEL_GPU.try_lock() {
+        if let Some(ref hw_dev) = *guard {
+            if let Some(pipe) = hw_dev.active_pipe {
+                unsafe {
+                    let _ = hw::mmio_read32(
+                        hw_dev.mmio + PLANE_SURF_1_A + (pipe as u64) * PIPE_STRIDE_STEP,
+                    );
+                }
+            }
+        }
+    }
+}

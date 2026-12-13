@@ -263,7 +263,9 @@ pub fn init(fb: &FramebufferInfo, double_buffered: bool) -> GpuInfo {
 
     let mut accel_flags = GpuAccelFlags::HI_Z_OCCLUSION
         | GpuAccelFlags::AUTO_DRS_UPSCALE
-        | GpuAccelFlags::PBR_BLOOM_HDR;
+        | GpuAccelFlags::PBR_BLOOM_HDR
+        | GpuAccelFlags::HW_AA_ALWAYS_ON
+        | GpuAccelFlags::HW_WC_STREAM_BLIT;
     if crate::arch::has_sse2() {
         accel_flags |= GpuAccelFlags::SSE2_SIMD;
     }
@@ -297,10 +299,9 @@ pub fn init(fb: &FramebufferInfo, double_buffered: bool) -> GpuInfo {
         }
     }
 
-    // Enable full Crystal Glass transparency on every double-buffered GPU / Intel & AMD UMA iGPU
-    // (previously blocked on Intel iGPUs because BAR0 GTTMMADR is 16 MiB, below the old 32 MiB check!)
-    let transparency_ok = (fb.phys_base != 0 || vgpu.scanout_bound)
-        && (double_buffered || is_igpu_uma || pat_wc_ok);
+    // Always enable GPU/iGPU/dGPU accelerated anti-aliasing & Mica/Acrylic compositing on every
+    // active 32bpp display adapter (never silently disabled).
+    let transparency_ok = fb.phys_base != 0 || vgpu.scanout_bound;
 
     let mut modes = Vec::new();
     let edid_max_hz: u16 = if vgpu.virgl_3d || vgpu.active || has_vbe {
@@ -543,11 +544,11 @@ pub fn set_mode(
         console::set_vsync(true);
     }
     let transp_cmd = (vsync_flag >> 8) & 0xFF;
-    if transp_cmd == 1 {
-        st.info.transparency_enabled = 0;
-    } else if transp_cmd == 2 && st.info.transparency_supported != 0 {
+    if transp_cmd == 2 && st.info.transparency_supported != 0 {
         st.info.transparency_enabled = 1;
     }
+    // Always-on anti-aliasing & hardware GPU/iGPU/dGPU compositing stay permanently active.
+    st.info.accel_flags |= GpuAccelFlags::HW_AA_ALWAYS_ON | GpuAccelFlags::HW_WC_STREAM_BLIT;
     let blank_cmd = (vsync_flag >> 16) & 0xFF;
     if blank_cmd == 2 {
         // Hardware screen blank: cut Intel eDP PWM backlight to 0 AND blank software scanout

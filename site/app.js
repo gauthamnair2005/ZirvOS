@@ -69,7 +69,12 @@
       {
         src: "screenshots/desktop.png",
         title: "Modern Metro Mica & Acrylic Desktop",
-        desc: "Smooth rounded Mica & Acrylic taskbar and Start Menu (plus one-click Crystal Glass theme), instant search across 17 built-in apps, light & dark modes, and 9 scenic wallpapers.",
+        desc: "Smooth anti-aliased Mica & Acrylic surfaces over the default Pine Forest landscape, instant search across 17 built-in apps, light & dark modes, and 9 scenic wallpapers.",
+      },
+      {
+        src: "screenshots/lock-screen.png",
+        title: "Revamped Lock & Login Screen",
+        desc: "Live Pine Forest backdrop with smooth hero clock, live Wi-Fi & battery status strip, circular user avatars, password reveal toggle, and quick Sleep, Restart, and Shut down controls.",
       },
       {
         src: "screenshots/settings-personalize.png",
@@ -79,17 +84,12 @@
       {
         src: "screenshots/games-hub.png",
         title: "ZirvOS Games Hub",
-        desc: "Browse 8 built-in 3D Action, Arcade, and Puzzle games with category filters, live best scores, quick-launch hotkeys, and a sleek floating in-game HUD.",
+        desc: "Browse 8 built-in 3D Action, Arcade, and Puzzle games with category filters, live best scores, quick-launch hotkeys, and always-on smooth edge anti-aliasing.",
       },
       {
         src: "screenshots/settings-power.png",
         title: "Power, Battery & Screen Saver",
-        desc: "Automatic laptop & desktop detection, live battery percentage with pulsing red low-battery warning light, hardware screen blanking, and custom idle timers.",
-      },
-      {
-        src: "screenshots/screensaver.png",
-        title: "Animated Aurora Screensaver",
-        desc: "Choose from Aurora Ribbons, Starfield, Crystal Clock, or Matrix screensavers with instant wake on mouse move or keypress.",
+        desc: "Automatic laptop & desktop detection, live battery percentage with pulsing red low-battery warning light, hardware screen blanking, and animated Aurora, Starfield, Clock & Matrix screensavers.",
       },
       {
         src: "screenshots/crystal-glass.png",

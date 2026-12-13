@@ -139,12 +139,12 @@
       </g>
 
       <text x="0" y="62" class="title">ZirvOS</text>
-      <text x="194" y="62" font-family="Inter,-apple-system,Segoe UI,sans-serif" font-size="30" font-weight="800" fill="#1D4ED8">v1.2</text>
+      <text x="194" y="62" font-family="Inter,-apple-system,Segoe UI,sans-serif" font-size="30" font-weight="800" fill="#1D4ED8">v1.5</text>
       <rect x="264" y="34" width="66" height="28" rx="7" fill="#EA580C"/>
       <rect x="265" y="35" width="64" height="13" rx="6" fill="#F97316" fill-opacity="0.75"/>
       <text x="297" y="53" text-anchor="middle" font-family="Inter,-apple-system,Segoe UI,sans-serif" font-size="13.5" font-weight="800" letter-spacing="1.1" fill="#FFFFFF">BETA</text>
       <text x="0" y="96" class="subtitle">
-        Crystal Glass Desktop · Zirvium Kernel · ZirvFS v2.0 · Wi-Fi &amp; Bluetooth · ZirvWeb &amp; ZirvOffice
+        Mica &amp; Acrylic · Crystal Glass · GPU/SIMD Always-On AA · ACPI Power · ZirvFS v2.0 · Wi-Fi &amp; BT
       </text>
 
       <!-- Subtle Architectural Rule -->

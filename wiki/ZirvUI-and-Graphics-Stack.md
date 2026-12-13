@@ -1,14 +1,14 @@
 # ZirvUI and Graphics Stack
 
-ZirvOS `v1.2 Beta` features a zero-dependency, pure-Rust Ring-3 graphical stack built on **ZirvFlux** (Crystal Glass compositor &amp; scenic wallpaper engine), **ZirvSDK** (centralized declarative UI framework), **Zirv3D v2.0** (SIMD PBR engine), and **ZirvUI** (default workstation desktop).
+ZirvOS `v1.5 Beta` features a zero-dependency, pure-Rust Ring-3 graphical stack built on **ZirvFlux** (always-on anti-aliased Mica/Acrylic &amp; Crystal Glass compositor + scenic wallpaper engine), **ZirvSDK** (centralized content-only declarative UI framework), **Zirv3D v2.0** (SSE2 SIMD PBR + always-on FXAA-Lite engine), and **ZirvUI** (default workstation desktop).
 
 ---
 
-## 1. Pure-Black Boot Splash &amp; Dual-Orbital Buffer Progress Circle
+## 1. Adaptive 8×8 MSAA Boot Splash &amp; Analytic Polar-SDF Loader
 
-Both the early kernel splash (`crates/zirvos-kernel/src/drivers/splash.rs`) and Ring-3 handoff splash (`crates/zirv-flux/src/splash.rs`) share identical geometry on a pure `#000000` full-screen canvas:
-- Centered `112×112` purely geometric **ZirvOS Tri-Facet Crystal Core** emblem with a subtle ambient optical aura (matching the emblem centered inside the circular **Crystal Start Orb** on the taskbar).
-- Signature **Dual-Orbital Buffer Progress Circle** underneath: precision track ring, progress-filling outer sapphire arc, 72-step smooth tapered luminous outer comet, counter-rotating inner micro-orbital trail, and breathing central diamond core — updated via compact `80×80` partial dirty-rect VRAM blits.
+Both the early kernel splash (`crates/zirvos-kernel/src/drivers/splash.rs`) and Ring-3 handoff splash (`crates/zirv-flux/src/splash.rs`) share identical pure-integer math on a `#000000` canvas with **64-byte PAT-WC GPU streaming blits**:
+- Centered `124×124` purely geometric **ZirvOS Tri-Facet Crystal Core** emblem rendered with **Adaptive 8×8 (64-sample) MSAA**, optical facet depth shading, and smoothstep radial glow.
+- Continuous per-pixel **Analytic Polar-SDF Dual-Orbital Progress Circle** (`0.01°` precision): smooth anti-aliased precision track, continuous tapered luminous comet arc with sub-pixel glowing head, counter-rotating inner arc, analytic SDF breathing diamond core, and bilinear anti-aliased boot status caption.
 
 ---
 

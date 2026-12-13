@@ -27,7 +27,10 @@ pub use assets::{
     IconId,
 };
 pub use dirty::DirtyRect;
-pub use surface::{add_rgb_clamped, blend_rgb_fast, fill_span_u32_fast, lerp_rgb, FluxSurface};
+pub use surface::{
+    add_rgb_clamped, blend_rgb_fast, blend_span_solid_sse2, fill_span_u32_fast, lerp_rgb,
+    FluxSurface,
+};
 pub use theme::{
     AccentPreset, CursorTheme, FontStyle, ThemeMode, ThemePalette, UiStyleSpec, VisualStyle,
     WallpaperPreset, ACCENT_PRESETS, WALLPAPER_PRESETS,
@@ -1035,12 +1038,11 @@ impl FluxCompositor {
         if r.is_empty() {
             return;
         }
+        let span = r.width() as usize;
         for py in r.y0..r.y1 {
-            let row_off = (py * self.width) as usize;
-            for px in r.x0..r.x1 {
-                let idx = row_off + px as usize;
-                let bg = unsafe { *self.scene.ptr.add(idx) };
-                unsafe { *self.scene.ptr.add(idx) = blend_rgb_fast(bg, rgb, alpha) };
+            let row_off = (py * self.width + r.x0) as usize;
+            unsafe {
+                blend_span_solid_sse2(self.scene.ptr.add(row_off), span, rgb, alpha);
             }
         }
     }
@@ -3398,7 +3400,7 @@ impl FluxCompositor {
         compact: bool,
         scale_pct: u16,
     ) {
-        let scale_num = (scale_pct.clamp(100, 155)) as i32;
+        let scale_num = (scale_pct.clamp(100, 240)) as i32;
         let scale_den = 100i32;
         if scale_num == 100 && !compact {
             self.draw_font_text(atlas, x, y, max_x, text, rgb);
@@ -3589,6 +3591,22 @@ impl FluxCompositor {
     pub fn draw_heading(&mut self, x: i32, y: i32, text: &str, rgb: u32) {
         let f = font_ui_28();
         self.draw_font_text(&f, x, y, self.width, text, rgb);
+    }
+
+    /// Measure scaled anti-aliased heading width (`scale_pct` in `100..=240`).
+    pub fn measure_heading_scaled(&self, text: &str, scale_pct: u16) -> i32 {
+        let s = scale_pct.clamp(100, 240) as i32;
+        (font_ui_28().measure_str(text) * s + 50) / 100
+    }
+
+    /// Draw smooth 4-tap bilinear anti-aliased scaled heading typography (e.g. Lock Screen hero clock)
+    /// honoring exact foreground `rgb` without transparent-theme auto-inversion.
+    pub fn draw_heading_scaled(&mut self, x: i32, y: i32, text: &str, rgb: u32, scale_pct: u16) {
+        let f = font_ui_28();
+        let saved = self.transparent_theme;
+        self.transparent_theme = false;
+        self.draw_font_text_styled(&f, x, y, self.width, text, rgb, false, scale_pct.clamp(100, 240));
+        self.transparent_theme = saved;
     }
 
     pub fn draw_mono(&mut self, x: i32, y: i32, max_x: i32, text: &str, rgb: u32) {

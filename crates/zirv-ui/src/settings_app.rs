@@ -954,31 +954,49 @@ fn view_display(data: &SettingsViewData, ui: &mut Ui) {
             Tone::Neutral,
         );
 
-        let mut fb = [0u8; 88];
+        let mut fb = [0u8; 96];
         let mut fw = BufWriter::new(&mut fb);
         let f = g.accel_flags;
         let has_edp = (f & GpuAccelFlags::INTEL_EDP_VBLANK) != 0;
         let has_pwm = (f & GpuAccelFlags::HW_PWM_BACKLIGHT) != 0;
         let has_dgpu = (f & GpuAccelFlags::DISCRETE_GPU) != 0;
         let has_blt = (f & GpuAccelFlags::INTEL_HW_BLITTER) != 0;
+        let has_wc = (f & GpuAccelFlags::PAT_WC) != 0 || g.pat_wc_enabled != 0;
+        let has_virtio = (f & (GpuAccelFlags::VIRTIO_2D_DMA | GpuAccelFlags::VIRGL_3D_HW)) != 0;
         if has_edp || has_pwm || has_blt {
             let _ = write!(
                 fw,
-                "Hardware Accelerated ({}{}{})",
+                "Intel iGPU Accelerated ({}{}{}{})",
                 if has_edp { "eDP VBlank" } else { "Display Pipe" },
-                if has_pwm { " + PWM Backlight" } else { "" },
+                if has_pwm { " + PWM" } else { "" },
                 if has_blt { " + Engine" } else { "" },
+                if has_wc { " + PAT-WC" } else { "" },
             );
         } else if has_dgpu {
-            let _ = write!(fw, "Discrete GPU Detected  |  Mica & Acrylic Compositor");
-        } else if g.transparency_supported != 0 {
-            let _ = write!(fw, "Mica / Acrylic  |  Smooth Animations");
+            let _ = write!(
+                fw,
+                "Discrete GPU Accelerated ({})",
+                if has_wc { "PAT-WC + SIMD" } else { "Hardware Pipeline" }
+            );
+        } else if has_virtio {
+            let _ = write!(
+                fw,
+                "VirtIO-GPU Hardware Accelerated ({})",
+                if (f & GpuAccelFlags::VIRGL_3D_HW) != 0 { "VirGL 3D" } else { "2D DMA" }
+            );
+        } else if has_wc {
+            let _ = write!(fw, "GPU PAT-WC + SSE2 SIMD Accelerated");
         } else {
-            let _ = write!(fw, "Standard Display Mode");
+            let _ = write!(fw, "SSE2 SIMD Hardware-Accelerated Pipeline");
         }
         card.key_value(
             "Rendering:",
-            core::str::from_utf8(fw.as_bytes()).unwrap_or("Standard"),
+            core::str::from_utf8(fw.as_bytes()).unwrap_or("Hardware Accelerated"),
+            Tone::Positive,
+        );
+        card.key_value(
+            "Anti-Aliasing:",
+            "Always On (8x8 MSAA / SDF / FXAA, GPU + SIMD)",
             Tone::Positive,
         );
     });

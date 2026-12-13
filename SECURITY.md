@@ -11,7 +11,7 @@ Security fixes land on `main` and are published automatically via GitHub Actions
 | Version | Status | Security Support |
 | :--- | :---: | :--- |
 | **`v1.5 Beta`** (current `main`) | :white_check_mark: Active | Full security patches, `CR4.SMAP`, RFC 8439 ChaCha20-Poly1305 AEAD, Sealed RO RootFS Merkle verify, centralized UI governance, CodeQL (`security-extended`), zero-crate audit |
-| **`v0.7.x` – `v1.0-beta`** | :white_check_mark: Maintenance | Critical Ring-0, ZirvFS v2.0, and ZirvNet fixes backported via upgrade to latest `main` |
+| **`v0.7.x` – `v1.4-beta`** | :white_check_mark: Maintenance | Critical Ring-0, ZirvFS v2.0, and ZirvNet fixes backported via upgrade to latest `main` |
 | **`<= v0.6.x`** | :x: End of Life | Upgrade to the [latest release](https://github.com/gauthamnair2005/ZirvOS/releases/latest) |
 
 ---
@@ -26,7 +26,7 @@ Use GitHub's native **Private Vulnerability Reporting** portal so maintainers ca
    **https://github.com/gauthamnair2005/ZirvOS/security/advisories/new**
 2. **Recommended Details to Include:**
    - Affected subsystem or crate (e.g., `zirvos-kernel/src/syscall`, `zirvfs/tools`, `zirvnet/tcp`, `drivers/ahci`, `zirvos-boot`, `site/`).
-   - Exact commit SHA or release tag (e.g., `v1.2-beta` / `v1.0-beta`).
+   - Exact commit SHA or release tag (e.g., `v1.5-beta` / `v1.4-beta`).
    - Minimal reproduction steps, QEMU launch parameters (`-Gpu`, `-Ram`, `-Smp`, attached disk flags), ZirvShell pipeline, or malformed packet/superblock PoC.
    - Security impact classification (e.g., Ring-3 → Ring-0 privilege escalation, capability rights bypass, Boot-ESP guard bypass, kernel panic/DoS via malformed frame or disk image, out-of-bounds DMA/MMIO write).
    - Optional patch or mitigation suggestions.

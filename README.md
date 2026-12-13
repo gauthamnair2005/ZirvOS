@@ -76,11 +76,11 @@ flowchart LR
 | Binary | Target | Subsystem | Release Size |
 | :--- | :--- | :--- | ---: |
 | `BOOTX64.EFI` | `x86_64-unknown-uefi` | Pure-Rust UEFI Bootloader (64 TiB 1G/2M Paging) | **11.5 KiB** |
-| `ZIRVIUM.ELF` | `x86_64-unknown-none` | Zirvium Hybrid Kernel · ZirvNet v1.0 · Drivers | **1209.3 KiB** |
+| `ZIRVIUM.ELF` | `x86_64-unknown-none` | Zirvium Hybrid Kernel · ZirvNet v1.0 · Drivers | **1,217.1 KiB** |
 | `INIT.ELF` | `x86_64-unknown-none` | Ring-3 Capability & IPC Bootstrap Verifier | **29.4 KiB** |
 | `ZIRVSHELL.ELF` | `x86_64-unknown-none` | Standalone Non-POSIX Structured Pipe Shell | **298.0 KiB** |
-| `ZIRVUI.ELF` | `x86_64-unknown-none` | ZirvUI Desktop · ZirvFlux · Zirv3D v2.0 · Games | **1554.0 KiB** |
-| **Total OS** | **5 Binaries (`v1.5-beta`)** | **`146` `.rs` files · `89,228` LOC · `0` external crates** | **3.03 MiB** |
+| `ZIRVUI.ELF` | `x86_64-unknown-none` | ZirvUI Desktop · ZirvFlux · Zirv3D v2.0 · Games | **1,513.9 KiB** |
+| **Total OS** | **5 Binaries (`v1.5-beta`)** | **`146` `.rs` files · `90,069` LOC · `0` external crates** | **3.00 MiB** |
 
 > ⚡ **Latest Automated Build:** [`v1.5-beta`](https://github.com/gauthamnair2005/ZirvOS/releases/tag/v1.5-beta) · Commit `945ba31` · Synced `2026-12-13` · [Download UEFI Disk Image & ESP Zip](https://github.com/gauthamnair2005/ZirvOS/releases/latest)
 <!-- ZIRVOS:LIVE_TELEMETRY_END -->
@@ -252,11 +252,11 @@ Every code push to `main` automatically runs [`.github/workflows/ci-release.yml`
 | Release | Date | Commit | Summary | Download |
 | :--- | :--- | :---: | :--- | :---: |
 | [`v1.5-beta`](https://github.com/gauthamnair2005/ZirvOS/releases/tag/v1.5-beta) | `2026-12-13` | `7fd3040` | feat(ui,kernel): Mica/Acrylic UI overhaul, sliders, scrollbars, Games Hub, ACPI battery, UHD 610 HW GPU, screensaver & native UI scaling | [Assets](https://github.com/gauthamnair2005/ZirvOS/releases/tag/v1.5-beta) |
-| [`v1.4-beta`](https://github.com/gauthamnair2005/ZirvOS/releases/tag/v1.4-beta) | `2026-12-13` | `48e1d2f` | feat(ui,sdk): Modern Metro default UI + separate Crystal Glass theme + pure content-only app engine | [Assets](https://github.com/gauthamnair2005/ZirvOS/releases/tag/v1.4-beta) |
 | [`v1.3-beta`](https://github.com/gauthamnair2005/ZirvOS/releases/tag/v1.3-beta) | `2026-12-13` | `a53ce09` | feat(wireless,ui): fix RTL8723DE Wi-Fi WPA2-CCMP & BT SSP connect + Crystal Glass 2.0 UI revamp | [Assets](https://github.com/gauthamnair2005/ZirvOS/releases/tag/v1.3-beta) |
 | [`v1.2-beta`](https://github.com/gauthamnair2005/ZirvOS/releases/tag/v1.2-beta) | `2026-12-13` | `8a7b0eb` | feat(v1.2): realtek RTL8723DE Wi-Fi/BT hardware bring-up, ELAN PS/2 fix, Android USB hotplug & v1.2 unification | [Assets](https://github.com/gauthamnair2005/ZirvOS/releases/tag/v1.2-beta) |
 | [`v1.1-beta`](https://github.com/gauthamnair2005/ZirvOS/releases/tag/v1.1-beta) | `2026-12-12` | `fe41fb1` | feat(web,ver): global one-file version config, full-width asymmetric website UI & v1.0 Beta standardization | [Assets](https://github.com/gauthamnair2005/ZirvOS/releases/tag/v1.1-beta) |
 | [`v1.0-beta`](https://github.com/gauthamnair2005/ZirvOS/releases/tag/v1.0-beta) | `2026-12-12` | `58225f6` | feat: ZirvOS v1.0 Beta - RTL8723DE Wi-Fi, USB Bluetooth, animated App Store, novice website, single-file site versioning | [Assets](https://github.com/gauthamnair2005/ZirvOS/releases/tag/v1.0-beta) |
+| [`v0.9.0`](https://github.com/gauthamnair2005/ZirvOS/releases/tag/v0.9.0) | `2026-12-07` | `be44124` | feat(hw,ui): native x86_64 NASM core, Intel 10th-gen+ iGPU, Clipboard Manager, Tab nav, PS/2 Shift fix & docs/site/wiki sync | [Assets](https://github.com/gauthamnair2005/ZirvOS/releases/tag/v0.9.0) |
 <!-- ZIRVOS:RECENT_RELEASES_END -->
 
 <details>
