@@ -318,7 +318,12 @@ button, select, input { font-family: inherit; }
 .gallery-rail {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
+  max-height: 540px;
+  overflow-y: auto;
+  padding-right: 6px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-2) transparent;
 }
 .gallery-thumb {
   display: grid;

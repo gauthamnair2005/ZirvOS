@@ -241,7 +241,7 @@ All disk commands accept either a numeric index (`0`, `1`, `2`) or a device name
 
 | Command | Description |
 | :--- | :--- |
-| `mkfs.zirvfs <disk> [label] [mirror2\|parity\|single] [hdd\|ssd\|hybrid] [--nomount] [--force]` | Format any block device as **ZirvFS v1.0** (writes 4-way mirrored Uberblock ring and live-mounts at `zirvfs://`) |
+| `mkfs.zirvfs <disk> [label] [mirror2\|parity\|single] [hdd\|ssd\|hybrid] [--nomount] [--force]` | Format any block device as **ZirvFS v2.0** (writes 4-way mirrored Uberblock ring and live-mounts at `zirvfs://`) |
 | `mkfs.fat32 <disk> [label] [--force]` | Format a drive as spec-compliant **FAT32** (VBR, Backup VBR, FSInfo, FAT1/FAT2 &amp; root volume label) |
 | `format <disk> <zirvfs\|fat32\|wipe> [opts]` | Unified drive formatting command (`mkfs` alias supported) |
 | `part init <disk> [--force]` | Initialize UEFI Protective MBR + Primary &amp; Backup GPT headers with IEEE CRC32 |

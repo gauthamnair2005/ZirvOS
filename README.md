@@ -26,6 +26,55 @@
 
 ---
 
+## ZirvOS `v1.5 Beta` Screenshots
+
+| Desktop &amp; Start Menu (`Modern Metro`) | Revamped Lock &amp; Login Screen |
+| :---: | :---: |
+| <img src="site/screenshots/desktop.png" alt="ZirvOS v1.5 Beta Desktop & Start Menu" width="100%"/> | <img src="site/screenshots/lock-screen.png" alt="ZirvOS v1.5 Beta Lock & Login Screen" width="100%"/> |
+
+| Personalize &amp; Native `125%` UI Scaling | Separate `Crystal Glass` Theme |
+| :---: | :---: |
+| <img src="site/screenshots/settings-personalize.png" alt="ZirvOS v1.5 Beta Personalize & UI Scaling" width="100%"/> | <img src="site/screenshots/crystal-glass.png" alt="ZirvOS v1.5 Beta Crystal Glass Theme" width="100%"/> |
+
+<details>
+<summary><b>View All 20+ Screenshots of ZirvOS v1.5 Beta (Boot Splash, Settings, Apps, Screensaver &amp; 3D Games)</b></summary>
+
+| 8×8 MSAA Boot Splash &amp; Orbital Loader | Display, Brightness &amp; Always-On AA |
+| :---: | :---: |
+| <img src="site/screenshots/bootsplash.png" alt="ZirvOS v1.5 Beta Boot Splash" width="100%"/> | <img src="site/screenshots/settings-display.png" alt="ZirvOS v1.5 Beta Display Settings" width="100%"/> |
+
+| Power, ACPI Battery &amp; Screensaver Settings | Animated Aurora Screensaver |
+| :---: | :---: |
+| <img src="site/screenshots/settings-power.png" alt="ZirvOS v1.5 Beta Power & Saver" width="100%"/> | <img src="site/screenshots/screensaver.png" alt="ZirvOS v1.5 Beta Aurora Screensaver" width="100%"/> |
+
+| Sound &amp; Audio Routing | Wi-Fi &amp; Bluetooth Settings |
+| :---: | :---: |
+| <img src="site/screenshots/settings-sound.png" alt="ZirvOS v1.5 Beta Sound Settings" width="100%"/> | <img src="site/screenshots/settings-wifi.png" alt="ZirvOS v1.5 Beta Wi-Fi Settings" width="100%"/> |
+
+| App Store (`v1.5 Beta`) | System Updates (`.zupd` OTA) |
+| :---: | :---: |
+| <img src="site/screenshots/app-store.png" alt="ZirvOS v1.5 Beta App Store" width="100%"/> | <img src="site/screenshots/system-updates.png" alt="ZirvOS v1.5 Beta System Updates" width="100%"/> |
+
+| ZirvOffice Suite | ZirvWeb Browser |
+| :---: | :---: |
+| <img src="site/screenshots/zirv-office.png" alt="ZirvOS v1.5 Beta ZirvOffice" width="100%"/> | <img src="site/screenshots/zirv-web.png" alt="ZirvOS v1.5 Beta ZirvWeb Browser" width="100%"/> |
+
+| Files &amp; Saved Copies | Task Manager |
+| :---: | :---: |
+| <img src="docs/screenshots/desktop-zirvfs-health.png" alt="ZirvOS v1.5 Beta Files" width="100%"/> | <img src="docs/screenshots/desktop-taskmgr-audio.png" alt="ZirvOS v1.5 Beta Task Manager" width="100%"/> |
+
+| Games Hub (8 Titles) | Neon Velocity 3D (`Zirv3D v2.0`) |
+| :---: | :---: |
+| <img src="site/screenshots/games-hub.png" alt="ZirvOS v1.5 Beta Games Hub" width="100%"/> | <img src="docs/screenshots/desktop-zirv3d-velocity.png" alt="ZirvOS v1.5 Beta Neon Velocity 3D" width="100%"/> |
+
+| Theft Run 3D (`Zirv3D v2.0`) | About ZirvOS `v1.5 Beta` |
+| :---: | :---: |
+| <img src="docs/screenshots/desktop-zirv3d-theft.png" alt="ZirvOS v1.5 Beta Theft Run 3D" width="100%"/> | <img src="site/screenshots/settings-about.png" alt="ZirvOS v1.5 Beta About" width="100%"/> |
+
+</details>
+
+---
+
 ## Architecture & Data Flow
 
 <p align="center">
@@ -60,7 +109,7 @@ flowchart LR
 | [`crates/zirv-flux`](crates/zirv-flux) | `lib` | Ring-3 Crystal Glass compositor, `/etc/ui/theme.conf` style engine, 9 procedural &amp; HD scenic wallpapers, dynamic cursors |
 | [`crates/zirv-sdk`](crates/zirv-sdk) | `lib` | Centralized declarative `#![no_std]` app SDK (`Ui::hit_test` / `Ui::render` single-source layout &amp; semantic intents) |
 | [`crates/zirv-3d`](crates/zirv-3d) | `lib` | Zirv3D v2.0 SSE2 PBR, 16×16 Hi-Z, procedural mipmap atlas, HDR Bloom &amp; Auto-DRS |
-| [`crates/zirv-ui`](crates/zirv-ui) | `ZIRVUI.ELF` | Default desktop environment, live-resizing window manager, 12 built-in everyday apps &amp; 8-title game library |
+| [`crates/zirv-ui`](crates/zirv-ui) | `ZIRVUI.ELF` | Default desktop environment, live-resizing window manager, 17 built-in everyday apps &amp; 8-title game library |
 
 </details>
 
@@ -99,7 +148,7 @@ Select any subsystem below to inspect its technical specifications.
 - **Universal Keyboard `Tab` Navigation &amp; System-Wide Clipboard Manager:** Full keyboard-only desktop operation with luminous 2px focus rings (`Tab` / `Shift+Tab` / `Enter` across Desktop icons, Start Menu, and every **ZirvSDK** app); system-wide `Ctrl+C`, `Ctrl+X`, `Ctrl+V`, and `Ctrl+A` across **Notes**, **Terminal**, **Calculator**, and **Unit Converter**, plus a floating 8-slot Crystal Glass **Clipboard Manager** popup (`Alt+V` or `Ctrl+Shift+V`).
 - **Pure-Black Boot Splash &amp; Dual-Orbital Buffer Progress Circle:** Seamless pitch-black `#000000` early-kernel and Ring-3 handoff featuring the sculpted geometric **ZirvOS Tri-Facet Crystal Core** emblem and signature dual-orbital buffer circle.
 - **9 Curated Procedural Wallpapers (Light &amp; Dark Adaptive):** Includes 4 crisp **native-HD scenic natural landscapes** (**Pine Forest**, **River Valley**, **Lush Meadow**, **Alpine Lake** with true mirrored reflections) alongside **Crystal Prism**, **Aurora Veil**, **Sunset Horizon**, **Amethyst Silk**, and **Obsidian Wave** — switchable live via **Settings → Personalize** or `Alt+W`.
-- **12 Everyday Apps &amp; 8-Title Game Library:** **Files**, **Security**, **Settings**, **Task Manager**, **Notes**, **Calculator**, **Clock &amp; Stopwatch**, **Calendar**, **Unit Converter**, **Paint Studio**, **Terminal**, and **Games** (*Neon Velocity 3D*, *Theft Run 3D*, *Neon Snake*, *Brick Breaker*, *Prism Blocks*, *Crystal 2048*, *Cyber Pong*, *Mine Sweeper*).
+- **17 Everyday Apps &amp; 8-Title Game Library:** **ZirvWeb**, **ZirvOffice**, **App Store**, **Updates**, **Install OS**, **Files**, **Security**, **Settings**, **Task Manager**, **Notes**, **Calculator**, **Clock &amp; Stopwatch**, **Calendar**, **Unit Converter**, **Paint Studio**, **Terminal**, and **Games** (*Neon Velocity 3D*, *Theft Run 3D*, *Neon Snake*, *Brick Breaker*, *Prism Blocks*, *Crystal 2048*, *Cyber Pong*, *Mine Sweeper*).
 
 </details>
 

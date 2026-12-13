@@ -7,14 +7,14 @@
  * rendered documentation manual on the ZirvOS website.
  *
  * Supported tokens (usable in any HTML text, attribute, doc, or JS string):
- *   {{VER}}    -> short version       (e.g. "v1.0")
+ *   {{VER}}    -> short version       (e.g. "v1.5")
  *   {{STAGE}}  -> orange badge label  (e.g. "Beta", or "" for final stable GA)
- *   {{FULL}}   -> version + stage     (e.g. "v1.0 Beta")
- *   {{TAG}}    -> Git / Release tag   (e.g. "v1.0-beta")
- *   {{KERNEL}} -> kernel version tag  (e.g. "v1.0-beta")
- *   {{ISO}}    -> bootable ISO name   (e.g. "zirvos-v1.0-beta.iso")
- *   {{IMG}}    -> UEFI disk img name  (e.g. "zirvos-v1.0-beta-uefi.img")
- *   {{LEGACY}} -> previous line range (e.g. "v0.7.x – v0.9.x")
+ *   {{FULL}}   -> version + stage     (e.g. "v1.5 Beta")
+ *   {{TAG}}    -> Git / Release tag   (e.g. "v1.5-beta")
+ *   {{KERNEL}} -> kernel version tag  (e.g. "v1.5-beta")
+ *   {{ISO}}    -> bootable ISO name   (e.g. "zirvos-v1.5-beta.iso")
+ *   {{IMG}}    -> UEFI disk img name  (e.g. "zirvos-v1.5-beta-uefi.img")
+ *   {{LEGACY}} -> previous line range (e.g. "v0.7.x – v1.4")
  *
  * Also supports declarative elements: <span data-ver="full"></span>
  * Pure static JS — zero build step, works directly on GitHub Pages & offline.

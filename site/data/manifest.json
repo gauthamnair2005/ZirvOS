@@ -1,9 +1,9 @@
 {
     "version":  "v1.5-beta",
-    "commit":  "945ba31",
+    "commit":  "08974f8",
     "profile":  "release",
     "rustc":  "rustc 1.100.0 (0ef1bc386 2026-11-09)",
-    "built_at_utc":  "2026-12-13T13:44:04Z",
+    "built_at_utc":  "2026-12-13T13:59:49Z",
     "binaries":  {
                      "BOOTX64.EFI":  11776,
                      "ZIRVIUM.ELF":  1246336,
@@ -26,7 +26,7 @@
                                 ],
                      "crate_count":  9,
                      "rs_files":  146,
-                     "loc":  90069,
+                     "loc":  90127,
                      "external_crates":  0,
                      "icon_count":  15
                  }

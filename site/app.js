@@ -69,7 +69,7 @@
       {
         src: "screenshots/desktop.png",
         title: "Modern Metro Mica & Acrylic Desktop",
-        desc: "Smooth anti-aliased Mica & Acrylic surfaces over the default Pine Forest landscape, instant search across 17 built-in apps, light & dark modes, and 9 scenic wallpapers.",
+        desc: "Smooth rounded Mica & Acrylic surfaces over the default Pine Forest landscape, instant search across 17 built-in apps, light & dark modes, and 9 scenic wallpapers.",
       },
       {
         src: "screenshots/lock-screen.png",
@@ -77,24 +77,79 @@
         desc: "Live Pine Forest backdrop with smooth hero clock, live Wi-Fi & battery status strip, circular user avatars, password reveal toggle, and quick Sleep, Restart, and Shut down controls.",
       },
       {
+        src: "screenshots/bootsplash.png",
+        title: "Smooth Anti-Aliased Boot Splash",
+        desc: "Clean pure-black startup screen with ZirvOS's geometric crystal emblem and smooth orbital loading animation from power-on to desktop.",
+      },
+      {
         src: "screenshots/settings-personalize.png",
         title: "Personalize & Native UI Scaling",
         desc: "Scale text and controls smoothly from 100% to 140% without changing your display resolution, pick scenic wallpapers, accents, fonts, and cursor styles live.",
       },
       {
-        src: "screenshots/games-hub.png",
-        title: "ZirvOS Games Hub",
-        desc: "Browse 8 built-in 3D Action, Arcade, and Puzzle games with category filters, live best scores, quick-launch hotkeys, and always-on smooth edge anti-aliasing.",
+        src: "screenshots/settings-display.png",
+        title: "Display, Brightness & Always-On Smoothness",
+        desc: "Pick screen resolutions and refresh rates, slide screen brightness smoothly, blank the screen in one click, and enjoy always-on smooth graphics.",
+      },
+      {
+        src: "screenshots/settings-sound.png",
+        title: "Sound & Audio Output",
+        desc: "Smooth master volume slider, quick mute and chime test, and simple switching between built-in speakers, wireless earphones, and dual audio sharing.",
       },
       {
         src: "screenshots/settings-power.png",
         title: "Power, Battery & Screen Saver",
-        desc: "Automatic laptop & desktop detection, live battery percentage with pulsing red low-battery warning light, hardware screen blanking, and animated Aurora, Starfield, Clock & Matrix screensavers.",
+        desc: "Automatic laptop & desktop detection, live battery percentage with pulsing red low-battery warning light, screen blanking timers, and built-in animated screensavers.",
+      },
+      {
+        src: "screenshots/screensaver.png",
+        title: "Animated Aurora Screensaver",
+        desc: "Flowing northern-lights ribbons and a clean live clock protect your screen while idle — choose Aurora, Starfield, Clock, or Matrix.",
+      },
+      {
+        src: "screenshots/settings-wifi.png",
+        title: "Simple Wi-Fi Settings",
+        desc: "Turn Wi-Fi on or off, scan nearby networks in a scrollable list, show or hide passwords, and connect cleanly in seconds.",
+      },
+      {
+        src: "screenshots/settings-bluetooth.png",
+        title: "Bluetooth & Wireless Audio",
+        desc: "Discover nearby wireless headphones, speakers, mice, and keyboards by friendly device name and stream or share audio effortlessly.",
+      },
+      {
+        src: "screenshots/app-store.png",
+        title: "ZirvOS App Store",
+        desc: "Explore featured releases with colorful vibes, live previews, and one-click installs across Office, Internet, Creative, and Gaming categories.",
+      },
+      {
+        src: "screenshots/system-updates.png",
+        title: "System Updates ({{FULL}})",
+        desc: "Stay up to date across Stable, Beta, and Nightly channels with verified downloads that work on both installed computers and Live USB sessions.",
+      },
+      {
+        src: "screenshots/zirv-office.png",
+        title: "ZirvOffice Suite",
+        desc: "Draft documents in ZirvWrite, crunch numbers in ZirvSheets, and build decks in ZirvSlides — ready immediately with zero extra downloads.",
+      },
+      {
+        src: "screenshots/zirv-web.png",
+        title: "ZirvWeb Browser",
+        desc: "Browse websites securely right out of the box with quick bookmarks, clean tabs, and crisp page rendering.",
+      },
+      {
+        src: "screenshots/games-hub.png",
+        title: "ZirvOS Games Hub",
+        desc: "Browse 8 built-in 3D Action, Arcade, and Puzzle games with category filters, live best scores, quick-launch hotkeys, and smooth anti-aliased visuals.",
       },
       {
         src: "screenshots/crystal-glass.png",
         title: "Crystal Glass Theme",
         desc: "Switch between Modern Metro and the separate translucent Crystal Glass theme with a single click — every built-in app adapts automatically.",
+      },
+      {
+        src: "screenshots/settings-about.png",
+        title: "About ZirvOS {{FULL}}",
+        desc: "See your computer summary, display scaling, connected drives, network status, and ZirvOS {{FULL}} version at a glance.",
       },
     ];
 

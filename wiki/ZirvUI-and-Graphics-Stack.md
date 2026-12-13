@@ -29,16 +29,21 @@ Both the early kernel splash (`crates/zirvos-kernel/src/drivers/splash.rs`) and 
 
 | App | Shortcut | Capabilities |
 | :--- | :---: | :--- |
+| **ZirvWeb Browser** | Start Menu | Native HTML5/CSS/ZirvJS web browser with TLS 1.3 and tabs |
+| **ZirvOffice Suite** | Start Menu | Built-in **Write**, **Sheets**, and **Slides** productivity suite |
+| **App Store** | Start Menu | Animated GitHub-backed `.zapp` package catalog &amp; one-click installs |
+| **System Updates** | Start Menu | Stable / Beta / Nightly `.zupd` GitHub OTA &amp; LiveCD RAM updates |
+| **Install OS** | Start Menu | Guided LiveCD installer to format &amp; install ZirvOS onto SATA/NVMe disks |
 | **Files** | `Alt + F` | Clean 2-tab personal file manager (*My Files* &amp; *Saved Copies*) with live preview, save copy &amp; one-click restore |
 | **Security** | `Alt + S` | Everyday safety status dashboard (*System Protection*, *Safe Storage*, *Safe Startup*) + **Run Safety Check** |
-| **Settings** | `Alt + E` | *Personalize* (Light/Dark, 3×3 9-wallpaper visual gallery, 6 accents, Crystal Glass, Reload Theme), *Display*, *Sound*, *Network*, *Devices*, *About* |
+| **Settings** | `Alt + E` | *Personalize* (Modern Metro &amp; Crystal Glass, Light/Dark, 100%–140% UI scaling, 9 wallpapers, accents, fonts, cursors), *Display* (brightness slider, always-on AA), *Sound* (volume slider), *Power &amp; Saver* (ACPI battery &amp; screensavers), *Wi-Fi*, *Bluetooth*, *Network*, *Devices*, *Users &amp; System*, *About* |
 | **Task Manager** | `Alt + M` | Unified ZirvSDK *Apps* (close open apps cleanly), *Performance* (live CPU/RAM/Network sparklines), and *Devices* |
 | **Paint Studio** | `Alt + P` | Interactive drawing canvas with brush sizes, palette swatches &amp; clear action |
 | **Calendar** | `Alt + C` | Interactive RTC-synced month calendar with today highlight &amp; month navigation |
 | **Unit Converter** | `Alt + U` | Instant Temperature, Length, Weight, and Data size conversions |
 | **Notes / Calculator / Clock** | — | Persistent saved notes, desktop calculator, live wall clock &amp; stopwatch |
 | **Terminal** | `Alt + T` | Full embedded **ZirvShell** with native kernel pipes and command history |
-| **Games Library** | `Alt + G` | 8 built-in titles: *Neon Velocity 3D*, *Theft Run 3D*, *Neon Snake*, *Brick Breaker*, *Prism Blocks*, *Crystal 2048*, *Cyber Pong*, *Mine Sweeper* |
+| **Games Hub** | `Alt + G` | Redesigned 8-title console hub: *Neon Velocity 3D*, *Theft Run 3D*, *Neon Snake*, *Brick Breaker*, *Prism Blocks*, *Crystal 2048*, *Cyber Pong*, *Mine Sweeper* |
 
 ---
 
