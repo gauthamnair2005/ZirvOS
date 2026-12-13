@@ -71,7 +71,7 @@ Because **ZirvFS v2.0** manages raw block devices, partition tables, formatting,
   - `ZirvFsVolume::normalize_path()` rejects `..` traversal components, backslashes, NUL bytes, empty paths, and lengths exceeding `MAX_FS_PATH`.
   - GPT parser validates `EFI PART` signature, header size, IEEE 802.3 CRC32 (`0xEDB88320`), entry count bounds, and non-overlapping LBA ranges against physical disk capacity.
 
-> **At-Rest Encryption (Active in v1.2 Beta):** CRC32C and SHA-256 verify integrity and tamper-evidence on every block, while volumes formatted with `mkfs.zirvfs ... --encrypt <pass>` activate pure-Rust RFC 8439 **ChaCha20-Poly1305 AEAD** with PBKDF2-HMAC-SHA256 key derivation.
+> **At-Rest Encryption (Active in v1.5 Beta):** CRC32C and SHA-256 verify integrity and tamper-evidence on every block, while volumes formatted with `mkfs.zirvfs ... --encrypt <pass>` activate pure-Rust RFC 8439 **ChaCha20-Poly1305 AEAD** with PBKDF2-HMAC-SHA256 key derivation.
 
 ---
 
@@ -85,7 +85,7 @@ Because **ZirvNet v1.0** (`crates/zirvos-kernel/src/zirvnet/`) parses untrusted 
 - **Fixed-Capacity Aging Tables:** The ARP neighbor table (32 slots, `Reachable → Stale` aging), DNS TTL cache (32 slots, TTL-bounded), and CIDR routing table use bounded static tables so packet floods cannot exhaust kernel heap memory.
 - **Subnet-Scoped ARP &amp; CIDR LPM Routing:** Only resolves on-link peers via ARP; off-subnet packets strictly traverse the longest-prefix-match gateway route.
 
-> **Transport Encryption Notice (`v1.2 Beta`):** Pure-Rust **TLS 1.3** (`X25519` + `HKDF-SHA256` + `ChaCha20-Poly1305`) powers ZirvWeb HTTPS and GitHub API checks; full X.509 CA trust-chain pinning is queued for post-Beta hardening, while plain `http`, DNS, DHCP, and ARP remain unencrypted.
+> **Transport Encryption Notice (`v1.5 Beta`):** Pure-Rust **TLS 1.3** (`X25519` + `HKDF-SHA256` + `ChaCha20-Poly1305`) powers ZirvWeb HTTPS and GitHub API checks; full X.509 CA trust-chain pinning is queued for post-Beta hardening, while plain `http`, DNS, DHCP, and ARP remain unencrypted.
 
 ---
 
@@ -129,9 +129,9 @@ Because **ZirvNet v1.0** (`crates/zirvos-kernel/src/zirvnet/`) parses untrusted 
 
 | Milestone | Target Subsystem | Status |
 | :--- | :--- | :---: |
-| `CR4.SMAP` (Supervisor Mode Access Prevention) + `STAC`/`CLAC` usercopy guards &amp; `CR4.UMIP` | `zirvos-kernel/src/arch` &amp; `syscall` | **Implemented (`v1.2 Beta`)** |
-| Pure-Rust RFC 8439 **ChaCha20-Poly1305 AEAD** + PBKDF2-HMAC-SHA256 &amp; WORM ACLs for ZirvFS v2.0 | `zirvos-kernel/src/zirvfs` | **Implemented (`v1.2 Beta`)** |
-| Sealed Read-Only ISO `rootfs.zirvfs` SHA-256 Merkle verification &amp; Ring-0 Audit Ring (`sec`) | `zirvos-boot`, `security.rs`, `zirvfs` | **Implemented (`v1.2 Beta`)** |
+| `CR4.SMAP` (Supervisor Mode Access Prevention) + `STAC`/`CLAC` usercopy guards &amp; `CR4.UMIP` | `zirvos-kernel/src/arch` &amp; `syscall` | **Implemented (`v1.5 Beta`)** |
+| Pure-Rust RFC 8439 **ChaCha20-Poly1305 AEAD** + PBKDF2-HMAC-SHA256 &amp; WORM ACLs for ZirvFS v2.0 | `zirvos-kernel/src/zirvfs` | **Implemented (`v1.5 Beta`)** |
+| Sealed Read-Only ISO `rootfs.zirvfs` SHA-256 Merkle verification &amp; Ring-0 Audit Ring (`sec`) | `zirvos-boot`, `security.rs`, `zirvfs` | **Implemented (`v1.5 Beta`)** |
 | Kernel ASLR (KASLR) &amp; Ring-3 PIE ASLR seeded from `RDRAND`/TSC entropy | `zirvos-boot` &amp; `sched/elf_loader` | Planned |
 | Pure-Rust TLS 1.3 (`X25519` + `ChaCha20-Poly1305` + `SHA-256`) &amp; DoH/DoT | `zirvos-kernel/src/zirvnet` | Planned |
 | Migrate AHCI, NIC, and HDA drivers to Ring-3 tasks via `Rights::HARDWARE` | `drivers/` &amp; `cap/` | Planned |

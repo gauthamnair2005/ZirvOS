@@ -1784,7 +1784,7 @@ impl Desktop {
             settings_tab: SettingsTab::Personalize,
             theme_mode: ThemeMode::Light,
             accent_idx: 0,
-            wallpaper_idx: 0,
+            wallpaper_idx: 1,
             font_style: FontStyle::UiSans,
             cursor_theme: CursorTheme::CrystalLight,
             pointer_speed_pct: 100,

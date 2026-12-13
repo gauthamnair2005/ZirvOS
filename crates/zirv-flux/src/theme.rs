@@ -298,7 +298,7 @@ impl UiStyleSpec {
             visual_style: VisualStyle::ModernMetro,
             default_mode: ThemeMode::Light,
             default_accent: 0,
-            default_wallpaper: 0,
+            default_wallpaper: 1,
             default_font: FontStyle::UiSans,
             default_cursor: CursorTheme::CrystalLight,
             ui_scale_pct: 100,

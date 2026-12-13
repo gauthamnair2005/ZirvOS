@@ -1,6 +1,6 @@
 # ZirvSDK & Centralized Dual-Theme UI Engine (Modern Metro + Crystal Glass)
 
-**ZirvOS `v1.2 Beta`** features a centralized, file-governed graphical design engine (**ZirvFlux**) paired with **ZirvSDK** (`crates/zirv-sdk`), a pure-Rust `#![no_std]` declarative content-only UI framework with **0 external crates**.
+**ZirvOS `v1.5 Beta`** features a centralized, file-governed graphical design engine (**ZirvFlux**) paired with **ZirvSDK** (`crates/zirv-sdk`), a pure-Rust `#![no_std]` declarative content-only UI framework with **0 external crates**.
 
 Applications supply **only content, data, and logic** — containing zero raw pixel drawing, zero theme conditionals, and zero `zirv_flux` compositor imports. **ZirvOS centrally draws and decorates every window, shell surface, and app widget**, automatically adapting all apps live between:
 - **Modern Metro (Default — Mica & Acrylic):** Smooth anti-aliased rounded corners (`r = 8..12px`), frosted Mica windows and translucent Acrylic shell surfaces (taskbar, Start Menu, audio flyout, toasts, dialogs), smooth interactive click+drag sliders (sound & brightness), scrollable Wi-Fi/Bluetooth lists with proportional scrollbars, and native resolution-preserving UI scaling (`100%`, `115%`, `125%`, `140%`).
@@ -24,7 +24,7 @@ Press **`Alt + R`** (or click **Settings → Personalize → Reload Theme**) to 
 | `ui.scale` | `100` | Resolution-preserving native UI scaling percentage (`100`, `115`, `125`, `140`) |
 | `ui.theme` | `light` | Default appearance mode (`light` or `dark`) |
 | `ui.accent` | `navy` | Default accent preset (`navy`, `slate`, `forest`, `teal`, `amber`, `burgundy`, or `0..5`) |
-| `ui.wallpaper` | `crystal` | Default wallpaper preset (`crystal`, `forest`, `river`, `meadow`, `alpine`, `aurora`, `sunset`, `amethyst`, `obsidian`, or `0..8`) |
+| `ui.wallpaper` | `forest` | Default wallpaper preset (`forest` / Pine Forest, `crystal`, `river`, `meadow`, `alpine`, `aurora`, `sunset`, `amethyst`, `obsidian`, or `0..8`) |
 | `ui.glass.strength` | `205` | Crystal Glass frosted backdrop diffusion intensity (`100..245`) |
 | `ui.spacing.sm` | `6` | Tight component gap in pixels (`4..14`) |
 | `ui.spacing.md` | `10` | Standard vertical and horizontal layout spacing (`6..20`) |

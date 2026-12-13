@@ -48,11 +48,11 @@ pub use syscall::{
 
 /// Single source of truth for the ZirvOS release version across all OS crates.
 /// Update these constants (plus `Cargo.toml` and `site/version.js`) to bump versions globally.
-pub const ZIRVOS_VERSION_SHORT: &str = "v1.2";
+pub const ZIRVOS_VERSION_SHORT: &str = "v1.5";
 pub const ZIRVOS_VERSION_STAGE: &str = "Beta";
-pub const ZIRVOS_VERSION_FULL: &str = "v1.2 Beta";
-pub const ZIRVOS_VERSION_TAG: &str = "v1.2-beta";
-pub const ZIRVOS_KERNEL_VERSION: &str = "1.2.0-beta";
+pub const ZIRVOS_VERSION_FULL: &str = "v1.5 Beta";
+pub const ZIRVOS_VERSION_TAG: &str = "v1.5-beta";
+pub const ZIRVOS_KERNEL_VERSION: &str = "1.5.0-beta";
 
 /// Standard 4 KiB page size on x86_64.
 pub const PAGE_SIZE: u64 = 4096;

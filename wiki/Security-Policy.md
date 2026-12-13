@@ -10,7 +10,7 @@ Security fixes land on `main` and are published automatically via GitHub Actions
 
 | Version | Status | Security Support |
 | :--- | :---: | :--- |
-| **`v1.2 Beta`** (current `main`) | :white_check_mark: Active | Full security patches, `CR4.SMAP`, RFC 8439 ChaCha20-Poly1305 AEAD, Sealed RO RootFS Merkle verify, centralized UI governance, CodeQL (`security-extended`), zero-crate audit |
+| **`v1.5 Beta`** (current `main`) | :white_check_mark: Active | Full security patches, `CR4.SMAP`, RFC 8439 ChaCha20-Poly1305 AEAD, Sealed RO RootFS Merkle verify, centralized UI governance, CodeQL (`security-extended`), zero-crate audit |
 | **`v0.7.x` – `v1.0-beta`** | :white_check_mark: Maintenance | Critical Ring-0, ZirvFS v2.0, and ZirvNet fixes backported via upgrade to latest `main` |
 | **`<= v0.6.x`** | :x: End of Life | Upgrade to the [latest release](https://github.com/gauthamnair2005/ZirvOS/releases/latest) |
 

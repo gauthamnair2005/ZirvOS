@@ -2,7 +2,7 @@
 # Pure PowerShell 5.1 / .NET — Zero external tools (no xorriso / mkisofs / python required!)
 param(
     [string]$ProfileDir = "release",
-    [string]$Tag = "v1.2-beta"
+    [string]$Tag = "v1.5-beta"
 )
 
 $ErrorActionPreference = "Stop"
@@ -692,7 +692,7 @@ ui.style = metro
 ui.scale = 100
 ui.theme = light
 ui.accent = navy
-ui.wallpaper = crystal
+ui.wallpaper = forest
 ui.font = sans
 ui.cursor = crystal
 ui.glass.strength = 205

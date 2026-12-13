@@ -320,9 +320,9 @@ def cmd_release_notes(args: argparse.Namespace) -> None:
 
 
 def render_telemetry_svg(manifest: dict[str, Any], metrics: dict[str, Any]) -> str:
-    raw_ver = str(manifest.get("version", "v1.2-beta"))
+    raw_ver = str(manifest.get("version", "v1.5-beta"))
     is_beta = "beta" in raw_ver.lower()
-    base_ver = html.escape(re.sub(r"[- ]?beta.*$", "", raw_ver, flags=re.I) or "v1.2")
+    base_ver = html.escape(re.sub(r"[- ]?beta.*$", "", raw_ver, flags=re.I) or "v1.5")
     ver_svg = (
         f'<text x="16" y="52" class="val" fill="#1D4ED8">{base_ver}</text>'
         f'<rect x="86" y="32" width="54" height="22" rx="6" fill="#EA580C"/>'
@@ -492,7 +492,7 @@ def cmd_sync_readme(args: argparse.Namespace) -> None:
     # Build live telemetry markdown block
     bins: dict[str, int] = manifest.get("binaries", {})
     total_bytes = int(manifest.get("total_bytes", sum(bins.values())))
-    ver_tag = manifest.get("version", "v1.2-beta")
+    ver_tag = manifest.get("version", "v1.5-beta")
     built_at = str(manifest.get("built_at_utc", ""))[:10]
     commit_sha = manifest.get("commit", "main")
 

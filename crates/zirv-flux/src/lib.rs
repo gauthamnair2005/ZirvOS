@@ -130,7 +130,7 @@ impl FluxCompositor {
             transparent_theme: enabled,
             theme_mode: ThemeMode::Light,
             accent_idx: 0,
-            wallpaper_idx: 0,
+            wallpaper_idx: 1,
             style: UiStyleSpec::default_metro(),
             vram_mib: gpu.vram_size / (1024 * 1024),
             fps_window_start_ns: sys::clock_monotonic(),

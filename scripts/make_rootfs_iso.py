@@ -389,7 +389,7 @@ def build_bootable_uefi_iso(esp_img: bytes, out_iso: Path) -> None:
 
 def main() -> None:
     profile = sys.argv[1] if len(sys.argv) > 1 else "release"
-    tag = sys.argv[2] if len(sys.argv) > 2 else "v1.2-beta"
+    tag = sys.argv[2] if len(sys.argv) > 2 else "v1.5-beta"
     repo = Path(__file__).resolve().parent.parent
     esp = repo / "build" / "esp"
     dist = repo / "build" / "dist"
@@ -428,9 +428,14 @@ def main() -> None:
     ui_theme_conf = (
         "# ZirvOS Centralized UI Design Language Governance (/etc/ui/theme.conf)\n"
         "# Governed by ZirvFlux + ZirvSDK: upgrading this file updates every OS & SDK app automatically.\n"
+        "# Supported visual styles: metro (Modern Metro default) | glass (Crystal Glass theme)\n"
+        "ui.style = metro\n"
+        "ui.scale = 100\n"
         "ui.theme = light\n"
         "ui.accent = navy\n"
-        "ui.wallpaper = crystal\n"
+        "ui.wallpaper = forest\n"
+        "ui.font = sans\n"
+        "ui.cursor = crystal\n"
         "ui.glass.strength = 205\n"
         "ui.spacing.sm = 6\n"
         "ui.spacing.md = 10\n"
