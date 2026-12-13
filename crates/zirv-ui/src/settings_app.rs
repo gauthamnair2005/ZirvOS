@@ -2,9 +2,9 @@
 
 use crate::apps::NetUiApp;
 use core::fmt::Write;
-use zirv_flux::font_ui_15;
 use zirv_sdk::{
-    ButtonKind, CursorTheme, FontStyle, IconId, Rect, ThemeMode, Tone, Ui, UiStyleSpec, WidgetId,
+    ButtonKind, CursorTheme, FontStyle, IconId, Rect, ThemeMode, Tone, Ui, UiStyleSpec,
+    VisualStyle, WidgetId,
 };
 use zirv_shell::{cstr_trim, sys, BufWriter};
 use zirvos_abi::{
@@ -48,6 +48,8 @@ pub const PTR_SPEED_OPTS: [u16; 5] = [50, 75, 100, 150, 200];
 pub const ID_NAV_BASE: usize = 0;          // 0..=8
 pub const ID_DARK_MODE: usize = 10;
 pub const ID_LIGHT_MODE: usize = 11;
+pub const ID_STYLE_METRO: usize = 12;
+pub const ID_STYLE_GLASS: usize = 13;
 pub const ID_ACCENT_BASE: usize = 20;      // 20..=25
 pub const ID_GLASS_TOGGLE: usize = 30;
 pub const ID_RELOAD_THEME: usize = 31;
@@ -687,19 +689,36 @@ pub fn view_settings(data: &SettingsViewData, ui: &mut Ui) {
 fn view_personalize(data: &SettingsViewData, ui: &mut Ui) {
     ui.page_header(
         "Personalize",
-        "Theme, wallpaper, accent, font, cursor, and Crystal Glass.",
+        "Visual style, theme mode, wallpaper, accent, font, and cursor.",
     );
 
     let is_dark = data.theme_mode == ThemeMode::Dark;
+    let is_metro = data.style.visual_style == VisualStyle::ModernMetro;
     let hw_ok = data.gpu.transparency_supported != 0;
-    let glass_on = hw_ok && data.gpu.transparency_enabled != 0;
-    ui.chip_grid(
-        &[
-            (WidgetId(ID_DARK_MODE), "Dark Theme", is_dark),
-            (WidgetId(ID_LIGHT_MODE), "Light Theme", !is_dark),
-        ],
-        2,
-        Tone::Accent,
+    let glass_on = !is_metro && hw_ok && data.gpu.transparency_enabled != 0;
+    ui.split_h(
+        56,
+        34,
+        |l| {
+            l.chip_grid(
+                &[
+                    (WidgetId(ID_STYLE_METRO), "Modern Metro", is_metro),
+                    (WidgetId(ID_STYLE_GLASS), "Crystal Glass", !is_metro),
+                ],
+                2,
+                Tone::Accent,
+            );
+        },
+        |r| {
+            r.chip_grid(
+                &[
+                    (WidgetId(ID_LIGHT_MODE), "Light", !is_dark),
+                    (WidgetId(ID_DARK_MODE), "Dark", is_dark),
+                ],
+                2,
+                Tone::Accent,
+            );
+        },
     );
     ui.split_h(
         68,
@@ -707,7 +726,13 @@ fn view_personalize(data: &SettingsViewData, ui: &mut Ui) {
         |l| {
             l.toggle_button(
                 WidgetId(ID_GLASS_TOGGLE),
-                if !hw_ok { "Crystal Glass (Unavailable)" } else { "Crystal Glass Transparency" },
+                if !hw_ok {
+                    "Crystal Glass Blur (Unavailable)"
+                } else if is_metro {
+                    "Enable Crystal Glass Theme"
+                } else {
+                    "Crystal Glass Transparency"
+                },
                 glass_on,
                 l.width(),
             );
@@ -1418,24 +1443,16 @@ fn view_about(data: &SettingsViewData, ui: &mut Ui) {
     ui.page_header("About This Computer", "Overview of your computer and ZirvOS.");
 
     ui.card_fill(|c| {
-        c.canvas(50, |comp, r| {
-            let pal = comp.palette();
-            comp.draw_zirvos_mark(r.x, r.y + 2, 44, pal.accent, false);
-            let mut tb = [0u8; 28];
-            let mut twb = BufWriter::new(&mut tb);
-            let _ = write!(twb, "ZirvOS {}", zirvos_abi::ZIRVOS_VERSION_SHORT);
-            let title = core::str::from_utf8(twb.as_bytes()).unwrap_or("ZirvOS");
-            let tw = font_ui_15().measure_str(title);
-            comp.draw_ui(r.x + 56, r.y + 6, title, pal.accent);
-            comp.draw_beta_badge(r.x + 56 + tw + 8, r.y + 4);
-            comp.draw_ui_clipped(
-                r.x + 56,
-                r.y + 26,
-                r.x + r.w,
-                "Crystal Glass Desktop  |  64-bit",
-                pal.text_muted,
-            );
-        });
+        let mut tb = [0u8; 28];
+        let mut twb = BufWriter::new(&mut tb);
+        let _ = write!(twb, "ZirvOS {}", zirvos_abi::ZIRVOS_VERSION_SHORT);
+        let mut sub_b = [0u8; 48];
+        let mut sub_w = BufWriter::new(&mut sub_b);
+        let _ = write!(sub_w, "{} Desktop  |  64-bit", data.style.visual_style.name());
+        c.os_brand_header(
+            core::str::from_utf8(twb.as_bytes()).unwrap_or("ZirvOS"),
+            core::str::from_utf8(sub_w.as_bytes()).unwrap_or("ZirvOS Desktop  |  64-bit"),
+        );
         c.divider();
 
         let mut b1 = [0u8; 64];
@@ -1469,12 +1486,17 @@ fn view_about(data: &SettingsViewData, ui: &mut Ui) {
             if connected { Tone::Positive } else { Tone::Muted },
         );
 
-        let mut ed_buf = [0u8; 48];
+        let mut ed_buf = [0u8; 56];
         let mut ed_w = BufWriter::new(&mut ed_buf);
-        let _ = write!(ed_w, "ZirvOS {}  |  Crystal Glass", zirvos_abi::ZIRVOS_VERSION_FULL);
+        let _ = write!(
+            ed_w,
+            "ZirvOS {}  |  {}",
+            zirvos_abi::ZIRVOS_VERSION_FULL,
+            data.style.visual_style.name(),
+        );
         c.key_value(
             "Edition:",
-            core::str::from_utf8(ed_w.as_bytes()).unwrap_or("ZirvOS  |  Crystal Glass"),
+            core::str::from_utf8(ed_w.as_bytes()).unwrap_or("ZirvOS"),
             Tone::Accent,
         );
     });

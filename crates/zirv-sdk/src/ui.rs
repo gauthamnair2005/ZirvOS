@@ -6,8 +6,8 @@
 //! rendering (`Ui::render`) using `UiStyleSpec` tokens loaded from `/etc/ui/theme.conf`.
 
 use zirv_flux::{
-    blend_rgb_fast, font_mono_14, font_ui_15, font_ui_28, FluxCompositor, IconId, ThemePalette,
-    UiStyleSpec, ACCENT_PRESETS, WALLPAPER_PRESETS,
+    blend_rgb_fast, font_mono_14, font_ui_15, font_ui_28, DirtyRect, FluxCompositor, IconId,
+    ThemePalette, UiStyleSpec, ACCENT_PRESETS, WALLPAPER_PRESETS,
 };
 
 /// Opaque interactive widget identifier returned on hover and click.
@@ -57,6 +57,38 @@ pub enum ButtonKind {
     Subtle,
     Positive,
     Danger,
+}
+
+/// Semantic rich document block kinds rendered by the OS UI engine (`Ui::document_view`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum DocBlockKind {
+    Heading1,
+    Heading2,
+    Paragraph,
+    Bullet,
+    Code,
+    JsConsole,
+    Link,
+    Rule,
+}
+
+/// Pure content-only document block descriptor (no pixel drawing in apps).
+#[derive(Clone, Copy)]
+pub struct DocBlock<'a> {
+    pub kind: DocBlockKind,
+    pub text: &'a str,
+    pub fg_rgb: Option<u32>,
+    pub bg_rgb: Option<u32>,
+}
+
+/// Lightweight celebratory particle descriptor passed by content apps into `Ui::preview_stage`.
+#[derive(Clone, Copy)]
+pub struct MediaConfetti {
+    pub x_fp: i32,
+    pub y_fp: i32,
+    pub life: u8,
+    pub color: u32,
+    pub size: i32,
 }
 
 enum UiBackend<'a> {
@@ -208,25 +240,28 @@ impl<'a> Ui<'a> {
             UiBackend::Render { ref mut comp, .. } => {
                 if self.focused == Some(id) {
                     let pal = comp.palette();
-                    // Crisp 2px luminous Crystal Glass keyboard focus ring
-                    comp.stroke_rounded_rect_r(
-                        rect.x - 2,
-                        rect.y - 2,
-                        rect.w + 4,
-                        rect.h + 4,
-                        8,
-                        pal.accent,
-                        245,
-                    );
-                    comp.stroke_rounded_rect_r(
-                        rect.x - 1,
-                        rect.y - 1,
-                        rect.w + 2,
-                        rect.h + 2,
-                        7,
-                        0xFFFFFF,
-                        175,
-                    );
+                    if comp.is_metro() {
+                        comp.stroke_rect_alpha(rect.x - 1, rect.y - 1, rect.w + 2, rect.h + 2, pal.accent, 255);
+                    } else {
+                        comp.stroke_rounded_rect_r(
+                            rect.x - 2,
+                            rect.y - 2,
+                            rect.w + 4,
+                            rect.h + 4,
+                            8,
+                            pal.accent,
+                            245,
+                        );
+                        comp.stroke_rounded_rect_r(
+                            rect.x - 1,
+                            rect.y - 1,
+                            rect.w + 2,
+                            rect.h + 2,
+                            7,
+                            0xFFFFFF,
+                            175,
+                        );
+                    }
                 }
             }
         }
@@ -490,23 +525,28 @@ impl<'a> Ui<'a> {
             total_h
         };
 
-        // Dedicated recessed frosted navigation rail container + crisp right hairline separator
+        // Dedicated navigation rail container + crisp separator (adapts to Modern Metro vs Crystal Glass)
         if let UiBackend::Render { ref mut comp, .. } = self.backend {
             let pal = comp.palette();
-            comp.fill_rounded_rect_r(
-                self.x,
-                self.y,
-                self.w,
-                rail_h,
-                9,
-                pal.sidebar_bg,
-                if comp.is_transparent() {
-                    if pal.is_light { 162 } else { 172 }
-                } else {
-                    255
-                },
-            );
-            comp.stroke_rounded_rect_r(self.x, self.y, self.w, rail_h, 9, pal.divider, 165);
+            if comp.is_metro() {
+                comp.fill_rect_alpha(self.x, self.y, self.w, rail_h, pal.sidebar_bg, 255);
+                comp.stroke_rect_alpha(self.x, self.y, self.w, rail_h, pal.divider, 255);
+            } else {
+                comp.fill_rounded_rect_r(
+                    self.x,
+                    self.y,
+                    self.w,
+                    rail_h,
+                    9,
+                    pal.sidebar_bg,
+                    if comp.is_transparent() {
+                        if pal.is_light { 162 } else { 172 }
+                    } else {
+                        255
+                    },
+                );
+                comp.stroke_rounded_rect_r(self.x, self.y, self.w, rail_h, 9, pal.divider, 165);
+            }
         }
 
         let inset = 6;
@@ -645,13 +685,22 @@ impl<'a> Ui<'a> {
         if let UiBackend::Render { ref mut comp, .. } = self.backend {
             let pal = comp.palette();
             let col = Self::resolve_tone(&pal, tone);
-            comp.draw_glass_card(rect.x, rect.y, rect.w, rect.h, pal.card_bg, col);
-            comp.fill_rounded_rect_r(rect.x + 14, rect.y + 16, 34, 34, 8, col, if pal.is_light { 34 } else { 60 });
-            comp.stroke_rounded_rect_r(rect.x + 14, rect.y + 16, 34, 34, 8, col, 185);
-            comp.fill_circle_aa(rect.x + 31, rect.y + 33, 7, col, 255);
-            comp.fill_circle_aa(rect.x + 31, rect.y + 33, 3, 0xFFFFFF, 235);
-            comp.draw_ui_clipped(rect.x + 60, rect.y + 14, rect.x + rect.w - 12, title, pal.text_primary);
-            comp.draw_ui_clipped(rect.x + 60, rect.y + 37, rect.x + rect.w - 12, detail, pal.text_muted);
+            if comp.is_metro() {
+                comp.draw_glass_card(rect.x, rect.y, rect.w, rect.h, pal.card_bg, pal.card_border);
+                comp.fill_rect_alpha(rect.x, rect.y, 4, rect.h, col, 255);
+                comp.fill_rect_alpha(rect.x + 16, rect.y + 16, 34, 34, col, if pal.is_light { 26 } else { 52 });
+                comp.fill_rect_alpha(rect.x + 28, rect.y + 28, 10, 10, col, 255);
+                comp.draw_ui_clipped(rect.x + 62, rect.y + 14, rect.x + rect.w - 12, title, pal.text_primary);
+                comp.draw_ui_clipped(rect.x + 62, rect.y + 37, rect.x + rect.w - 12, detail, pal.text_muted);
+            } else {
+                comp.draw_glass_card(rect.x, rect.y, rect.w, rect.h, pal.card_bg, col);
+                comp.fill_rounded_rect_r(rect.x + 14, rect.y + 16, 34, 34, 8, col, if pal.is_light { 34 } else { 60 });
+                comp.stroke_rounded_rect_r(rect.x + 14, rect.y + 16, 34, 34, 8, col, 185);
+                comp.fill_circle_aa(rect.x + 31, rect.y + 33, 7, col, 255);
+                comp.fill_circle_aa(rect.x + 31, rect.y + 33, 3, 0xFFFFFF, 235);
+                comp.draw_ui_clipped(rect.x + 60, rect.y + 14, rect.x + rect.w - 12, title, pal.text_primary);
+                comp.draw_ui_clipped(rect.x + 60, rect.y + 37, rect.x + rect.w - 12, detail, pal.text_muted);
+            }
         }
         self.y += h + self.style.spacing_md;
     }
@@ -662,10 +711,18 @@ impl<'a> Ui<'a> {
         if let UiBackend::Render { ref mut comp, .. } = self.backend {
             let pal = comp.palette();
             let col = Self::resolve_tone(&pal, tone);
-            comp.draw_glass_card(rect.x, rect.y, rect.w, rect.h, pal.card_bg, col);
-            comp.draw_icon_28(icon, rect.x + 14, rect.y + 18, col);
-            comp.draw_ui_clipped(rect.x + 54, rect.y + 14, rect.x + rect.w - 12, title, pal.text_primary);
-            comp.draw_ui_clipped(rect.x + 54, rect.y + 37, rect.x + rect.w - 12, detail, pal.text_muted);
+            if comp.is_metro() {
+                comp.draw_glass_card(rect.x, rect.y, rect.w, rect.h, pal.card_bg, pal.card_border);
+                comp.fill_rect_alpha(rect.x, rect.y, 4, rect.h, col, 255);
+                comp.draw_icon_28(icon, rect.x + 16, rect.y + 18, col);
+                comp.draw_ui_clipped(rect.x + 56, rect.y + 14, rect.x + rect.w - 12, title, pal.text_primary);
+                comp.draw_ui_clipped(rect.x + 56, rect.y + 37, rect.x + rect.w - 12, detail, pal.text_muted);
+            } else {
+                comp.draw_glass_card(rect.x, rect.y, rect.w, rect.h, pal.card_bg, col);
+                comp.draw_icon_28(icon, rect.x + 14, rect.y + 18, col);
+                comp.draw_ui_clipped(rect.x + 54, rect.y + 14, rect.x + rect.w - 12, title, pal.text_primary);
+                comp.draw_ui_clipped(rect.x + 54, rect.y + 37, rect.x + rect.w - 12, detail, pal.text_muted);
+            }
         }
         self.y += h + self.style.spacing_md;
     }
@@ -680,16 +737,24 @@ impl<'a> Ui<'a> {
         let rows = (items.len() + cols - 1) / cols;
         if let UiBackend::Render { ref mut comp, .. } = self.backend {
             let pal = comp.palette();
+            let metro = comp.is_metro();
             for (i, &(label, ok)) in items.iter().enumerate() {
                 let c = (i % cols) as i32;
                 let r = (i / cols) as i32;
                 let px = self.x + c * (pill_w + gap);
                 let py = self.y + r * (pill_h + gap);
                 let col = if ok { pal.positive } else { pal.caution };
-                comp.fill_rounded_rect_r(px, py, pill_w, pill_h, 6, col, if pal.is_light { 30 } else { 52 });
-                comp.stroke_rounded_rect_r(px, py, pill_w, pill_h, 6, col, 168);
-                comp.fill_circle_aa(px + 13, py + pill_h / 2, 4, col, 255);
-                comp.draw_ui_clipped(px + 24, py + 7, px + pill_w - 6, label, pal.text_primary);
+                if metro {
+                    comp.fill_rect_alpha(px, py, pill_w, pill_h, col, if pal.is_light { 22 } else { 44 });
+                    comp.stroke_rect_alpha(px, py, pill_w, pill_h, col, 210);
+                    comp.fill_rect_alpha(px, py, 3, pill_h, col, 255);
+                    comp.draw_ui_clipped(px + 12, py + 7, px + pill_w - 6, label, pal.text_primary);
+                } else {
+                    comp.fill_rounded_rect_r(px, py, pill_w, pill_h, 6, col, if pal.is_light { 30 } else { 52 });
+                    comp.stroke_rounded_rect_r(px, py, pill_w, pill_h, 6, col, 168);
+                    comp.fill_circle_aa(px + 13, py + pill_h / 2, 4, col, 255);
+                    comp.draw_ui_clipped(px + 24, py + 7, px + pill_w - 6, label, pal.text_primary);
+                }
             }
         }
         self.y += (rows as i32) * (pill_h + gap);
@@ -771,22 +836,34 @@ impl<'a> Ui<'a> {
             let pal = comp.palette();
             let hov = hovered == Some(id);
             let row_fill = if hov {
-                if pal.is_light { 0xFFFFFF } else { 0x222E40 }
+                if pal.is_light { 0xFFFFFF } else { 0x222A38 }
             } else if pal.is_light {
-                0xF8FAFC
+                0xFFFFFF
             } else {
-                0x1A2332
+                pal.card_bg
             };
-            comp.fill_rounded_rect_r(rect.x, rect.y, rect.w, rect.h, 8, row_fill, if hov { 220 } else { 165 });
-            comp.stroke_rounded_rect_r(
-                rect.x,
-                rect.y,
-                rect.w,
-                rect.h,
-                8,
-                if hov { pal.accent } else { pal.card_border },
-                if hov { 185 } else { 150 },
-            );
+            if comp.is_metro() {
+                comp.fill_rect_alpha(rect.x, rect.y, rect.w, rect.h, row_fill, 255);
+                comp.stroke_rect_alpha(
+                    rect.x,
+                    rect.y,
+                    rect.w,
+                    rect.h,
+                    if hov { pal.accent } else { pal.card_border },
+                    255,
+                );
+            } else {
+                comp.fill_rounded_rect_r(rect.x, rect.y, rect.w, rect.h, 8, row_fill, if hov { 220 } else { 165 });
+                comp.stroke_rounded_rect_r(
+                    rect.x,
+                    rect.y,
+                    rect.w,
+                    rect.h,
+                    8,
+                    if hov { pal.accent } else { pal.card_border },
+                    if hov { 185 } else { 150 },
+                );
+            }
             let sw_w = 42;
             let sw_h = 22;
             let sw_x = rect.x + rect.w - sw_w - 10;
@@ -898,24 +975,43 @@ impl<'a> Ui<'a> {
                 let col = if pal.is_light { preset.light_accent } else { preset.dark_accent };
                 let active = i == selected_idx;
                 let hov = hovered == Some(id);
-                let rad = (rect.h / 2).clamp(8, 15);
-                if active {
-                    comp.fill_rounded_rect_r(rect.x, rect.y, rect.w, rect.h, rad, col, if pal.is_light { 34 } else { 56 });
-                    comp.stroke_rounded_rect_r(rect.x, rect.y, rect.w, rect.h, rad, col, 240);
-                } else {
-                    let fill = if hov {
-                        if pal.is_light { 0xFFFFFF } else { 0x253247 }
-                    } else if pal.is_light {
-                        0xF8FAFC
+                if comp.is_metro() {
+                    if active {
+                        comp.fill_rect_alpha(rect.x, rect.y, rect.w, rect.h, col, if pal.is_light { 24 } else { 48 });
+                        comp.stroke_rect_alpha(rect.x, rect.y, rect.w, rect.h, col, 255);
+                        comp.fill_rect_alpha(rect.x, rect.y, 4, rect.h, col, 255);
                     } else {
-                        0x1B2434
-                    };
-                    comp.fill_rounded_rect_r(rect.x, rect.y, rect.w, rect.h, rad, fill, if hov { 215 } else { 155 });
-                    comp.stroke_rounded_rect_r(rect.x, rect.y, rect.w, rect.h, rad, if hov { col } else { pal.card_border }, 175);
-                }
-                comp.fill_circle_aa(rect.x + 16, rect.y + rect.h / 2, 7, col, 255);
-                if active {
-                    comp.fill_circle_aa(rect.x + 16, rect.y + rect.h / 2, 2, 0xFFFFFF, 255);
+                        let fill = if hov {
+                            if pal.is_light { 0xE6E9EF } else { 0x242A36 }
+                        } else if pal.is_light {
+                            0xFFFFFF
+                        } else {
+                            pal.card_bg
+                        };
+                        comp.fill_rect_alpha(rect.x, rect.y, rect.w, rect.h, fill, 255);
+                        comp.stroke_rect_alpha(rect.x, rect.y, rect.w, rect.h, if hov { col } else { pal.card_border }, 255);
+                    }
+                    comp.fill_rect_alpha(rect.x + 10, rect.y + (rect.h - 14) / 2, 14, 14, col, 255);
+                } else {
+                    let rad = (rect.h / 2).clamp(8, 15);
+                    if active {
+                        comp.fill_rounded_rect_r(rect.x, rect.y, rect.w, rect.h, rad, col, if pal.is_light { 34 } else { 56 });
+                        comp.stroke_rounded_rect_r(rect.x, rect.y, rect.w, rect.h, rad, col, 240);
+                    } else {
+                        let fill = if hov {
+                            if pal.is_light { 0xFFFFFF } else { 0x253247 }
+                        } else if pal.is_light {
+                            0xF8FAFC
+                        } else {
+                            0x1B2434
+                        };
+                        comp.fill_rounded_rect_r(rect.x, rect.y, rect.w, rect.h, rad, fill, if hov { 215 } else { 155 });
+                        comp.stroke_rounded_rect_r(rect.x, rect.y, rect.w, rect.h, rad, if hov { col } else { pal.card_border }, 175);
+                    }
+                    comp.fill_circle_aa(rect.x + 16, rect.y + rect.h / 2, 7, col, 255);
+                    if active {
+                        comp.fill_circle_aa(rect.x + 16, rect.y + rect.h / 2, 2, 0xFFFFFF, 255);
+                    }
                 }
                 comp.draw_ui_clipped(
                     rect.x + 30,
@@ -1077,30 +1173,45 @@ impl<'a> Ui<'a> {
         if let UiBackend::Render { ref mut comp, hovered } = self.backend {
             let pal = comp.palette();
             let hov = hovered == Some(id);
+            let metro = comp.is_metro();
             if selected {
-                comp.fill_rounded_rect_r(
-                    rect.x,
-                    rect.y,
-                    rect.w,
-                    rect.h,
-                    6,
-                    pal.accent,
-                    if pal.is_light { 30 } else { 52 },
-                );
-                // Crisp 3px left selection pip (calm modern list item, distinct from solid buttons)
-                comp.fill_rounded_rect_r(rect.x + 2, rect.y + 5, 3, (rect.h - 10).max(8), 2, pal.accent, 255);
+                if metro {
+                    comp.fill_rect_alpha(rect.x, rect.y, rect.w, rect.h, pal.accent, if pal.is_light { 24 } else { 48 });
+                    comp.fill_rect_alpha(rect.x, rect.y, 4, rect.h, pal.accent, 255);
+                } else {
+                    comp.fill_rounded_rect_r(
+                        rect.x,
+                        rect.y,
+                        rect.w,
+                        rect.h,
+                        6,
+                        pal.accent,
+                        if pal.is_light { 30 } else { 52 },
+                    );
+                    comp.fill_rounded_rect_r(rect.x + 2, rect.y + 5, 3, (rect.h - 10).max(8), 2, pal.accent, 255);
+                }
             } else if hov {
-                comp.fill_rounded_rect_r(
-                    rect.x,
-                    rect.y,
-                    rect.w,
-                    rect.h,
-                    6,
-                    if pal.is_light { 0x0F172A } else { 0xFFFFFF },
-                    if pal.is_light { 14 } else { 20 },
-                );
+                if metro {
+                    comp.fill_rect_alpha(
+                        rect.x,
+                        rect.y,
+                        rect.w,
+                        rect.h,
+                        if pal.is_light { 0x0F172A } else { 0xFFFFFF },
+                        if pal.is_light { 14 } else { 18 },
+                    );
+                } else {
+                    comp.fill_rounded_rect_r(
+                        rect.x,
+                        rect.y,
+                        rect.w,
+                        rect.h,
+                        6,
+                        if pal.is_light { 0x0F172A } else { 0xFFFFFF },
+                        if pal.is_light { 14 } else { 20 },
+                    );
+                }
             } else {
-                // Subtle bottom hairline separator between idle rows
                 comp.fill_rect_alpha(rect.x + 8, rect.y + rect.h, (rect.w - 16).max(0), 1, pal.divider, 90);
             }
             let badge_w = if right_badge.is_empty() {
@@ -1139,21 +1250,18 @@ impl<'a> Ui<'a> {
                 } else {
                     0x94A3B8
                 };
-                comp.fill_rounded_rect_r(
-                    px,
-                    py,
-                    pill_w,
-                    pill_h,
-                    10,
-                    pill_col,
-                    if is_connected_badge || selected {
-                        if pal.is_light { 28 } else { 52 }
-                    } else if pal.is_light {
-                        20
-                    } else {
-                        34
-                    },
-                );
+                let pill_a = if is_connected_badge || selected {
+                    if pal.is_light { 28 } else { 52 }
+                } else if pal.is_light {
+                    20
+                } else {
+                    34
+                };
+                if metro {
+                    comp.fill_rect_alpha(px, py, pill_w, pill_h, pill_col, pill_a);
+                } else {
+                    comp.fill_rounded_rect_r(px, py, pill_w, pill_h, 10, pill_col, pill_a);
+                }
                 let bfg = if is_connected_badge {
                     pal.positive
                 } else if selected {
@@ -1167,8 +1275,556 @@ impl<'a> Ui<'a> {
         self.y += rh;
     }
 
-    /// Allocate a custom drawing region inside the OS-governed layout (for Paint canvases,
-    /// charts, or game viewports) while keeping surrounding UI 100% centralized.
+    // -------------------------------------------------------------------------
+    // Content-Only Semantic Engine Widgets (Apps supply ONLY data & logic!)
+    // -------------------------------------------------------------------------
+
+    /// Semantic ZirvOS brand identity header (emblem + version + BETA badge + subtitle).
+    pub fn os_brand_header(&mut self, version_title: &str, subtitle: &str) {
+        let r = Rect::new(self.x, self.y, self.w, 50);
+        if let UiBackend::Render { ref mut comp, .. } = self.backend {
+            let pal = comp.palette();
+            comp.draw_zirvos_mark(r.x, r.y + 2, 44, pal.accent, false);
+            let tw = font_ui_15().measure_str(version_title);
+            comp.draw_ui(r.x + 56, r.y + 6, version_title, pal.accent);
+            comp.draw_beta_badge(r.x + 56 + tw + 8, r.y + 4);
+            comp.draw_ui_clipped(r.x + 56, r.y + 26, r.x + r.w, subtitle, pal.text_muted);
+        }
+        self.y += r.h + self.style.spacing_sm;
+    }
+
+    /// Multi-line text editor surface managed entirely by the OS UI engine.
+    pub fn text_editor(&mut self, height: i32, text: &str, focused: bool, selected_all: bool) {
+        let r = Rect::new(self.x, self.y, self.w, height.max(48));
+        if let UiBackend::Render { ref mut comp, .. } = self.backend {
+            let pal = comp.palette();
+            let f = font_ui_15();
+            let line_h = 22i32;
+            let max_x = r.x + r.w - 4;
+            let max_y = r.y + r.h - 18;
+            let mut cx = r.x;
+            let mut cy = r.y;
+
+            if selected_all && !text.is_empty() {
+                if comp.is_metro() {
+                    comp.fill_rect_alpha(r.x - 2, r.y - 2, r.w + 4, r.h + 4, pal.accent, 34);
+                } else {
+                    comp.fill_rounded_rect_r(r.x - 2, r.y - 2, r.w + 4, r.h + 4, 6, pal.accent, 36);
+                }
+            }
+            for b in text.bytes() {
+                if b == b'\n' {
+                    cx = r.x;
+                    cy += line_h;
+                    if cy > max_y {
+                        break;
+                    }
+                    continue;
+                }
+                let adv = f.advance(b);
+                if cx + adv > max_x {
+                    cx = r.x;
+                    cy += line_h;
+                    if cy > max_y {
+                        break;
+                    }
+                }
+                let ch = [b];
+                if let Ok(s) = core::str::from_utf8(&ch) {
+                    comp.draw_ui(cx, cy, s, pal.text_primary);
+                }
+                cx += adv;
+            }
+            if focused && cy <= max_y {
+                comp.fill_rect(cx + 1, cy + 2, 2, 16, pal.accent);
+            }
+        }
+        self.y += r.h + self.style.spacing_sm;
+    }
+
+    /// Real-time telemetry sparkline chart governed by the active OS visual style.
+    pub fn sparkline(&mut self, height: i32, samples: &[u8], tone: Tone) {
+        let r = Rect::new(self.x, self.y, self.w, height.max(36));
+        if let UiBackend::Render { ref mut comp, .. } = self.backend {
+            let pal = comp.palette();
+            let col = Self::resolve_tone(&pal, tone);
+            comp.draw_sparkline_graph(r.x, r.y, r.w, r.h, samples, col);
+        }
+        self.y += r.h + self.style.spacing_sm;
+    }
+
+    /// Evenly spaced centered column header strip (e.g., Calendar weekdays or tables).
+    pub fn column_headers(&mut self, labels: &[&str], accent_ends: bool) {
+        if labels.is_empty() {
+            return;
+        }
+        let r = Rect::new(self.x, self.y, self.w, 20);
+        if let UiBackend::Render { ref mut comp, .. } = self.backend {
+            let pal = comp.palette();
+            let cw = r.w / labels.len() as i32;
+            let last = labels.len() - 1;
+            for (i, &lbl) in labels.iter().enumerate() {
+                let ww = font_ui_15().measure_str(lbl);
+                let col = if accent_ends && (i == 0 || i == last) {
+                    pal.accent
+                } else {
+                    pal.text_muted
+                };
+                comp.draw_ui(r.x + (i as i32) * cw + (cw - ww) / 2, r.y, lbl, col);
+            }
+        }
+        self.y += r.h + self.style.spacing_sm;
+    }
+
+    /// Color palette swatch selector strip + right-aligned status text (adapts Metro vs Glass).
+    pub fn color_swatch_bar(&mut self, colors: &[u32], selected: Option<usize>, status: &str) -> Rect {
+        let r = Rect::new(self.x, self.y, self.w, 28);
+        if let UiBackend::Render { ref mut comp, .. } = self.backend {
+            let pal = comp.palette();
+            let metro = comp.is_metro();
+            for (i, &col) in colors.iter().enumerate() {
+                let sx = r.x + (i as i32) * 28;
+                let sy = r.y + 2;
+                let sel = selected == Some(i);
+                if metro {
+                    comp.fill_rect_alpha(sx, sy, 24, 24, col, 255);
+                } else {
+                    comp.fill_rounded_rect(sx, sy, 24, 24, col, 255);
+                    comp.fill_rect_alpha(sx + 2, sy + 2, 20, 9, 0xFFFFFF, 68);
+                }
+                comp.stroke_rect_alpha(sx, sy, 24, 24, if sel { pal.accent } else { pal.card_border }, if sel { 255 } else { 190 });
+                if sel {
+                    comp.stroke_rect_alpha(sx - 1, sy - 1, 26, 26, pal.accent, 235);
+                }
+            }
+            if !status.is_empty() {
+                let sw_txt = font_ui_15().measure_str(status);
+                comp.draw_ui_clipped(r.x + r.w - sw_txt - 2, r.y + 6, r.x + r.w, status, pal.text_muted);
+            }
+        }
+        self.y += r.h + self.style.spacing_sm;
+        r
+    }
+
+    /// Pixel bitmap drawing stage centered inside OS-styled border chrome (for Paint apps).
+    pub fn pixel_grid(&mut self, height: i32, grid_w: usize, grid_h: usize, pixels: &[u32]) -> Rect {
+        let r = Rect::new(self.x, self.y, self.w, height.max(64));
+        if let UiBackend::Render { ref mut comp, .. } = self.backend {
+            let pal = comp.palette();
+            let scale = ((r.w - 8) / grid_w.max(1) as i32)
+                .min((r.h - 8) / grid_h.max(1) as i32)
+                .clamp(2, 5);
+            let cw = grid_w as i32 * scale;
+            let ch = grid_h as i32 * scale;
+            let cx = r.x + (r.w - cw) / 2;
+            let cy = r.y + (r.h - ch).max(0) / 2;
+            if comp.is_metro() {
+                comp.fill_rect_alpha(cx - 3, cy - 3, cw + 6, ch + 6, pal.card_border, 255);
+            } else {
+                comp.fill_rounded_rect(cx - 3, cy - 3, cw + 6, ch + 6, pal.card_border, 220);
+            }
+            for py in 0..grid_h {
+                let sy = cy + py as i32 * scale;
+                let row = py * grid_w;
+                if row + grid_w > pixels.len() {
+                    break;
+                }
+                for px in 0..grid_w {
+                    comp.fill_rect(cx + px as i32 * scale, sy, scale, scale, pixels[row + px]);
+                }
+            }
+            comp.stroke_rect_alpha(cx - 1, cy - 1, cw + 2, ch + 2, pal.accent, 180);
+        }
+        self.y += r.h + self.style.spacing_sm;
+        r
+    }
+
+    /// Semantic presentation slide preview canvas (adapts cleanly to Modern Metro vs Crystal Glass).
+    #[allow(clippy::too_many_arguments)]
+    pub fn slide_stage(
+        &mut self,
+        height: i32,
+        title: &str,
+        body: &str,
+        slide_no: &str,
+        footer_hint: &str,
+        theme_rgb: u32,
+        presenting: bool,
+    ) {
+        let r = Rect::new(self.x, self.y, self.w, height.max(120));
+        if let UiBackend::Render { ref mut comp, .. } = self.backend {
+            let metro = comp.is_metro();
+            if metro {
+                comp.fill_rect_alpha(r.x, r.y, r.w, r.h, 0x111722, 255);
+                comp.fill_rect_alpha(r.x, r.y, r.w, 6, theme_rgb, 255);
+                comp.stroke_rect_alpha(r.x, r.y, r.w, r.h, theme_rgb, 235);
+            } else {
+                comp.fill_gradient_v(r.x, r.y, r.w, r.h, 0x0B1528, 0x162642);
+                comp.fill_rounded_rect_r(r.x, r.y, r.w, 8, 2, theme_rgb, 255);
+                comp.stroke_rounded_rect_r(r.x, r.y, r.w, r.h, 8, theme_rgb, 185);
+            }
+            comp.draw_zirvos_mark(r.x + r.w - 48, r.y + 18, 30, theme_rgb, false);
+
+            let tw = font_ui_28().measure_str(title);
+            let tx = if presenting { r.x + (r.w - tw) / 2 } else { r.x + 28 };
+            comp.draw_heading(tx.max(r.x + 18), r.y + 24, title, 0xF8FAFC);
+            comp.fill_rect_alpha(r.x + 28, r.y + 66, (r.w - 56).max(40), 2, theme_rgb, 220);
+
+            let mut cy = r.y + 84;
+            for line in body.lines() {
+                if cy + 22 > r.y + r.h - 26 {
+                    break;
+                }
+                comp.draw_ui_clipped(r.x + 32, cy, r.x + r.w - 24, line, 0xE2E8F0);
+                cy += 24;
+            }
+            let nw = font_ui_15().measure_str(slide_no);
+            comp.draw_ui(r.x + r.w - nw - 16, r.y + r.h - 24, slide_no, 0x94A3B8);
+            comp.draw_ui(r.x + 18, r.y + r.h - 24, footer_hint, 0x94A3B8);
+        }
+        self.y += r.h + self.style.spacing_sm;
+    }
+
+    /// Semantic rich document viewport (used by ZirvWeb Browser and help viewers).
+    pub fn document_view(&mut self, height: i32, page_title: &str, blocks: &[DocBlock<'_>], scroll: usize) {
+        let r = Rect::new(self.x, self.y, self.w, height.max(120));
+        if let UiBackend::Render { ref mut comp, .. } = self.backend {
+            let pal = comp.palette();
+            let metro = comp.is_metro();
+            let page_bg = if pal.is_light { 0xFFFFFF } else { 0x0E1625 };
+            let page_fg = if pal.is_light { 0x0F172A } else { 0xE2E8F0 };
+            if metro {
+                comp.fill_rect_alpha(r.x, r.y, r.w, r.h, page_bg, 255);
+                comp.stroke_rect_alpha(r.x, r.y, r.w, r.h, pal.card_border, 255);
+                comp.fill_rect_alpha(r.x + 1, r.y + 1, r.w - 2, 24, pal.sidebar_bg, 255);
+                comp.fill_rect_alpha(r.x + 1, r.y + 25, r.w - 2, 1, pal.divider, 255);
+            } else {
+                comp.fill_rounded_rect_r(r.x, r.y, r.w, r.h, 8, page_bg, 248);
+                comp.stroke_rounded_rect_r(r.x, r.y, r.w, r.h, 8, pal.card_border, 190);
+                comp.fill_rounded_rect_r(r.x + 2, r.y + 2, r.w - 4, 24, 6, pal.sidebar_bg, 235);
+            }
+            comp.draw_ui_clipped(r.x + 12, r.y + 5, r.x + r.w - 12, page_title, pal.text_secondary);
+
+            let mut cy = r.y + 36;
+            for b in blocks.iter().skip(scroll) {
+                if cy + 20 > r.y + r.h - 8 {
+                    break;
+                }
+                match b.kind {
+                    DocBlockKind::Heading1 => {
+                        let col = b.fg_rgb.unwrap_or(pal.accent);
+                        comp.draw_heading(r.x + 16, cy, b.text, col);
+                        cy += 34;
+                    }
+                    DocBlockKind::Heading2 => {
+                        let col = b.fg_rgb.unwrap_or(pal.accent);
+                        comp.draw_ui_clipped(r.x + 16, cy, r.x + r.w - 16, b.text, col);
+                        comp.fill_rect_alpha(r.x + 16, cy + 18, font_ui_15().measure_str(b.text).min(r.w - 32), 1, col, 130);
+                        cy += 24;
+                    }
+                    DocBlockKind::Bullet => {
+                        let col = b.fg_rgb.unwrap_or(page_fg);
+                        if metro {
+                            comp.fill_rect_alpha(r.x + 21, cy + 6, 5, 5, pal.accent, 255);
+                        } else {
+                            comp.fill_circle_aa(r.x + 24, cy + 8, 3, pal.accent, 230);
+                        }
+                        comp.draw_ui_clipped(r.x + 34, cy, r.x + r.w - 16, b.text, col);
+                        cy += 21;
+                    }
+                    DocBlockKind::Code | DocBlockKind::JsConsole => {
+                        let bg = b.bg_rgb.unwrap_or(0x0B1528);
+                        let fg = b.fg_rgb.unwrap_or(0x38BDF8);
+                        if metro {
+                            comp.fill_rect_alpha(r.x + 14, cy - 2, r.w - 28, 22, bg, 245);
+                        } else {
+                            comp.fill_rounded_rect_r(r.x + 14, cy - 2, r.w - 28, 22, 5, bg, 235);
+                        }
+                        comp.draw_mono(r.x + 22, cy + 2, r.x + r.w - 20, b.text, fg);
+                        cy += 26;
+                    }
+                    DocBlockKind::Link => {
+                        let col = b.fg_rgb.unwrap_or(0x2563EB);
+                        comp.draw_ui_clipped(r.x + 16, cy, r.x + r.w - 16, b.text, col);
+                        let lw = font_ui_15().measure_str(b.text).min(r.w - 32);
+                        comp.fill_rect_alpha(r.x + 16, cy + 16, lw, 1, col, 200);
+                        cy += 21;
+                    }
+                    DocBlockKind::Rule => {
+                        comp.fill_rect_alpha(r.x + 16, cy + 6, r.w - 32, 1, pal.divider, 180);
+                        cy += 14;
+                    }
+                    DocBlockKind::Paragraph => {
+                        if let Some(bg) = b.bg_rgb {
+                            if metro {
+                                comp.fill_rect_alpha(r.x + 14, cy - 2, r.w - 28, 22, bg, 185);
+                            } else {
+                                comp.fill_rounded_rect_r(r.x + 14, cy - 2, r.w - 28, 22, 5, bg, 180);
+                            }
+                        }
+                        let col = b.fg_rgb.unwrap_or(page_fg);
+                        comp.draw_ui_clipped(r.x + 16, cy, r.x + r.w - 16, b.text, col);
+                        cy += 21;
+                    }
+                }
+            }
+        }
+        self.y += r.h + self.style.spacing_sm;
+    }
+
+    /// Semantic animated hero spotlight banner (renders as a crisp Modern Metro Live Tile or
+    /// luminous rounded Crystal Glass showcase automatically).
+    #[allow(clippy::too_many_arguments)]
+    pub fn hero_spotlight(
+        &mut self,
+        height: i32,
+        icon: IconId,
+        badge: &str,
+        version: &str,
+        title: &str,
+        subtitle_mono: &str,
+        vibe: (u32, u32, u32, u32, u32),
+        app_colors: (u32, u32),
+        frame: u32,
+    ) {
+        let r = Rect::new(self.x, self.y, self.w, height.max(64));
+        if let UiBackend::Render { ref mut comp, .. } = self.backend {
+            let prev_clip = comp.clip_rect();
+            comp.set_clip(prev_clip.intersect(DirtyRect::new(r.x, r.y, r.w, r.h)));
+            let metro = comp.is_metro();
+            let pulse = ((sdk_sin64(frame / 2) + 100) * 60) / 200;
+            let top_c = blend_rgb_fast(vibe.0, app_colors.0, pulse as u32);
+            let bot_c = blend_rgb_fast(vibe.1, app_colors.1, (35 + pulse / 2) as u32);
+            comp.fill_gradient_v(r.x, r.y, r.w, r.h, top_c, bot_c);
+
+            let ox1 = r.x + r.w / 4 + (sdk_cos64(frame / 2) * (r.w / 5)) / 100;
+            let oy1 = r.y + r.h / 2 + (sdk_sin64(frame / 3) * 18) / 100;
+            comp.draw_radial_glow(ox1, oy1, 56, vibe.2, if metro { 75 } else { 120 });
+
+            let ox2 = r.x + (r.w * 3) / 4 + (sdk_sin64(frame / 2 + 20) * (r.w / 6)) / 100;
+            let oy2 = r.y + r.h / 2 + (sdk_cos64(frame / 2 + 12) * 18) / 100;
+            comp.draw_radial_glow(ox2, oy2, 62, vibe.3, if metro { 80 } else { 125 });
+
+            let eq_x0 = r.x + r.w - 118;
+            for b in 0..8i32 {
+                let bh = 10 + ((sdk_sin64(frame * 2 + (b as u32) * 9) + 100) * 20) / 100;
+                let bar_c = if b % 2 == 0 { vibe.3 } else { vibe.2 };
+                if metro {
+                    comp.fill_rect_alpha(eq_x0 + b * 12, r.y + r.h - 14 - bh, 8, bh, bar_c, 225);
+                } else {
+                    comp.fill_rounded_rect_r(eq_x0 + b * 12, r.y + r.h - 14 - bh, 8, bh, 3, bar_c, 215);
+                }
+            }
+
+            if !metro {
+                for s in 0..5i32 {
+                    let sx = r.x + 280 + s * 78 + (sdk_cos64(frame + (s as u32) * 14) * 14) / 100;
+                    let sy = r.y + 16 + ((s * 13) % 44) + (sdk_sin64(frame * 2 + (s as u32) * 11) * 6) / 100;
+                    let sr = if (frame + (s as u32) * 7) % 24 < 12 { 3 } else { 2 };
+                    comp.fill_circle_aa(sx, sy, sr, vibe.4, 220);
+                }
+            }
+
+            let bob = if metro { 0 } else { (sdk_sin64(frame * 2) * 3) / 100 };
+            if metro {
+                comp.fill_rect_alpha(r.x + 14, r.y + 15, 46, 46, app_colors.0, 235);
+                comp.draw_icon_28(icon, r.x + 23, r.y + 24, 0xFFFFFF);
+                comp.fill_rect_alpha(r.x + 72, r.y + 10, 140, 19, vibe.2, 235);
+            } else {
+                comp.fill_rounded_rect_r(r.x + 14, r.y + 15 + bob, 46, 46, 12, 0x050A14, 150);
+                comp.stroke_rounded_rect_r(r.x + 14, r.y + 15 + bob, 46, 46, 12, app_colors.1, 235);
+                comp.draw_icon_28(icon, r.x + 23, r.y + 24 + bob, app_colors.1);
+                comp.fill_rounded_rect_r(r.x + 72, r.y + 10, 140, 19, 5, vibe.2, 220);
+            }
+            comp.draw_ui(r.x + 80, r.y + 12, badge, 0xFFFFFF);
+            comp.draw_ui(r.x + 220, r.y + 12, version, 0xFFFFFF);
+            comp.draw_beta_badge(r.x + 252, r.y + 10);
+            comp.draw_ui_clipped(r.x + 72, r.y + 32, r.x + r.w - 130, title, 0xFFFFFF);
+            comp.draw_font_text(&font_mono_14(), r.x + 72, r.y + 54, r.x + r.w - 126, subtitle_mono, 0xE2E8F0);
+
+            if metro {
+                comp.stroke_rect_alpha(r.x, r.y, r.w, r.h, vibe.3, 235);
+            } else {
+                comp.fill_rect_alpha(r.x + 2, r.y + 1, r.w - 4, 2, 0xFFFFFF, 95);
+                comp.stroke_rounded_rect_r(r.x, r.y, r.w, r.h, 8, vibe.3, 210);
+            }
+            comp.set_clip(prev_clip);
+        }
+        self.y += r.h + self.style.spacing_sm;
+    }
+
+    /// Semantic live app-preview stage (adapts geometry cleanly between Modern Metro and Crystal Glass).
+    #[allow(clippy::too_many_arguments)]
+    pub fn preview_stage(
+        &mut self,
+        height: i32,
+        title: &str,
+        badge_text: &str,
+        url_label: &str,
+        grad_top: u32,
+        grad_bot: u32,
+        accent: u32,
+        style_kind: u8,
+        frame: u32,
+        particles: &[MediaConfetti],
+    ) {
+        let r = Rect::new(self.x, self.y, self.w, height.max(96));
+        if let UiBackend::Render { ref mut comp, .. } = self.backend {
+            let prev_clip = comp.clip_rect();
+            comp.set_clip(prev_clip.intersect(DirtyRect::new(r.x, r.y, r.w, r.h)));
+            let metro = comp.is_metro();
+            comp.fill_gradient_v(r.x, r.y, r.w, r.h, grad_top, grad_bot);
+            let gx = r.x + r.w / 2 + (sdk_cos64(frame / 2) * (r.w / 4)) / 100;
+            let gy = r.y + r.h / 2 + (sdk_sin64(frame / 3) * (r.h / 5)) / 100;
+            comp.draw_radial_glow(gx, gy, 58, accent, if metro { 65 } else { 95 });
+
+            let stage = Rect::new(r.x + 12, r.y + 28, (r.w - 24).max(40), (r.h - 62).max(24));
+            let s_rad = if metro { 0 } else { 6 };
+            if metro {
+                comp.fill_rect_alpha(stage.x, stage.y, stage.w, stage.h, 0x050A14, 150);
+                comp.stroke_rect_alpha(stage.x, stage.y, stage.w, stage.h, accent, 170);
+            } else {
+                comp.fill_rounded_rect_r(stage.x, stage.y, stage.w, stage.h, s_rad, 0x050A14, 130);
+                comp.stroke_rounded_rect_r(stage.x, stage.y, stage.w, stage.h, s_rad, accent, 150);
+            }
+
+            match style_kind {
+                0 => {
+                    for row in 0..4i32 {
+                        let lw = ((stage.w - 40) * (95 - row * 14)) / 100;
+                        let y = stage.y + 10 + row * 14;
+                        comp.fill_rect_alpha(stage.x + 14, y, lw.max(20), 6, if row == 0 { accent } else { 0xCBD5E1 }, 195);
+                    }
+                    if (frame / 10) % 2 == 0 {
+                        comp.fill_rect(stage.x + 14 + ((stage.w - 40) * 53) / 100 + 4, stage.y + 50, 3, 10, accent);
+                    }
+                }
+                1 => {
+                    let bars = 7i32;
+                    let bw = ((stage.w - 48) / bars).clamp(10, 32);
+                    for b in 0..bars {
+                        let bh = 12 + ((sdk_sin64(frame * 2 + (b as u32) * 10) + 100) * (stage.h - 28)) / 220;
+                        let bx = stage.x + 20 + b * (bw + 5);
+                        let col = if b % 2 == 0 { accent } else { 0x38BDF8 };
+                        comp.fill_rect_alpha(bx, stage.y + stage.h - 8 - bh, bw, bh, col, 220);
+                    }
+                }
+                2 => {
+                    let bob = (sdk_sin64(frame * 2) * 4) / 100;
+                    comp.fill_rect_alpha(stage.x + 18, stage.y + 10 + bob, stage.w / 2 - 20, stage.h - 20, accent, 135);
+                    comp.fill_rect_alpha(stage.x + stage.w / 2 + 6, stage.y + 12 - bob, stage.w / 2 - 24, stage.h / 2 - 12, 0xF472B6, 155);
+                    comp.fill_rect_alpha(stage.x + stage.w / 2 + 6, stage.y + stage.h / 2 + 6, stage.w / 2 - 24, stage.h / 2 - 16, 0x38BDF8, 140);
+                }
+                3 => {
+                    comp.fill_rect_alpha(stage.x + 10, stage.y + 7, stage.w - 20, 12, 0x1E293B, 215);
+                    comp.fill_circle_aa(stage.x + 18, stage.y + 13, 3, 0xFB7185, 230);
+                    comp.fill_circle_aa(stage.x + 28, stage.y + 13, 3, 0xFBBF24, 230);
+                    comp.fill_circle_aa(stage.x + 38, stage.y + 13, 3, 0x34D399, 230);
+                    let card_w = (stage.w - 36) / 3;
+                    for c_i in 0..3i32 {
+                        let dy = (sdk_sin64(frame * 2 + (c_i as u32) * 18) * 3) / 100;
+                        comp.fill_rect_alpha(
+                            stage.x + 12 + c_i * (card_w + 6),
+                            stage.y + 26 + dy,
+                            card_w,
+                            (stage.h - 36).max(12),
+                            if c_i == 1 { accent } else { 0x334155 },
+                            195,
+                        );
+                    }
+                }
+                4 => {
+                    const COLS: [u32; 4] = [0xF472B6, 0x38BDF8, 0xFACC15, 0x34D399];
+                    for row in 0..4i32 {
+                        let indent = (row % 3) * 14;
+                        let w1 = 26 + ((sdk_sin64(frame + (row as u32) * 13) + 100) * 18) / 100;
+                        let y = stage.y + 10 + row * 14;
+                        comp.fill_rect_alpha(stage.x + 14 + indent, y, w1, 6, COLS[row as usize], 225);
+                        comp.fill_rect_alpha(stage.x + 14 + indent + w1 + 8, y, (stage.w - 60 - indent - w1).max(16), 6, 0x94A3B8, 165);
+                    }
+                }
+                5 => {
+                    let mid_y = stage.y + stage.h / 2;
+                    let mut prev_x = stage.x + 10;
+                    let mut prev_y = mid_y;
+                    let steps = 16i32;
+                    for s in 1..=steps {
+                        let nx = stage.x + 10 + ((stage.w - 20) * s) / steps;
+                        let ny = mid_y + (sdk_sin64(frame * 3 + (s as u32) * 8) * (stage.h / 3)) / 100;
+                        comp.draw_line_aa(prev_x, prev_y, nx, ny, accent);
+                        comp.fill_circle_aa(nx, ny, 2, 0xFFFFFF, 210);
+                        prev_x = nx;
+                        prev_y = ny;
+                    }
+                }
+                6 => {
+                    const SWATCH: [u32; 5] = [0xEC4899, 0xFACC15, 0x22D3EE, 0x34D399, 0xA855F7];
+                    for k in 0..5i32 {
+                        let cx = stage.x + 36 + k * ((stage.w - 72) / 4).max(20);
+                        let cy = stage.y + stage.h / 2 + (sdk_sin64(frame * 2 + (k as u32) * 13) * 14) / 100;
+                        comp.fill_circle_aa(cx, cy, 11 + (k % 3) * 2, SWATCH[k as usize], 200);
+                        comp.fill_circle_aa(cx - 3, cy - 3, 3, 0xFFFFFF, 160);
+                    }
+                }
+                _ => {
+                    let hy = stage.y + stage.h / 2 - 2;
+                    comp.fill_circle_aa(stage.x + stage.w / 2, hy - 4, 14, 0xFACC15, 225);
+                    comp.fill_rect_alpha(stage.x + 2, hy, stage.w - 4, stage.h - (hy - stage.y) - 2, 0x1E1B4B, 210);
+                    let cx = stage.x + stage.w / 2;
+                    comp.draw_line_aa(cx - 18, hy, stage.x + 16, stage.y + stage.h - 2, accent);
+                    comp.draw_line_aa(cx + 18, hy, stage.x + stage.w - 16, stage.y + stage.h - 2, accent);
+                    for s in 0..4i32 {
+                        let t = ((frame as i32 * 2 + s * 16) % 64) * (stage.h / 2) / 64;
+                        comp.fill_rect_alpha(stage.x + 6, hy + t, stage.w - 12, 2, 0xEC4899, 180);
+                    }
+                }
+            }
+
+            if !metro {
+                let sweep_x = r.x - 40 + (((frame * 7) as i32) % (r.w + 110));
+                for dy in 0..r.h {
+                    let sx = sweep_x - dy / 3;
+                    comp.fill_rect_alpha(sx, r.y + dy, 18, 1, 0xFFFFFF, 26);
+                }
+            }
+
+            let pw_px = font_ui_15().measure_str(badge_text) + 14;
+            if metro {
+                comp.fill_rect_alpha(r.x + r.w - pw_px - 8, r.y + 5, pw_px, 19, 0x050A14, 210);
+                comp.stroke_rect_alpha(r.x + r.w - pw_px - 8, r.y + 5, pw_px, 19, accent, 225);
+            } else {
+                comp.fill_rounded_rect_r(r.x + r.w - pw_px - 8, r.y + 5, pw_px, 19, 5, 0x050A14, 185);
+                comp.stroke_rounded_rect_r(r.x + r.w - pw_px - 8, r.y + 5, pw_px, 19, 5, accent, 210);
+            }
+            comp.draw_ui(r.x + r.w - pw_px - 1, r.y + 6, badge_text, 0xFFFFFF);
+            comp.draw_ui_clipped(r.x + 12, r.y + 6, r.x + r.w - pw_px - 14, title, 0xFFFFFF);
+
+            let bar_y = r.y + r.h - 24;
+            comp.fill_rect_alpha(r.x + 1, bar_y, r.w - 2, 23, 0x050A14, 195);
+            comp.draw_font_text(&font_mono_14(), r.x + 10, bar_y + 4, r.x + r.w - 10, url_label, 0x93C5FD);
+
+            for p in particles.iter() {
+                if p.life > 0 {
+                    let px = r.x + ((p.x_fp / 16) * r.w) / 1000;
+                    let py = r.y + ((p.y_fp / 16) * r.h) / 1000;
+                    if px >= r.x + 2 && px < r.x + r.w - 4 && py >= r.y + 2 && py < r.y + r.h - 4 {
+                        comp.fill_rect_alpha(px, py, p.size, p.size, p.color, 240);
+                    }
+                }
+            }
+
+            if metro {
+                comp.stroke_rect_alpha(r.x, r.y, r.w, r.h, accent, 235);
+            } else {
+                comp.stroke_rounded_rect_r(r.x, r.y, r.w, r.h, 8, accent, 215);
+            }
+            comp.set_clip(prev_clip);
+        }
+        self.y += r.h + self.style.spacing_sm;
+    }
+
+    /// Allocate a custom drawing region inside the OS-governed layout (reserved for real-time
+    /// 2D/3D canvases while keeping surrounding UI 100% centralized).
     pub fn canvas(&mut self, height: i32, draw: impl FnOnce(&mut FluxCompositor, Rect)) -> Rect {
         let rect = Rect::new(self.x, self.y, self.w, height.max(16));
         if let UiBackend::Render { ref mut comp, .. } = self.backend {
@@ -1177,4 +1833,21 @@ impl<'a> Ui<'a> {
         self.y += rect.h + self.style.spacing_sm;
         rect
     }
+}
+
+const SDK_SIN_LUT: [i32; 64] = [
+    0, 10, 20, 29, 38, 47, 56, 63, 71, 77, 83, 88, 92, 96, 98, 100,
+    100, 100, 98, 96, 92, 88, 83, 77, 71, 63, 56, 47, 38, 29, 20, 10,
+    0, -10, -20, -29, -38, -47, -56, -63, -71, -77, -83, -88, -92, -96, -98, -100,
+    -100, -100, -98, -96, -92, -88, -83, -77, -71, -63, -56, -47, -38, -29, -20, -10,
+];
+
+#[inline]
+fn sdk_sin64(phase: u32) -> i32 {
+    SDK_SIN_LUT[(phase as usize) & 63]
+}
+
+#[inline]
+fn sdk_cos64(phase: u32) -> i32 {
+    SDK_SIN_LUT[((phase as usize) + 16) & 63]
 }

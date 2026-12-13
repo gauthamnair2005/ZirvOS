@@ -44,7 +44,7 @@ use core::fmt::Write;
 use core::panic::PanicInfo;
 use zirv_flux::{
     font_mono_14, font_ui_15, CursorShape, CursorTheme, DirtyRect, FluxCompositor, FontStyle,
-    IconId, ThemeMode, ThemePalette, UiStyleSpec, ACCENT_PRESETS, WALLPAPER_PRESETS,
+    IconId, ThemeMode, ThemePalette, UiStyleSpec, VisualStyle, ACCENT_PRESETS, WALLPAPER_PRESETS,
 };
 use zirv_sdk::{AppEffect, Rect, Tone, Ui, WidgetId};
 use zirv_shell::{cstr_trim, execute_pipeline, sys, BufWriter, ExecOutcome, History, MAX_LINE};
@@ -1563,6 +1563,28 @@ fn draw_desktop_icon(
     lifted: bool,
 ) {
     let pal = comp.palette();
+    if comp.is_metro() {
+        if lifted {
+            comp.fill_rect_alpha(ix + 3, iy + 5, ICON_W, ICON_H, 0x000000, 64);
+        }
+        if hovered || lifted {
+            let hover_bg = if pal.is_light { 0xFFFFFF } else { 0x1E2430 };
+            comp.fill_rect_alpha(ix, iy, ICON_W, ICON_H, hover_bg, if lifted { 230 } else { 185 });
+            comp.stroke_rect_alpha(ix, iy, ICON_W, ICON_H, if lifted { pal.accent } else { col }, 235);
+        }
+        // Signature Modern Metro bold colored flat square icon tile with pure white vector glyph!
+        let tile_col = if hovered || lifted {
+            zirv_flux::blend_rgb_fast(col, 0xFFFFFF, 22)
+        } else {
+            col
+        };
+        comp.fill_rect_alpha(ix + 25, iy + 8, 44, 42, tile_col, 245);
+        comp.draw_icon_28(icon, ix + 33, iy + 15, 0xFFFFFF);
+        let lw = font_ui_15().measure_str(label);
+        let tx = ix + (ICON_W - lw) / 2;
+        comp.draw_ui(tx, iy + 55, label, pal.text_primary);
+        return;
+    }
     if lifted {
         comp.fill_rounded_rect(ix + 3, iy + 6, ICON_W, ICON_H, 0x000000, 60);
     }
@@ -1667,7 +1689,7 @@ impl Desktop {
             font_style: FontStyle::UiSans,
             cursor_theme: CursorTheme::CrystalLight,
             pointer_speed_pct: 100,
-            style: UiStyleSpec::default_crystal(),
+            style: UiStyleSpec::default_metro(),
             start_open: false,
             start_cat: 0,
             start_search: [0; 32],
@@ -2217,6 +2239,7 @@ impl Desktop {
             (self.wallpaper_idx % WALLPAPER_PRESETS.len()) as u8,
             self.font_style as u8,
             self.cursor_theme as u8,
+            self.style.visual_style as u8,
         ];
         let _ = sys::store_write(APPEARANCE_KEY, &b);
     }
@@ -2266,7 +2289,7 @@ impl Desktop {
             }
         }
 
-        let mut ap = [0u8; 5];
+        let mut ap = [0u8; 6];
         if let Ok(n) = sys::store_read(APPEARANCE_KEY, &mut ap) {
             if n >= 3 {
                 self.theme_mode = if ap[0] == 0 { ThemeMode::Dark } else { ThemeMode::Light };
@@ -2276,6 +2299,13 @@ impl Desktop {
             if n >= 5 {
                 self.font_style = FontStyle::from_index(ap[3] as usize);
                 self.cursor_theme = CursorTheme::from_index(ap[4] as usize);
+            }
+            if n >= 6 {
+                self.style.visual_style = if ap[5] == 1 {
+                    VisualStyle::CrystalGlass
+                } else {
+                    VisualStyle::ModernMetro
+                };
             }
         }
     }
@@ -2936,6 +2966,22 @@ impl Desktop {
                 self.show_toast("Switched to Light Mode", 0x38BDF8);
                 true
             }
+            settings_app::ID_STYLE_METRO => {
+                self.style.visual_style = VisualStyle::ModernMetro;
+                self.save_appearance();
+                self.show_toast("Theme: Modern Metro", self.tone_color(Tone::Accent));
+                true
+            }
+            settings_app::ID_STYLE_GLASS => {
+                self.style.visual_style = VisualStyle::CrystalGlass;
+                if tel.gpu.transparency_supported != 0 && tel.gpu.transparency_enabled == 0 {
+                    let _ = sys::display_set_mode(0, 0, 0, 2u32 << 8, 0);
+                    tel.refresh();
+                }
+                self.save_appearance();
+                self.show_toast("Theme: Crystal Glass", 0x38BDF8);
+                true
+            }
             20..=25 => {
                 self.accent_idx = v - settings_app::ID_ACCENT_BASE;
                 self.save_appearance();
@@ -3000,6 +3046,16 @@ impl Desktop {
                 true
             }
             settings_app::ID_GLASS_TOGGLE => {
+                if self.style.visual_style.is_metro() {
+                    self.style.visual_style = VisualStyle::CrystalGlass;
+                    if tel.gpu.transparency_supported != 0 && tel.gpu.transparency_enabled == 0 {
+                        let _ = sys::display_set_mode(0, 0, 0, 2u32 << 8, 0);
+                        tel.refresh();
+                    }
+                    self.save_appearance();
+                    self.show_toast("Theme: Crystal Glass", 0x38BDF8);
+                    return true;
+                }
                 if tel.gpu.transparency_supported != 0 {
                     let turning_on = tel.gpu.transparency_enabled == 0;
                     let next = if turning_on { 2u32 } else { 1u32 };
@@ -4237,6 +4293,58 @@ impl Desktop {
         let win = &self.windows[w];
         let active = win.is_visible() && self.focused == w;
         let tab_acc = if w == 3 { pal.accent } else { win.accent };
+        if comp.is_metro() {
+            if lifted {
+                comp.fill_rect_alpha(bx + 2, tb_y + 9, TB_TAB_W, 38, 0x000000, 68);
+            }
+            if active || hovered || lifted || win.open {
+                let bg = if active || lifted {
+                    if pal.is_light { 0xFFFFFF } else { 0x1D222D }
+                } else if hovered {
+                    if pal.is_light { 0xE2E6EE } else { 0x191D27 }
+                } else if pal.is_light {
+                    0xE8EBF1
+                } else {
+                    0x14171F
+                };
+                comp.fill_rect_alpha(bx, tb_y + 5, TB_TAB_W, 40, bg, 255);
+                if active || lifted || hovered {
+                    comp.stroke_rect_alpha(
+                        bx,
+                        tb_y + 5,
+                        TB_TAB_W,
+                        40,
+                        if active || lifted { tab_acc } else { pal.divider },
+                        if active || lifted { 220 } else { 255 },
+                    );
+                }
+            }
+            let icol = if active {
+                tab_acc
+            } else if win.open {
+                pal.text_primary
+            } else {
+                pal.text_secondary
+            };
+            comp.draw_icon_18(win.icon, bx + 10, tb_y + 16, icol);
+            comp.draw_ui_clipped(
+                bx + 34,
+                tb_y + 16,
+                bx + TB_TAB_W - 8,
+                taskbar_short_label(w),
+                if active { pal.text_primary } else { pal.text_secondary },
+            );
+            if win.open {
+                if win.minimized {
+                    comp.fill_rect_alpha(bx + TB_TAB_W / 2 - 8, tb_y + 42, 16, 3, pal.text_muted, 255);
+                } else if active {
+                    comp.fill_rect_alpha(bx, tb_y + 42, TB_TAB_W, 3, tab_acc, 255);
+                } else {
+                    comp.fill_rect_alpha(bx + (TB_TAB_W - 22) / 2, tb_y + 42, 22, 3, tab_acc, 210);
+                }
+            }
+            return;
+        }
         if lifted {
             comp.fill_rounded_rect(bx + 2, tb_y + 10, TB_TAB_W, 36, 0x000000, 75);
         }
@@ -4715,8 +4823,12 @@ impl Desktop {
                         }
                         let hov = self.ctx_menu.open && self.hover == HoverTarget::ContextItem(i);
                         if hov {
-                            comp.fill_rounded_rect(m.x + 5, iy, m.w - 10, 26, pal.accent, 230);
-                            comp.fill_rect_alpha(m.x + 7, iy + 1, m.w - 14, 11, 0xFFFFFF, 58);
+                            if comp.is_metro() {
+                                comp.fill_rect_alpha(m.x + 2, iy, m.w - 4, 26, pal.accent, 255);
+                            } else {
+                                comp.fill_rounded_rect(m.x + 5, iy, m.w - 10, 26, pal.accent, 230);
+                                comp.fill_rect_alpha(m.x + 7, iy + 1, m.w - 14, 11, 0xFFFFFF, 58);
+                            }
                         }
                         comp.draw_ui_clipped(
                             m.x + 16,
@@ -4745,32 +4857,41 @@ impl Desktop {
         if !clip.intersects(sm.x0 - 10, sm.y0 - 8, sm.width() + 20, sm.height() + 20) {
             return;
         }
+        let metro = comp.is_metro();
         let s1 = ((if pal.is_light { 20u32 } else { 42u32 }) * p) >> 8;
         let s2 = ((if pal.is_light { 38u32 } else { 82u32 }) * p) >> 8;
-        comp.fill_rounded_rect_r(sm.x0 - 7, sm.y0 + 6, sm.width() + 14, sm.height() + 12, 15, 0x040812, s1);
-        comp.fill_rounded_rect_r(sm.x0 - 3, sm.y0 + 3, sm.width() + 6, sm.height() + 6, 13, 0x000000, s2);
-        let sm_border = if pal.is_light { 0x334155 } else { pal.divider };
-        comp.draw_glass_panel_opacity(
-            sm.x0,
-            sm.y0,
-            sm.width(),
-            sm.height(),
-            pal.menu_tint,
-            0,
-            true,
-            sm_border,
-            p,
-        );
-        if comp.is_transparent() {
-            comp.fill_rounded_rect_r(
-                sm.x0 + 2,
-                sm.y0 + 2,
-                (sm.width() - 4).max(0),
-                (sm.height() - 4).max(0),
-                8,
-                0x050A14,
-                ((if pal.is_light { 6u32 } else { 30u32 }) * p) >> 8,
+        if metro {
+            comp.fill_rect_alpha(sm.x0 - 4, sm.y0 + 4, sm.width() + 8, sm.height() + 6, 0x040812, s1);
+            comp.fill_rect_alpha(sm.x0 - 1, sm.y0 + 2, sm.width() + 2, sm.height() + 2, 0x000000, s2);
+            comp.fill_rect_alpha(sm.x0, sm.y0, sm.width(), sm.height(), pal.menu_tint, p);
+            comp.fill_rect_alpha(sm.x0, sm.y0, sm.width(), 3, pal.accent, p);
+            comp.stroke_rect_alpha(sm.x0, sm.y0, sm.width(), sm.height(), pal.card_border, p);
+        } else {
+            comp.fill_rounded_rect_r(sm.x0 - 7, sm.y0 + 6, sm.width() + 14, sm.height() + 12, 15, 0x040812, s1);
+            comp.fill_rounded_rect_r(sm.x0 - 3, sm.y0 + 3, sm.width() + 6, sm.height() + 6, 13, 0x000000, s2);
+            let sm_border = if pal.is_light { 0x334155 } else { pal.divider };
+            comp.draw_glass_panel_opacity(
+                sm.x0,
+                sm.y0,
+                sm.width(),
+                sm.height(),
+                pal.menu_tint,
+                0,
+                true,
+                sm_border,
+                p,
             );
+            if comp.is_transparent() {
+                comp.fill_rounded_rect_r(
+                    sm.x0 + 2,
+                    sm.y0 + 2,
+                    (sm.width() - 4).max(0),
+                    (sm.height() - 4).max(0),
+                    8,
+                    0x050A14,
+                    ((if pal.is_light { 6u32 } else { 30u32 }) * p) >> 8,
+                );
+            }
         }
 
         if p < 92 {
@@ -4803,11 +4924,21 @@ impl Desktop {
             let tw = font_ui_15().measure_str(s);
             comp.draw_ui(sm.x1 - 18 - tw, sm.y0 + 16, s, pal.text_muted);
         }
-        comp.fill_rect_alpha(sm.x0 + 1, sm.y0 + 48, sm.width() - 2, 1, 0xFFFFFF, 62);
+        comp.fill_rect_alpha(
+            sm.x0 + 1,
+            sm.y0 + 48,
+            sm.width() - 2,
+            1,
+            if metro { pal.divider } else { 0xFFFFFF },
+            if metro { 255 } else { 62 },
+        );
 
-        // Sidebar (pure transparent glass depth — zero opaque white strip)
+        // Sidebar (matte Modern Metro nav rail vs transparent glass depth)
         let side_h = sm.height() - 49 - 58;
-        if comp.is_transparent() {
+        if metro {
+            comp.fill_rect_alpha(sm.x0 + 1, sm.y0 + 49, START_SIDEBAR_W, side_h, pal.sidebar_bg, 255);
+            comp.fill_rect_alpha(sm.x0 + START_SIDEBAR_W, sm.y0 + 49, 1, side_h, pal.divider, 255);
+        } else if comp.is_transparent() {
             comp.fill_rect_alpha(
                 sm.x0 + 1,
                 sm.y0 + 49,
@@ -4816,10 +4947,11 @@ impl Desktop {
                 0x050A14,
                 if pal.is_light { 16 } else { 42 },
             );
+            comp.fill_rect_alpha(sm.x0 + START_SIDEBAR_W, sm.y0 + 49, 1, side_h, 0xFFFFFF, 58);
         } else {
             comp.fill_rect_alpha(sm.x0 + 1, sm.y0 + 49, START_SIDEBAR_W, side_h, pal.sidebar_bg, 108);
+            comp.fill_rect_alpha(sm.x0 + START_SIDEBAR_W, sm.y0 + 49, 1, side_h, 0xFFFFFF, 58);
         }
-        comp.fill_rect_alpha(sm.x0 + START_SIDEBAR_W, sm.y0 + 49, 1, side_h, 0xFFFFFF, 58);
         let kbd_t = self.start_focus_target();
         for (i, &label) in START_CATS.iter().enumerate() {
             let (x, y, w) = (sm.x0 + 12, sm.y0 + 60 + (i as i32) * 40, START_SIDEBAR_W - 24);
@@ -4828,7 +4960,11 @@ impl Desktop {
             let hov = self.start_open && (self.hover == HoverTarget::StartCat(i) || kbd_f);
             comp.draw_nav_rail_item(x, y, w, 34, pal.accent, active, hov);
             if kbd_f {
-                comp.stroke_rounded_rect_r(x - 2, y - 2, w + 4, 38, 8, pal.accent, 245);
+                if metro {
+                    comp.stroke_rect_alpha(x - 1, y - 1, w + 2, 36, pal.accent, 255);
+                } else {
+                    comp.stroke_rounded_rect_r(x - 2, y - 2, w + 4, 38, 8, pal.accent, 245);
+                }
             }
             let lbl_col = if active {
                 if pal.is_light { pal.accent } else { 0xFFFFFF }
@@ -4845,7 +4981,10 @@ impl Desktop {
             let kbd_f = kbd_t == Some(HoverTarget::StartQuick(i));
             let hov = self.start_open && (self.hover == HoverTarget::StartQuick(i) || kbd_f);
             if hov {
-                if comp.is_transparent() {
+                if metro {
+                    comp.fill_rect_alpha(x, y, w, 30, pal.accent, if pal.is_light { 24 } else { 44 });
+                    comp.fill_rect_alpha(x, y, 3, 30, pal.accent, 255);
+                } else if comp.is_transparent() {
                     comp.fill_rounded_rect_r(x, y, w, 30, 6, 0x050A14, 24);
                     comp.fill_rounded_rect_r(x + 2, y + 1, w - 4, 12, 4, 0xFFFFFF, 28);
                     comp.fill_rect_alpha(x + 6, y + 1, w - 12, 1, 0xFFFFFF, 130);
@@ -4856,7 +4995,11 @@ impl Desktop {
                 }
             }
             if kbd_f {
-                comp.stroke_rounded_rect_r(x - 2, y - 2, w + 4, 34, 8, pal.accent, 245);
+                if metro {
+                    comp.stroke_rect_alpha(x - 1, y - 1, w + 2, 32, pal.accent, 255);
+                } else {
+                    comp.stroke_rounded_rect_r(x - 2, y - 2, w + 4, 34, 8, pal.accent, 245);
+                }
             }
             comp.draw_ui(x + 14, y + 6, label, if hov { pal.text_primary } else { pal.text_secondary });
         }
@@ -4867,16 +5010,7 @@ impl Desktop {
         let lx = sm.x0 + START_SIDEBAR_W + 12;
         let lw = START_W - START_SIDEBAR_W - 24;
         let sb_y = sm.y0 + 58;
-        comp.fill_rounded_rect_r(lx, sb_y, lw, 32, 7, pal.well_bg, if comp.is_transparent() { 196 } else { 245 });
-        comp.stroke_rounded_rect_r(
-            lx,
-            sb_y,
-            lw,
-            32,
-            7,
-            if self.start_search_len > 0 { pal.accent } else { pal.divider },
-            if self.start_search_len > 0 { 225 } else { 175 },
-        );
+        comp.draw_input_box(lx, sb_y, lw, 32, pal.accent, self.start_search_len > 0, false);
         let q = self.start_search_str();
         if q.is_empty() {
             comp.draw_ui_clipped(lx + 12, sb_y + 7, lx + lw - 12, "Type to search apps or calculate (e.g. 12*8)...", pal.text_muted);
@@ -4901,7 +5035,7 @@ impl Desktop {
             }
         }
 
-        // Compact 2-column Crystal Glass App Grid (up to 12 matched apps visible cleanly!)
+        // Compact 2-column App Grid (Modern Metro vibrant square Live Tiles vs Crystal Glass pills!)
         let gap = 10;
         let col_w = (lw - gap) / 2;
         let grid_y0 = sm.y0 + 100;
@@ -4914,6 +5048,37 @@ impl Desktop {
             let kbd_f = kbd_t == Some(HoverTarget::StartApp(r));
             let hov = self.start_open && (self.hover == HoverTarget::StartApp(r) || kbd_f);
             let running = self.windows[w_idx].open;
+            if metro {
+                let tile_bg = if hov {
+                    if pal.is_light { 0xE6E9EF } else { 0x222834 }
+                } else if running {
+                    if pal.is_light { 0xFFFFFF } else { 0x1A202B }
+                } else if pal.is_light {
+                    0xFFFFFF
+                } else {
+                    pal.card_bg
+                };
+                comp.fill_rect_alpha(rx, ry, col_w, START_ROW_H - 6, tile_bg, 255);
+                comp.stroke_rect_alpha(
+                    rx,
+                    ry,
+                    col_w,
+                    START_ROW_H - 6,
+                    if hov || kbd_f { col } else if running { pal.accent } else { pal.card_border },
+                    if hov || kbd_f { 255 } else { 200 },
+                );
+                // Bold Modern Metro colored square icon tile with pure white glyph!
+                comp.fill_rect_alpha(rx + 8, ry + 7, 32, 32, col, 255);
+                comp.draw_icon_18(icon, rx + 15, ry + 14, 0xFFFFFF);
+                comp.draw_ui_clipped(rx + 48, ry + 5, rx + col_w - 18, label, pal.text_primary);
+                comp.draw_ui_clipped(rx + 48, ry + 23, rx + col_w - 10, sub, pal.text_muted);
+                if running {
+                    comp.fill_rect_alpha(rx + col_w - 12, ry + 10, 6, 6, col, 255);
+                } else if self.pinned_apps[w_idx] {
+                    comp.fill_rect_alpha(rx + col_w - 11, ry + 11, 4, 4, pal.text_muted, 200);
+                }
+                continue;
+            }
             if hov || running {
                 if comp.is_transparent() {
                     comp.fill_rounded_rect_r(
@@ -4972,7 +5137,14 @@ impl Desktop {
 
         // Footer (Shortcuts + Lock + Restart + Shut down)
         let fy = sm.y1 - 50;
-        comp.fill_rect_alpha(sm.x0 + 1, sm.y1 - 58, sm.width() - 2, 1, 0xFFFFFF, 62);
+        comp.fill_rect_alpha(
+            sm.x0 + 1,
+            sm.y1 - 58,
+            sm.width() - 2,
+            1,
+            if metro { pal.divider } else { 0xFFFFFF },
+            if metro { 255 } else { 62 },
+        );
         comp.draw_ui_clipped(sm.x0 + 18, fy + 8, sm.x1 - 392, "Super+R Run  |  Super+L Lock", pal.text_muted);
 
         let l_kbd = kbd_t == Some(HoverTarget::StartLock);
@@ -5017,29 +5189,36 @@ impl Desktop {
         let a = &tel.audio;
         let muted = a.muted != 0;
         let sa = ((if pal.is_light { 34u32 } else { 78u32 }) * p) >> 8;
-        comp.fill_rounded_rect_r(fr.x0 - 5, fr.y0 + 4, fr.width() + 10, fr.height() + 8, 13, 0x040812, sa);
-        let fr_border = if pal.is_light { 0x334155 } else { pal.divider };
-        comp.draw_glass_panel_opacity(
-            fr.x0,
-            fr.y0,
-            fr.width(),
-            fr.height(),
-            pal.menu_tint,
-            0,
-            true,
-            fr_border,
-            p,
-        );
-        if comp.is_transparent() {
-            comp.fill_rounded_rect_r(
-                fr.x0 + 2,
-                fr.y0 + 2,
-                (fr.width() - 4).max(0),
-                (fr.height() - 4).max(0),
-                8,
-                0x050A14,
-                ((if pal.is_light { 6u32 } else { 30u32 }) * p) >> 8,
+        if comp.is_metro() {
+            comp.fill_rect_alpha(fr.x0 - 3, fr.y0 + 3, fr.width() + 6, fr.height() + 5, 0x040812, sa);
+            comp.fill_rect_alpha(fr.x0, fr.y0, fr.width(), fr.height(), pal.menu_tint, p);
+            comp.fill_rect_alpha(fr.x0, fr.y0, fr.width(), 3, pal.accent, p);
+            comp.stroke_rect_alpha(fr.x0, fr.y0, fr.width(), fr.height(), pal.card_border, p);
+        } else {
+            comp.fill_rounded_rect_r(fr.x0 - 5, fr.y0 + 4, fr.width() + 10, fr.height() + 8, 13, 0x040812, sa);
+            let fr_border = if pal.is_light { 0x334155 } else { pal.divider };
+            comp.draw_glass_panel_opacity(
+                fr.x0,
+                fr.y0,
+                fr.width(),
+                fr.height(),
+                pal.menu_tint,
+                0,
+                true,
+                fr_border,
+                p,
             );
+            if comp.is_transparent() {
+                comp.fill_rounded_rect_r(
+                    fr.x0 + 2,
+                    fr.y0 + 2,
+                    (fr.width() - 4).max(0),
+                    (fr.height() - 4).max(0),
+                    8,
+                    0x050A14,
+                    ((if pal.is_light { 6u32 } else { 30u32 }) * p) >> 8,
+                );
+            }
         }
 
         if p < 96 {
@@ -5109,30 +5288,37 @@ impl Desktop {
             return;
         }
         let sa = ((if pal.is_light { 30u32 } else { 76u32 }) * p) >> 8;
-        comp.fill_rounded_rect_r(tr.x0 - 4, tr.y0 + 4, tr.width() + 8, tr.height() + 6, 13, 0x040812, sa);
-        comp.draw_glass_panel_opacity(
-            tr.x0,
-            tr.y0,
-            tr.width(),
-            tr.height(),
-            pal.menu_tint,
-            0,
-            true,
-            self.toast.accent,
-            p,
-        );
-        if comp.is_transparent() {
-            comp.fill_rounded_rect_r(
-                tr.x0 + 2,
-                tr.y0 + 2,
-                (tr.width() - 4).max(0),
-                (tr.height() - 4).max(0),
-                8,
-                0x050A14,
-                ((if pal.is_light { 8u32 } else { 32u32 }) * p) >> 8,
+        if comp.is_metro() {
+            comp.fill_rect_alpha(tr.x0 - 3, tr.y0 + 3, tr.width() + 6, tr.height() + 5, 0x040812, sa);
+            comp.fill_rect_alpha(tr.x0, tr.y0, tr.width(), tr.height(), pal.menu_tint, p);
+            comp.stroke_rect_alpha(tr.x0, tr.y0, tr.width(), tr.height(), pal.card_border, p);
+            comp.fill_rect_alpha(tr.x0, tr.y0, 4, tr.height(), self.toast.accent, p);
+        } else {
+            comp.fill_rounded_rect_r(tr.x0 - 4, tr.y0 + 4, tr.width() + 8, tr.height() + 6, 13, 0x040812, sa);
+            comp.draw_glass_panel_opacity(
+                tr.x0,
+                tr.y0,
+                tr.width(),
+                tr.height(),
+                pal.menu_tint,
+                0,
+                true,
+                self.toast.accent,
+                p,
             );
+            if comp.is_transparent() {
+                comp.fill_rounded_rect_r(
+                    tr.x0 + 2,
+                    tr.y0 + 2,
+                    (tr.width() - 4).max(0),
+                    (tr.height() - 4).max(0),
+                    8,
+                    0x050A14,
+                    ((if pal.is_light { 8u32 } else { 32u32 }) * p) >> 8,
+                );
+            }
+            comp.fill_rounded_rect_r(tr.x0 + 8, tr.y0 + 8, 4, tr.height() - 16, 2, self.toast.accent, p);
         }
-        comp.fill_rounded_rect_r(tr.x0 + 8, tr.y0 + 8, 4, tr.height() - 16, 2, self.toast.accent, p);
         if p >= 90 {
             comp.draw_ui_clipped(tr.x0 + 22, tr.y0 + 13, tr.x1 - 12, self.toast.text, pal.text_primary);
         }
@@ -5251,7 +5437,8 @@ fn render_terminal(
     h: i32,
     focused: bool,
 ) {
-    comp.fill_rounded_rect_r(x, y, w, h, 6, 0x09101D, if comp.is_transparent() { 206 } else { 255 });
+    let tr = if comp.is_metro() { 0 } else { 6 };
+    comp.fill_rounded_rect_r(x, y, w, h, tr, 0x09101D, if comp.is_transparent() { 206 } else { 255 });
     comp.stroke_rounded_rect_r(x, y, w, h, 6, 0x334155, 190);
 
     let mono = font_mono_14();
@@ -5375,9 +5562,13 @@ pub extern "sysv64" fn _start(_arg: u64) -> ! {
     sys::write_str(zirvos_abi::ZIRVOS_VERSION_FULL);
     sys::write_str(" | ZirvUI + ZirvFlux + ZirvSDK Engine Online\n");
     if desktop.style.loaded_from_file {
-        sys::write_str("  UI Governance: /etc/ui/theme.conf LOADED (Crystal Glass)\n");
+        sys::write_str("  UI Governance: /etc/ui/theme.conf LOADED (");
+        sys::write_str(desktop.style.visual_style.name());
+        sys::write_str(")\n");
     } else {
-        sys::write_str("  UI Governance: Built-In Crystal Glass Profile\n");
+        sys::write_str("  UI Governance: Built-In ");
+        sys::write_str(desktop.style.visual_style.name());
+        sys::write_str(" Profile\n");
     }
     sys::write_str("==================================================================\n");
     sys::write_str("zirv> ");

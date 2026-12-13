@@ -68,8 +68,8 @@
     const SHOTS = [
       {
         src: "screenshots/desktop.png",
-        title: "Crystal Glass Desktop & Start Menu",
-        desc: "Translucent glass taskbar, instant search across 17 built-in apps, light & dark themes, and 9 scenic wallpapers.",
+        title: "Modern Metro Desktop & Start Menu",
+        desc: "Crisp Modern Metro taskbar & Live Tiles (with one-click Crystal Glass theme), instant search across 17 built-in apps, light & dark modes, and 9 scenic wallpapers.",
       },
       {
         src: "screenshots/app-store.png",

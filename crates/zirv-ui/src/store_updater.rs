@@ -15,8 +15,9 @@
 //!     supports both Installed CoW Snapshot updates and LiveCD RAM Hot-Updates.
 
 use core::fmt::Write;
-use zirv_flux::{blend_rgb_fast, font_mono_14, font_ui_15, FluxCompositor, IconId};
-use zirv_sdk::{AppEffect, ButtonKind, Rect, Tone, Ui, UiStyleSpec, WidgetId};
+use zirv_sdk::{
+    AppEffect, ButtonKind, IconId, MediaConfetti, Rect, Tone, Ui, UiStyleSpec, WidgetId,
+};
 use zirv_shell::{cstr_trim, sys, BufWriter};
 use zirvos_abi::pkg::{
     ZappHeader, ZappPerms, ZupdHeader, ZUPD_CHAN_BETA, ZUPD_CHAN_NIGHTLY, ZUPD_CHAN_STABLE,
@@ -891,84 +892,45 @@ impl StoreApp {
             core::str::from_utf8(cw.as_bytes()).unwrap_or(""),
         );
 
-        // 2. Animated Funky Hero Spotlight Banner (live drifting neon orbs + equalizer + sparkles!)
+        // 2. Animated Hero Spotlight Banner via OS-governed UI engine (adapts Metro vs Glass!)
         let hero_app = STORE_CATALOG[self.hero_idx % STORE_CATALOG.len()];
-        let particles = self.particles;
-        ui.canvas(76, |comp, r| {
-            // Morphing neon backdrop gradient
-            let pulse = ((sin64(f / 2) + 100) * 60) / 200;
-            let top_c = blend_rgb_fast(vibe.1, hero_app.badge_rgb, pulse as u32);
-            let bot_c = blend_rgb_fast(vibe.2, hero_app.glow_rgb, (35 + pulse / 2) as u32);
-            comp.fill_gradient_v(r.x, r.y, r.w, r.h, top_c, bot_c);
-
-            // Drifting radial neon glow orbs (Lissajous motion!)
-            let ox1 = r.x + r.w / 4 + (cos64(f / 2) * (r.w / 5)) / 100;
-            let oy1 = r.y + r.h / 2 + (sin64(f / 3) * 18) / 100;
-            comp.draw_radial_glow(ox1, oy1, 56, vibe.3, 120);
-
-            let ox2 = r.x + (r.w * 3) / 4 + (sin64(f / 2 + 20) * (r.w / 6)) / 100;
-            let oy2 = r.y + r.h / 2 + (cos64(f / 2 + 12) * 18) / 100;
-            comp.draw_radial_glow(ox2, oy2, 62, vibe.4, 125);
-
-            // Funky animated equalizer bars on the right side
-            let eq_x0 = r.x + r.w - 118;
-            for b in 0..8i32 {
-                let bh = 10 + ((sin64(f * 2 + (b as u32) * 9) + 100) * 20) / 100;
-                let bar_c = if b % 2 == 0 { vibe.4 } else { vibe.3 };
-                comp.fill_rounded_rect_r(eq_x0 + b * 12, r.y + r.h - 14 - bh, 8, bh, 3, bar_c, 215);
-            }
-
-            // Floating geometric sparkle diamonds
-            for s in 0..5i32 {
-                let sx = r.x + 280 + s * 78 + (cos64(f + (s as u32) * 14) * 14) / 100;
-                let sy = r.y + 16 + ((s * 13) % 44) + (sin64(f * 2 + (s as u32) * 11) * 6) / 100;
-                let sr = if (f + (s as u32) * 7) % 24 < 12 { 3 } else { 2 };
-                comp.fill_circle_aa(sx, sy, sr, vibe.5, 220);
-            }
-
-            // Bobbing App Icon Jewel on left
-            let bob = (sin64(f * 2) * 3) / 100;
-            comp.fill_rounded_rect_r(r.x + 14, r.y + 15 + bob, 46, 46, 12, 0x050A14, 150);
-            comp.stroke_rounded_rect_r(r.x + 14, r.y + 15 + bob, 46, 46, 12, hero_app.glow_rgb, 235);
-            comp.draw_icon_28(hero_app.icon, r.x + 23, r.y + 24 + bob, hero_app.glow_rgb);
-
-            // Spotlight badge & global version + orange BETA pill
-            comp.fill_rounded_rect_r(r.x + 72, r.y + 10, 140, 19, 5, vibe.3, 220);
-            comp.draw_ui(r.x + 80, r.y + 12, "SPOTLIGHT DROP", 0xFFFFFF);
-            comp.draw_ui(r.x + 220, r.y + 12, zirvos_abi::ZIRVOS_VERSION_SHORT, 0xFFFFFF);
-            comp.draw_beta_badge(r.x + 252, r.y + 10);
-
-            let mut hb = [0u8; 72];
-            let mut hw = BufWriter::new(&mut hb);
-            let _ = write!(hw, "{}  -  {}", hero_app.name, hero_app.tagline);
-            comp.draw_ui_clipped(
-                r.x + 72,
-                r.y + 32,
-                r.x + r.w - 130,
-                core::str::from_utf8(hw.as_bytes()).unwrap_or(hero_app.name),
-                0xFFFFFF,
-            );
-
-            let mut sb = [0u8; 88];
-            let mut sw = BufWriter::new(&mut sb);
-            let _ = write!(
-                sw,
-                "GitHub Hosted: raw.githubusercontent.com/.../apps/{}/shot-1.png",
-                hero_app.id
-            );
-            comp.draw_font_text(
-                &font_mono_14(),
-                r.x + 72,
-                r.y + 54,
-                r.x + r.w - 126,
-                core::str::from_utf8(sw.as_bytes()).unwrap_or(""),
-                0xE2E8F0,
-            );
-
-            // Top specular glass highlight & rim
-            comp.fill_rect_alpha(r.x + 2, r.y + 1, r.w - 4, 2, 0xFFFFFF, 95);
-            comp.stroke_rounded_rect_r(r.x, r.y, r.w, r.h, 8, vibe.4, 210);
-        });
+        let mut hb = [0u8; 72];
+        let mut hw = BufWriter::new(&mut hb);
+        let _ = write!(hw, "{}  -  {}", hero_app.name, hero_app.tagline);
+        let mut sb = [0u8; 88];
+        let mut sw = BufWriter::new(&mut sb);
+        let _ = write!(
+            sw,
+            "GitHub Hosted: raw.githubusercontent.com/.../apps/{}/shot-1.png",
+            hero_app.id
+        );
+        ui.hero_spotlight(
+            76,
+            hero_app.icon,
+            "SPOTLIGHT DROP",
+            zirvos_abi::ZIRVOS_VERSION_SHORT,
+            core::str::from_utf8(hw.as_bytes()).unwrap_or(hero_app.name),
+            core::str::from_utf8(sw.as_bytes()).unwrap_or(""),
+            (vibe.1, vibe.2, vibe.3, vibe.4, vibe.5),
+            (hero_app.badge_rgb, hero_app.glow_rgb),
+            f,
+        );
+        let mut sdk_particles = [MediaConfetti {
+            x_fp: 0,
+            y_fp: 0,
+            life: 0,
+            color: 0,
+            size: 0,
+        }; 24];
+        for (dst, src) in sdk_particles.iter_mut().zip(self.particles.iter()) {
+            *dst = MediaConfetti {
+                x_fp: src.x_fp,
+                y_fp: src.y_fp,
+                life: src.life,
+                color: src.color,
+                size: src.size,
+            };
+        }
 
         // Quick Spotlight & Vibe Action Strip
         ui.button_row_h(
@@ -986,11 +948,11 @@ impl StoreApp {
 
         // Special Tab 4: GitHub Repo & System Updates Screenshot Placeholders Hub!
         if self.tab == 4 {
-            self.view_repo_and_updates_hub(ui, h, vibe, &particles);
+            self.view_repo_and_updates_hub(ui, h, vibe, &sdk_particles);
             return;
         }
 
-        // Standard Interactive Storefront Split: Left Funky App Cards | Right Animated Screenshot Carousel + Install
+        // Standard Interactive Storefront Split: Left App List | Right Animated Preview + Install
         let (list, n) = self.filtered();
         ui.split_h(
             39,
@@ -1041,24 +1003,22 @@ impl StoreApp {
                     );
                     c.section_title(core::str::from_utf8(mw.as_bytes()).unwrap_or(app.name), Tone::Accent);
 
-                    // Animated Interactive GitHub-Hosted Screenshot Placeholder Canvas!
+                    // Animated Interactive GitHub-Hosted Screenshot Preview via OS UI Engine!
                     let shot_num = (self.shot_idx % 3) + 1;
-                    c.canvas(134, |comp, r| {
-                        draw_animated_screenshot_placeholder(
-                            comp,
-                            r,
-                            slide.title,
-                            slide.github_path,
-                            slide.grad_top,
-                            slide.grad_bot,
-                            slide.accent,
-                            slide.style_kind,
-                            shot_num,
-                            3,
-                            f,
-                            &particles,
-                        );
-                    });
+                    render_preview_stage(
+                        c,
+                        134,
+                        slide.title,
+                        slide.github_path,
+                        slide.grad_top,
+                        slide.grad_bot,
+                        slide.accent,
+                        slide.style_kind,
+                        shot_num,
+                        3,
+                        f,
+                        &sdk_particles,
+                    );
 
                     // Screenshot Carousel Navigation & GitHub Live Check Row
                     c.button_row_h(
@@ -1123,7 +1083,7 @@ impl StoreApp {
         ui: &mut Ui,
         h: i32,
         _vibe: (&str, u32, u32, u32, u32, u32),
-        particles: &[Confetti; 24],
+        particles: &[MediaConfetti],
     ) {
         let f = self.anim_frame;
         let repo_shot = REPO_SCREENSHOTS[self.repo_shot_idx % 3];
@@ -1136,22 +1096,20 @@ impl StoreApp {
                 left.card_fill(|c| {
                     c.section_title("GitHub Repo Screenshots (Hosted)", Tone::Accent);
                     let r_num = (self.repo_shot_idx % 3) + 1;
-                    c.canvas(146, |comp, r| {
-                        draw_animated_screenshot_placeholder(
-                            comp,
-                            r,
-                            repo_shot.0,
-                            repo_shot.1,
-                            repo_shot.2,
-                            repo_shot.3,
-                            0x38BDF8,
-                            3,
-                            r_num,
-                            3,
-                            f,
-                            particles,
-                        );
-                    });
+                    render_preview_stage(
+                        c,
+                        146,
+                        repo_shot.0,
+                        repo_shot.1,
+                        repo_shot.2,
+                        repo_shot.3,
+                        0x38BDF8,
+                        3,
+                        r_num,
+                        3,
+                        f,
+                        particles,
+                    );
                     c.button_row_h(
                         26,
                         &[
@@ -1169,22 +1127,20 @@ impl StoreApp {
                 right.card_fill(|c| {
                     c.section_title("OTA Updates Previews (Hosted)", Tone::Positive);
                     let u_num = (self.upd_shot_idx % 3) + 1;
-                    c.canvas(146, |comp, r| {
-                        draw_animated_screenshot_placeholder(
-                            comp,
-                            r,
-                            upd_shot.0,
-                            upd_shot.1,
-                            upd_shot.2,
-                            upd_shot.3,
-                            0xA855F7,
-                            5,
-                            u_num,
-                            3,
-                            f.wrapping_add(14),
-                            particles,
-                        );
-                    });
+                    render_preview_stage(
+                        c,
+                        146,
+                        upd_shot.0,
+                        upd_shot.1,
+                        upd_shot.2,
+                        upd_shot.3,
+                        0xA855F7,
+                        5,
+                        u_num,
+                        3,
+                        f.wrapping_add(14),
+                        particles,
+                    );
                     c.button_row_h(
                         26,
                         &[
@@ -1201,16 +1157,11 @@ impl StoreApp {
     }
 }
 
-/// Render a vibrant, animated, funky **GitHub-Hosted Screenshot Placeholder** card with:
-/// - Vertical neon/crystal gradient backdrop
-/// - App-specific animated procedural UI preview wireframe (editor, charts, browser, 3D highway, canvas, radar)
-/// - Diagonal glowing Crystal Shimmer Sweep animation
-/// - `"GITHUB PLACEHOLDER  N/M"` pill + exact GitHub raw URL strip
-/// - Optional neon confetti particles bursting overhead!
+/// Content-only wrapper delegating preview rendering to the OS UI engine (`Ui::preview_stage`).
 #[allow(clippy::too_many_arguments)]
-fn draw_animated_screenshot_placeholder(
-    comp: &mut FluxCompositor,
-    r: Rect,
+fn render_preview_stage(
+    ui: &mut Ui,
+    height: i32,
     title: &str,
     github_path: &str,
     grad_top: u32,
@@ -1220,171 +1171,29 @@ fn draw_animated_screenshot_placeholder(
     slide_num: usize,
     slide_total: usize,
     frame: u32,
-    particles: &[Confetti; 24],
+    particles: &[MediaConfetti],
 ) {
-    // 1. Animated backdrop gradient + drifting ambient neon bloom
-    comp.fill_gradient_v(r.x, r.y, r.w, r.h, grad_top, grad_bot);
-    let gx = r.x + r.w / 2 + (cos64(frame / 2) * (r.w / 4)) / 100;
-    let gy = r.y + r.h / 2 + (sin64(frame / 3) * (r.h / 5)) / 100;
-    comp.draw_radial_glow(gx, gy, 58, accent, 95);
-
-    // 2. Procedural animated wireframe mockup inside the placeholder stage
-    let stage = Rect::new(r.x + 12, r.y + 28, (r.w - 24).max(40), (r.h - 62).max(24));
-    comp.fill_rounded_rect_r(stage.x, stage.y, stage.w, stage.h, 6, 0x050A14, 130);
-    comp.stroke_rounded_rect_r(stage.x, stage.y, stage.w, stage.h, 6, accent, 150);
-
-    match style_kind {
-        0 => {
-            // Document / Editor lines with blinking cursor
-            for row in 0..4i32 {
-                let lw = ((stage.w - 40) * (95 - row * 14)) / 100;
-                let y = stage.y + 10 + row * 14;
-                comp.fill_rounded_rect_r(stage.x + 14, y, lw.max(20), 6, 3, if row == 0 { accent } else { 0xCBD5E1 }, 190);
-            }
-            if (frame / 10) % 2 == 0 {
-                comp.fill_rect(stage.x + 14 + ((stage.w - 40) * 53) / 100 + 4, stage.y + 50, 3, 10, accent);
-            }
-        }
-        1 => {
-            // Live animated Spreadsheet & Bar Chart
-            let bars = 7i32;
-            let bw = ((stage.w - 48) / bars).clamp(10, 32);
-            for b in 0..bars {
-                let bh = 12 + ((sin64(frame * 2 + (b as u32) * 10) + 100) * (stage.h - 28)) / 220;
-                let bx = stage.x + 20 + b * (bw + 5);
-                let col = if b % 2 == 0 { accent } else { 0x38BDF8 };
-                comp.fill_rounded_rect_r(bx, stage.y + stage.h - 8 - bh, bw, bh, 3, col, 215);
-            }
-        }
-        2 => {
-            // Slide Deck / Layered Cards floating
-            let bob = (sin64(frame * 2) * 4) / 100;
-            comp.fill_rounded_rect_r(stage.x + 18, stage.y + 10 + bob, stage.w / 2 - 20, stage.h - 20, 5, accent, 120);
-            comp.fill_rounded_rect_r(stage.x + stage.w / 2 + 6, stage.y + 12 - bob, stage.w / 2 - 24, stage.h / 2 - 12, 5, 0xF472B6, 145);
-            comp.fill_rounded_rect_r(stage.x + stage.w / 2 + 6, stage.y + stage.h / 2 + 6, stage.w / 2 - 24, stage.h / 2 - 16, 5, 0x38BDF8, 130);
-        }
-        3 => {
-            // Web Browser / Desktop Hero cards + floating dot bar
-            comp.fill_rounded_rect_r(stage.x + 10, stage.y + 7, stage.w - 20, 12, 4, 0x1E293B, 210);
-            comp.fill_circle_aa(stage.x + 18, stage.y + 13, 3, 0xFB7185, 230);
-            comp.fill_circle_aa(stage.x + 28, stage.y + 13, 3, 0xFBBF24, 230);
-            comp.fill_circle_aa(stage.x + 38, stage.y + 13, 3, 0x34D399, 230);
-            let card_w = (stage.w - 36) / 3;
-            for c_i in 0..3i32 {
-                let dy = (sin64(frame * 2 + (c_i as u32) * 18) * 3) / 100;
-                comp.fill_rounded_rect_r(
-                    stage.x + 12 + c_i * (card_w + 6),
-                    stage.y + 26 + dy,
-                    card_w,
-                    (stage.h - 36).max(12),
-                    5,
-                    if c_i == 1 { accent } else { 0x334155 },
-                    185,
-                );
-            }
-        }
-        4 => {
-            // Syntax-colored animated code wave
-            const COLS: [u32; 4] = [0xF472B6, 0x38BDF8, 0xFACC15, 0x34D399];
-            for row in 0..4i32 {
-                let indent = (row % 3) * 14;
-                let w1 = 26 + ((sin64(frame + (row as u32) * 13) + 100) * 18) / 100;
-                let y = stage.y + 10 + row * 14;
-                comp.fill_rounded_rect_r(stage.x + 14 + indent, y, w1, 6, 3, COLS[row as usize], 225);
-                comp.fill_rounded_rect_r(stage.x + 14 + indent + w1 + 8, y, (stage.w - 60 - indent - w1).max(16), 6, 3, 0x94A3B8, 165);
-            }
-        }
-        5 => {
-            // Live Animated Radar / Oscilloscope Pulse Waveform
-            let mid_y = stage.y + stage.h / 2;
-            let mut prev_x = stage.x + 10;
-            let mut prev_y = mid_y;
-            let steps = 16i32;
-            for s in 1..=steps {
-                let nx = stage.x + 10 + ((stage.w - 20) * s) / steps;
-                let ny = mid_y + (sin64(frame * 3 + (s as u32) * 8) * (stage.h / 3)) / 100;
-                comp.draw_line_aa(prev_x, prev_y, nx, ny, accent);
-                comp.fill_circle_aa(nx, ny, 2, 0xFFFFFF, 210);
-                prev_x = nx;
-                prev_y = ny;
-            }
-        }
-        6 => {
-            // Funky Neon Paint Canvas Splashes
-            const SWATCH: [u32; 5] = [0xEC4899, 0xFACC15, 0x22D3EE, 0x34D399, 0xA855F7];
-            for k in 0..5i32 {
-                let cx = stage.x + 36 + k * ((stage.w - 72) / 4).max(20);
-                let cy = stage.y + stage.h / 2 + (sin64(frame * 2 + (k as u32) * 13) * 14) / 100;
-                comp.fill_circle_aa(cx, cy, 11 + (k % 3) * 2, SWATCH[k as usize], 200);
-                comp.fill_circle_aa(cx - 3, cy - 3, 3, 0xFFFFFF, 160);
-            }
-        }
-        _ => {
-            // Retro-Futuristic 3D Neon Highway Horizon (Zirv3D Arcade!)
-            let hy = stage.y + stage.h / 2 - 2;
-            comp.fill_circle_aa(stage.x + stage.w / 2, hy - 4, 14, 0xFACC15, 225);
-            comp.fill_rect_alpha(stage.x + 2, hy, stage.w - 4, stage.h - (hy - stage.y) - 2, 0x1E1B4B, 210);
-            // Perspective road lines
-            let cx = stage.x + stage.w / 2;
-            comp.draw_line_aa(cx - 18, hy, stage.x + 16, stage.y + stage.h - 2, accent);
-            comp.draw_line_aa(cx + 18, hy, stage.x + stage.w - 16, stage.y + stage.h - 2, accent);
-            // Animated horizontal speed stripes scrolling toward viewer
-            for s in 0..4i32 {
-                let t = ((frame as i32 * 2 + s * 16) % 64) * (stage.h / 2) / 64;
-                comp.fill_rect_alpha(stage.x + 6, hy + t, stage.w - 12, 2, 0xEC4899, 180);
-            }
-        }
-    }
-
-    // 3. Diagonal Crystal Shimmer Sweep gliding across the placeholder
-    let sweep_x = r.x - 40 + (((frame * 7) as i32) % (r.w + 110));
-    for dy in 0..r.h {
-        let sx = sweep_x - dy / 3;
-        comp.fill_rect_alpha(sx, r.y + dy, 18, 1, 0xFFFFFF, 26);
-    }
-
-    // 4. Top Header Bar: Slide Title + "GITHUB PLACEHOLDER N/M" pill
     let mut pill = [0u8; 32];
     let mut pw = BufWriter::new(&mut pill);
     let _ = write!(pw, "GITHUB SHOT {}/{}", slide_num, slide_total);
-    let pstr = core::str::from_utf8(pw.as_bytes()).unwrap_or("GITHUB SHOT");
-    let pw_px = font_ui_15().measure_str(pstr) + 14;
-    comp.fill_rounded_rect_r(r.x + r.w - pw_px - 8, r.y + 5, pw_px, 19, 5, 0x050A14, 185);
-    comp.stroke_rounded_rect_r(r.x + r.w - pw_px - 8, r.y + 5, pw_px, 19, 5, accent, 210);
-    comp.draw_ui(r.x + r.w - pw_px - 1, r.y + 6, pstr, 0xFFFFFF);
-    comp.draw_ui_clipped(r.x + 12, r.y + 6, r.x + r.w - pw_px - 14, title, 0xFFFFFF);
-
-    // 5. Bottom Translucent URL Ribbon showing exact GitHub hosted screenshot path
-    let bar_y = r.y + r.h - 24;
-    comp.fill_rect_alpha(r.x + 1, bar_y, r.w - 2, 23, 0x050A14, 195);
     let rel = github_path
         .strip_prefix("/gauthamnair2005/ZirvOS/main/assets/")
         .unwrap_or(github_path);
     let mut ub = [0u8; 96];
     let mut uw = BufWriter::new(&mut ub);
     let _ = write!(uw, "gh://ZirvOS/{}", rel);
-    comp.draw_font_text(
-        &font_mono_14(),
-        r.x + 10,
-        bar_y + 4,
-        r.x + r.w - 10,
+    ui.preview_stage(
+        height,
+        title,
+        core::str::from_utf8(pw.as_bytes()).unwrap_or("GITHUB SHOT"),
         core::str::from_utf8(uw.as_bytes()).unwrap_or(rel),
-        0x93C5FD,
+        grad_top,
+        grad_bot,
+        accent,
+        style_kind,
+        frame,
+        particles,
     );
-
-    // 6. Celebratory Confetti Particles (when active!)
-    for p in particles.iter() {
-        if p.life > 0 {
-            let px = r.x + ((p.x_fp / 16) * r.w) / 1000;
-            let py = r.y + ((p.y_fp / 16) * r.h) / 1000;
-            if px >= r.x + 2 && px < r.x + r.w - 4 && py >= r.y + 2 && py < r.y + r.h - 4 {
-                comp.fill_rounded_rect_r(px, py, p.size, p.size, 1, p.color, 240);
-            }
-        }
-    }
-
-    // 7. Luminous Crystal Rim
-    comp.stroke_rounded_rect_r(r.x, r.y, r.w, r.h, 8, accent, 215);
 }
 
 // =============================================================================
@@ -1601,23 +1410,20 @@ impl UpdaterApp {
         let latest = core::str::from_utf8(&self.latest_ver[..self.latest_len])
             .unwrap_or(zirvos_abi::ZIRVOS_VERSION_TAG);
         let shot = UPDATE_SCREENSHOTS[(self.channel as usize) % 3];
-        let no_conf = [Confetti::EMPTY; 24];
-        ui.canvas(112, |comp, r| {
-            draw_animated_screenshot_placeholder(
-                comp,
-                r,
-                shot.0,
-                shot.1,
-                shot.2,
-                shot.3,
-                0x38BDF8,
-                5,
-                (self.channel as usize) + 1,
-                3,
-                self.anim_frame,
-                &no_conf,
-            );
-        });
+        render_preview_stage(
+            ui,
+            112,
+            shot.0,
+            shot.1,
+            shot.2,
+            shot.3,
+            0x38BDF8,
+            5,
+            (self.channel as usize) + 1,
+            3,
+            self.anim_frame,
+            &[],
+        );
 
         ui.card(122, |c| {
             let mut sub = [0u8; 80];

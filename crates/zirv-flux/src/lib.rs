@@ -29,8 +29,8 @@ pub use assets::{
 pub use dirty::DirtyRect;
 pub use surface::{add_rgb_clamped, blend_rgb_fast, fill_span_u32_fast, lerp_rgb, FluxSurface};
 pub use theme::{
-    AccentPreset, CursorTheme, FontStyle, ThemeMode, ThemePalette, UiStyleSpec, WallpaperPreset,
-    ACCENT_PRESETS, WALLPAPER_PRESETS,
+    AccentPreset, CursorTheme, FontStyle, ThemeMode, ThemePalette, UiStyleSpec, VisualStyle,
+    WallpaperPreset, ACCENT_PRESETS, WALLPAPER_PRESETS,
 };
 
 use zirv_shell::sys;
@@ -131,7 +131,7 @@ impl FluxCompositor {
             theme_mode: ThemeMode::Light,
             accent_idx: 0,
             wallpaper_idx: 0,
-            style: UiStyleSpec::default_crystal(),
+            style: UiStyleSpec::default_metro(),
             vram_mib: gpu.vram_size / (1024 * 1024),
             fps_window_start_ns: sys::clock_monotonic(),
             fps_frame_count: 0,
@@ -167,7 +167,31 @@ impl FluxCompositor {
 
     #[inline]
     pub fn is_transparent(&self) -> bool {
+        self.transparent_theme && self.style.visual_style.is_glass()
+    }
+
+    #[inline]
+    pub fn is_glass_enabled(&self) -> bool {
         self.transparent_theme
+    }
+
+    #[inline]
+    pub fn visual_style(&self) -> VisualStyle {
+        self.style.visual_style
+    }
+
+    #[inline]
+    pub fn is_metro(&self) -> bool {
+        self.style.visual_style.is_metro()
+    }
+
+    pub fn set_visual_style(&mut self, vs: VisualStyle) -> bool {
+        if self.style.visual_style != vs {
+            self.style.visual_style = vs;
+            true
+        } else {
+            false
+        }
     }
 
     #[inline]
@@ -260,6 +284,11 @@ impl FluxCompositor {
     #[inline]
     pub fn clip_rect(&self) -> DirtyRect {
         self.clip
+    }
+
+    #[inline]
+    pub fn set_clip(&mut self, rect: DirtyRect) {
+        self.clip = rect;
     }
 
     /// Raw clipped scene buffer access for high-speed 3D rasterizers (`Zirv3D`).
@@ -1367,11 +1396,16 @@ impl FluxCompositor {
         if r.is_empty() {
             return;
         }
-        let rad = radius.clamp(0, (w.min(h) / 2).max(0));
+        let rad = if self.is_metro() { 0 } else { radius.clamp(0, (w.min(h) / 2).max(0)) };
 
-        if !self.transparent_theme {
-            self.fill_rounded_rect_r(x, y, w, h, rad, tint_rgb, opacity);
-            self.stroke_rounded_rect_r(x, y, w, h, rad, border_rgb, opacity);
+        if !self.is_transparent() {
+            if rad == 0 {
+                self.fill_rect_alpha(x, y, w, h, tint_rgb, opacity);
+                self.stroke_rect_alpha(x, y, w, h, border_rgb, opacity);
+            } else {
+                self.fill_rounded_rect_r(x, y, w, h, rad, tint_rgb, opacity);
+                self.stroke_rounded_rect_r(x, y, w, h, rad, border_rgb, opacity);
+            }
             return;
         }
 
@@ -1551,6 +1585,114 @@ impl FluxCompositor {
             return;
         }
         let pal = self.palette();
+
+        // Modern Metro theme: flat architectural edge-to-edge window with sharp 1px accent frame
+        // and flush minimalist caption controls (zero glass bezel or candy gloss).
+        if self.is_metro() {
+            if !maximized {
+                let s1 = ((if pal.is_light { if focused { 24u32 } else { 12u32 } } else if focused { 48 } else { 24 }) * opacity) >> 8;
+                let s2 = ((if pal.is_light { if focused { 42u32 } else { 22u32 } } else if focused { 76 } else { 38 }) * opacity) >> 8;
+                self.fill_rect_alpha(x - 4, y + 4, w + 8, h + 6, 0x050810, s1);
+                self.fill_rect_alpha(x - 1, y + 2, w + 2, h + 2, 0x000000, s2);
+            }
+
+            let outer_border = if focused {
+                accent
+            } else if pal.is_light {
+                0xC4CBD6
+            } else {
+                0x2B313F
+            };
+            let tb_bg = if focused { pal.frame_focused } else { pal.frame_unfocused };
+
+            // Solid matte architectural window body + titlebar
+            self.fill_rect_alpha(x, y, w, titlebar_h, tb_bg, opacity);
+            self.fill_rect_alpha(
+                x,
+                y + titlebar_h,
+                w,
+                (h - titlebar_h).max(0),
+                pal.well_bg,
+                opacity,
+            );
+
+            // Titlebar separator hairline
+            self.fill_rect_alpha(x + 1, y + titlebar_h - 1, (w - 2).max(0), 1, pal.divider, opacity);
+
+            // Signature Modern Metro 2px top accent bar on focused window
+            if focused {
+                self.fill_rect_alpha(x, y, w, 2, accent, opacity);
+            }
+            if hovered_title && !focused {
+                self.fill_rect_alpha(x, y, w, 2, accent, (140 * opacity) >> 8);
+            }
+
+            // Crisp icon + typography in titlebar
+            self.draw_icon_18(icon, x + 12, y + 8, if focused { accent } else { pal.text_muted });
+            let title_col = if focused { pal.text_primary } else { pal.text_muted };
+            self.draw_ui_clipped(x + 36, y + 8, x + w - 124, title, title_col);
+
+            // Flush flat Modern Metro caption controls (exact same hit-boxes as Crystal Glass)
+            let pill_x = x + w - 114;
+            let btn_y = y + 2;
+            let bh = (titlebar_h - 3).max(22);
+            let min_w = 31;
+            let max_w = 31;
+            let close_w = 51.min((x + w - 1) - (pill_x + min_w + max_w + 2)).max(42);
+            let hov_neutral = if pal.is_light { 0xDFE4EC } else { 0x262C38 };
+            let cap_fg = if focused { pal.text_primary } else { pal.text_muted };
+
+            // Minimize
+            if hovered_min {
+                self.fill_rect_alpha(pill_x, btn_y, min_w, bh, hov_neutral, opacity);
+            }
+            self.draw_icon_12(IconId::Minimize, pill_x + 9, btn_y + (bh - 12) / 2, cap_fg);
+
+            // Maximize / Restore
+            let max_x = pill_x + min_w + 1;
+            if hovered_max {
+                self.fill_rect_alpha(max_x, btn_y, max_w, bh, hov_neutral, opacity);
+            }
+            let gx = max_x + 10;
+            let gy = btn_y + (bh - 10) / 2;
+            if maximized {
+                self.fill_rect_alpha(gx + 3, gy, 8, 2, cap_fg, opacity);
+                self.fill_rect_alpha(gx + 10, gy, 1, 7, cap_fg, opacity);
+                self.fill_rect_alpha(gx + 8, gy + 6, 3, 1, cap_fg, opacity);
+                self.fill_rect_alpha(gx, gy + 3, 8, 2, cap_fg, opacity);
+                self.stroke_rect_alpha(gx, gy + 3, 8, 7, cap_fg, opacity);
+            } else {
+                self.fill_rect_alpha(gx, gy, 10, 2, cap_fg, opacity);
+                self.stroke_rect_alpha(gx, gy, 10, 9, cap_fg, opacity);
+            }
+
+            // Close (iconic flat Metro crimson on hover)
+            let close_x = max_x + max_w + 1;
+            if hovered_close {
+                self.fill_rect_alpha(close_x, btn_y, close_w, bh, 0xE81123, opacity);
+            }
+            self.draw_icon_12(
+                IconId::Close,
+                close_x + (close_w - 12) / 2,
+                btn_y + (bh - 12) / 2,
+                if hovered_close { 0xFFFFFF } else { cap_fg },
+            );
+
+            // Crisp 1px architectural outer border
+            self.stroke_rect_alpha(x, y, w, h, outer_border, opacity);
+
+            // Minimal bottom-right Metro corner resize dots
+            if !maximized && w > 80 && h > 60 {
+                let rx = x + w - 6;
+                let ry = y + h - 6;
+                let gc = if pal.is_light { 0x9CA3AF } else { 0x4B5563 };
+                let ga = (175 * opacity) >> 8;
+                self.fill_rect_alpha(rx, ry, 2, 2, gc, ga);
+                self.fill_rect_alpha(rx - 4, ry, 2, 2, gc, ga);
+                self.fill_rect_alpha(rx, ry - 4, 2, 2, gc, ga);
+            }
+            return;
+        }
 
         let win_r = if maximized { 0 } else { 11 };
 
@@ -1886,9 +2028,14 @@ impl FluxCompositor {
         );
     }
 
-    /// Render a smooth rounded beveled crystal section card inside an application window.
+    /// Render a section card inside an application window (adapts automatically to Modern Metro vs Crystal Glass).
     pub fn draw_glass_card(&mut self, x: i32, y: i32, w: i32, h: i32, tint_rgb: u32, border_rgb: u32) {
         if !self.clip.intersects(x, y, w, h) {
+            return;
+        }
+        if self.is_metro() {
+            self.fill_rect_alpha(x, y, w, h, tint_rgb, 255);
+            self.stroke_rect_alpha(x, y, w, h, border_rgb, 255);
             return;
         }
         let is_light = self.theme_mode == ThemeMode::Light;
@@ -1905,7 +2052,7 @@ impl FluxCompositor {
                 if is_light { 22 } else { 64 },
             );
         }
-        if self.transparent_theme {
+        if self.is_transparent() {
             let fill = if is_light { tint_rgb } else { 0x162030 };
             let alpha = if is_light { 184u32 } else { 192u32 };
             self.fill_rounded_rect_r(x, y, w, h, rad, fill, alpha);
@@ -1932,8 +2079,7 @@ impl FluxCompositor {
     }
 
     /// Render a flat, borderless **Horizontal Navigation Tab** (distinct from buttons!):
-    /// Features a subtle translucent active/hover wash and a crisp 3px rounded luminous bottom
-    /// accent underline indicator sitting flush on the tab strip hairline rail.
+    /// Adapts automatically: sharp Modern Metro flush underline bar vs rounded Crystal Glass wash.
     #[allow(clippy::too_many_arguments)]
     pub fn draw_nav_tab(
         &mut self,
@@ -1949,6 +2095,30 @@ impl FluxCompositor {
             return;
         }
         let is_light = self.theme_mode == ThemeMode::Light;
+        if self.is_metro() {
+            if active {
+                self.fill_rect_alpha(x, y, w, h - 3, accent_rgb, if is_light { 18 } else { 32 });
+                self.fill_rect_alpha(x, y + h - 3, w, 3, accent_rgb, 255);
+            } else if hovered {
+                self.fill_rect_alpha(
+                    x,
+                    y,
+                    w,
+                    h - 2,
+                    if is_light { 0x0F172A } else { 0xFFFFFF },
+                    if is_light { 14 } else { 18 },
+                );
+                self.fill_rect_alpha(
+                    x,
+                    y + h - 2,
+                    w,
+                    2,
+                    if is_light { 0x64748B } else { 0x94A3B8 },
+                    140,
+                );
+            }
+            return;
+        }
         if active {
             // Soft top-rounded accent wash (never a boxed button!)
             self.fill_rounded_rect_r(
@@ -1991,8 +2161,7 @@ impl FluxCompositor {
     }
 
     /// Render a flat, borderless **Sidebar Navigation Rail Item** (distinct from buttons!):
-    /// Uses a calm translucent tinted row wash + signature 3px vertical rounded accent indicator
-    /// pill anchored on the left edge when active, and zero button border or gloss bevel.
+    /// Adapts automatically: crisp Modern Metro 4px flush vertical bar vs rounded Crystal Glass pill.
     #[allow(clippy::too_many_arguments)]
     pub fn draw_nav_rail_item(
         &mut self,
@@ -2008,6 +2177,22 @@ impl FluxCompositor {
             return;
         }
         let is_light = self.theme_mode == ThemeMode::Light;
+        if self.is_metro() {
+            if active {
+                self.fill_rect_alpha(x, y, w, h, accent_rgb, if is_light { 26 } else { 46 });
+                self.fill_rect_alpha(x, y, 4, h, accent_rgb, 255);
+            } else if hovered {
+                self.fill_rect_alpha(
+                    x,
+                    y,
+                    w,
+                    h,
+                    if is_light { 0x0F172A } else { 0xFFFFFF },
+                    if is_light { 14 } else { 18 },
+                );
+            }
+            return;
+        }
         if active {
             self.fill_rounded_rect_r(
                 x,
@@ -2035,8 +2220,9 @@ impl FluxCompositor {
         }
     }
 
-    /// Render a sculpted, tactile **Action Button** (`style`: `0`=Primary/Solid CTA, `1`=Elevated Secondary,
-    /// `2`=Subtle Ghost, `3`=Danger) with physical bottom elevation lip, crisp border, and top specular shine.
+    /// Render a tactile **Action Button** (`style`: `0`=Primary/Solid CTA, `1`=Secondary,
+    /// `2`=Subtle Ghost, `3`=Danger) — adapts automatically between sharp flat Modern Metro
+    /// blocks and sculpted rounded Crystal Glass buttons.
     #[allow(clippy::too_many_arguments)]
     pub fn draw_action_button(
         &mut self,
@@ -2053,6 +2239,71 @@ impl FluxCompositor {
             return;
         }
         let is_light = self.theme_mode == ThemeMode::Light;
+        if self.is_metro() {
+            match style {
+                0 => {
+                    // Solid flat Modern Metro Primary / Positive CTA block
+                    let fill = if hovered {
+                        blend_rgb_fast(accent_rgb, 0xFFFFFF, 22)
+                    } else {
+                        accent_rgb
+                    };
+                    self.fill_rect_alpha(x, y, w, h, fill, 255);
+                    if hovered {
+                        let rim = blend_rgb_fast(accent_rgb, 0x000000, 48);
+                        self.stroke_rect_alpha(x, y, w, h, rim, 255);
+                    }
+                }
+                2 => {
+                    // Flat subtle Metro button
+                    let fill = if hovered {
+                        if is_light { 0xE2E6EE } else { 0x262C38 }
+                    } else if is_light {
+                        0xF8F9FB
+                    } else {
+                        0x181C24
+                    };
+                    self.fill_rect_alpha(x, y, w, h, fill, 255);
+                    let border = if hovered {
+                        accent_rgb
+                    } else if is_light {
+                        0xCBD2DC
+                    } else {
+                        0x303645
+                    };
+                    self.stroke_rect_alpha(x, y, w, h, border, 255);
+                }
+                3 => {
+                    // Flat Metro Danger button
+                    if hovered {
+                        self.fill_rect_alpha(x, y, w, h, accent_rgb, 255);
+                    } else {
+                        self.fill_rect_alpha(x, y, w, h, accent_rgb, if is_light { 22 } else { 40 });
+                        self.stroke_rect_alpha(x, y, w, h, accent_rgb, 255);
+                    }
+                }
+                _ => {
+                    // Crisp architectural Secondary Metro button (clean flat surface + bold hover frame)
+                    let fill = if hovered {
+                        if is_light { 0xDCE1EA } else { 0x2B3240 }
+                    } else if is_light {
+                        0xE8EBF1
+                    } else {
+                        base_rgb
+                    };
+                    self.fill_rect_alpha(x, y, w, h, fill, 255);
+                    let border = if hovered {
+                        accent_rgb
+                    } else if is_light {
+                        0x9CA3AF
+                    } else {
+                        0x3E4658
+                    };
+                    self.stroke_rect_alpha(x, y, w, h, border, 255);
+                }
+            }
+            return;
+        }
         let rad = 7;
 
         match style {
@@ -2150,7 +2401,8 @@ impl FluxCompositor {
         }
     }
 
-    /// Render an authentic executive **Pill Toggle Switch** (`42 x 22` sliding track + white thumb).
+    /// Render an authentic **Toggle Switch** — adapts automatically: sharp architectural
+    /// rectangular Modern Metro switch vs rounded Crystal Glass pill switch.
     #[allow(clippy::too_many_arguments)]
     pub fn draw_toggle_switch(
         &mut self,
@@ -2166,6 +2418,40 @@ impl FluxCompositor {
             return;
         }
         let is_light = self.theme_mode == ThemeMode::Light;
+        if self.is_metro() {
+            let track_fill = if enabled {
+                if hovered { blend_rgb_fast(accent_rgb, 0xFFFFFF, 22) } else { accent_rgb }
+            } else if is_light {
+                0xFFFFFF
+            } else {
+                0x14171F
+            };
+            let track_border = if enabled {
+                accent_rgb
+            } else if hovered {
+                if is_light { 0x334155 } else { 0x94A3B8 }
+            } else if is_light {
+                0x64748B
+            } else {
+                0x64748B
+            };
+            self.fill_rect_alpha(x, y, w, h, track_fill, 255);
+            self.stroke_rect_alpha(x, y, w, h, track_border, 255);
+            self.stroke_rect_alpha(x + 1, y + 1, w - 2, h - 2, track_border, if enabled { 0 } else { 255 });
+            let thumb_w = (h - 8).max(8);
+            let thumb_h = (h - 8).max(8);
+            let tx = if enabled { x + w - thumb_w - 4 } else { x + 4 };
+            let ty = y + (h - thumb_h) / 2;
+            let thumb_col = if enabled {
+                0xFFFFFF
+            } else if is_light {
+                0x334155
+            } else {
+                0xCBD5E1
+            };
+            self.fill_rect_alpha(tx, ty, thumb_w, thumb_h, thumb_col, 255);
+            return;
+        }
         let rad = h / 2;
         let track_col = if enabled {
             if hovered { blend_rgb_fast(accent_rgb, 0xFFFFFF, 22) } else { accent_rgb }
@@ -2194,7 +2480,8 @@ impl FluxCompositor {
         self.fill_circle_aa(cx, cy, thumb_r, 0xFFFFFF, 255);
     }
 
-    /// Render a capsule **Option Choice Chip** (clearly distinct from square buttons & underline tabs).
+    /// Render an **Option Choice Selector** — adapts automatically: sharp architectural
+    /// Modern Metro selector tiles vs rounded Crystal Glass capsule chips.
     #[allow(clippy::too_many_arguments)]
     pub fn draw_choice_chip(
         &mut self,
@@ -2210,6 +2497,32 @@ impl FluxCompositor {
             return;
         }
         let is_light = self.theme_mode == ThemeMode::Light;
+        if self.is_metro() {
+            if selected {
+                self.fill_rect_alpha(x, y, w, h, accent_rgb, if is_light { 24 } else { 48 });
+                self.stroke_rect_alpha(x, y, w, h, accent_rgb, 255);
+                // Signature Modern Metro 4px left vertical accent block
+                self.fill_rect_alpha(x, y, 4, h, accent_rgb, 255);
+            } else {
+                let fill = if hovered {
+                    if is_light { 0xE6E9EF } else { 0x242A36 }
+                } else if is_light {
+                    0xFFFFFF
+                } else {
+                    0x181C24
+                };
+                self.fill_rect_alpha(x, y, w, h, fill, 255);
+                let border = if hovered {
+                    accent_rgb
+                } else if is_light {
+                    0xCBD2DC
+                } else {
+                    0x303645
+                };
+                self.stroke_rect_alpha(x, y, w, h, border, 255);
+            }
+            return;
+        }
         let rad = (h / 2).clamp(8, 15);
         if selected {
             self.fill_rounded_rect_r(x, y, w, h, rad, accent_rgb, if is_light { 34 } else { 58 });
@@ -2236,7 +2549,8 @@ impl FluxCompositor {
         }
     }
 
-    /// Render a recessed executive **Text Input Box** with subtle inner shadow and luminous focus ring.
+    /// Render a **Text Input Box** — adapts automatically: sharp flat Modern Metro input
+    /// with bold 2px focus accent underline vs rounded recessed Crystal Glass input.
     #[allow(clippy::too_many_arguments)]
     pub fn draw_input_box(
         &mut self,
@@ -2252,6 +2566,24 @@ impl FluxCompositor {
             return;
         }
         let is_light = self.theme_mode == ThemeMode::Light;
+        if self.is_metro() {
+            let fill = if is_light { 0xFFFFFF } else { 0x101319 };
+            self.fill_rect_alpha(x, y, w, h, fill, 255);
+            if focused {
+                self.stroke_rect_alpha(x, y, w, h, accent_rgb, 255);
+                self.fill_rect_alpha(x, y + h - 2, w, 2, accent_rgb, 255);
+            } else {
+                let rim = if hovered {
+                    if is_light { 0x64748B } else { 0x64748B }
+                } else if is_light {
+                    0xB8C0CC
+                } else {
+                    0x363D4D
+                };
+                self.stroke_rect_alpha(x, y, w, h, rim, 255);
+            }
+            return;
+        }
         let rad = 6;
         let fill = if is_light { 0xFFFFFF } else { 0x0C1320 };
         self.fill_rounded_rect_r(x, y, w, h, rad, fill, if is_light { 238 } else { 230 });
@@ -2286,13 +2618,17 @@ impl FluxCompositor {
             return;
         }
         let pal = self.palette();
-        let rad = 6;
-        if self.transparent_theme {
+        let rad = if self.is_metro() { 0 } else { 6 };
+        if self.is_transparent() {
             let bg = if pal.is_light { 0xE2E8F0 } else { 0x0B1220 };
             self.fill_rounded_rect_r(x, y, w, h, rad, bg, if pal.is_light { 145 } else { 178 });
         } else {
             let bg = if pal.is_light { 0xF3F4F6 } else { 0x0E1015 };
-            self.fill_rounded_rect_r(x, y, w, h, rad, bg, 255);
+            if rad == 0 {
+                self.fill_rect_alpha(x, y, w, h, bg, 255);
+            } else {
+                self.fill_rounded_rect_r(x, y, w, h, rad, bg, 255);
+            }
         }
         for q in 1..4 {
             let gy = y + (h * q) / 4;
@@ -2320,11 +2656,14 @@ impl FluxCompositor {
                 prev_y = sy;
             }
         }
-        self.stroke_rounded_rect_r(x, y, w, h, rad, if pal.is_light { 0x94A3B8 } else { pal.card_border }, 175);
+        if rad == 0 {
+            self.stroke_rect_alpha(x, y, w, h, pal.card_border, 255);
+        } else {
+            self.stroke_rounded_rect_r(x, y, w, h, rad, if pal.is_light { 0x94A3B8 } else { pal.card_border }, 175);
+        }
     }
 
-    /// Render a smooth rounded beveled **Crystal Glass button** for application content spaces
-    /// with calibrated semi-frosted legibility, specular top shine, and backlit hover/active glow.
+    /// Render a general UI button (adapts automatically to Modern Metro flat block vs Crystal Glass bevel).
     #[allow(clippy::too_many_arguments)]
     pub fn draw_glass_button(
         &mut self,
@@ -2340,10 +2679,14 @@ impl FluxCompositor {
         if !self.clip.intersects(x - 1, y - 1, w + 2, h + 2) {
             return;
         }
+        if self.is_metro() {
+            self.draw_action_button(x, y, w, h, base_rgb, accent_rgb, if active { 0 } else { 1 }, hovered);
+            return;
+        }
         let is_light = self.theme_mode == ThemeMode::Light;
         let rad = 6;
 
-        if self.transparent_theme {
+        if self.is_transparent() {
             if active {
                 let fill = if hovered {
                     blend_rgb_fast(accent_rgb, 0xFFFFFF, 24)
@@ -2437,10 +2780,14 @@ impl FluxCompositor {
         if !self.clip.intersects(x - 1, y - 1, w + 2, h + 2) {
             return;
         }
+        if self.is_metro() {
+            self.draw_action_button(x, y, w, h, base_rgb, accent_rgb, if active { 0 } else { 1 }, hovered);
+            return;
+        }
         let is_light = self.theme_mode == ThemeMode::Light;
         let rad = 6;
 
-        if self.transparent_theme {
+        if self.is_transparent() {
             if active {
                 let fill = if hovered {
                     blend_rgb_fast(accent_rgb, 0xFFFFFF, 24)
@@ -2509,14 +2856,18 @@ impl FluxCompositor {
         self.stroke_rounded_rect_r(x, y, w, h, rad, border, if active || hovered { 215 } else { 145 });
     }
 
-    /// Render a pure transparent **Crystal Glass taskbar** across the bottom of the desktop
-    /// (zero milky white wash — crisp frosted refraction, subtle diagonal shine, and 1px
-    /// bright white crystal top bevel).
+    /// Render the bottom desktop taskbar — adapts automatically between crisp flat architectural
+    /// Modern Metro bar and translucent specular Crystal Glass taskbar.
     pub fn draw_glass_taskbar(&mut self, y: i32, h: i32) {
         let pal = self.palette();
+        if self.is_metro() {
+            self.fill_rect_alpha(0, y, self.width, h, pal.taskbar_tint, 255);
+            self.fill_rect_alpha(0, y, self.width, 1, pal.divider, 255);
+            return;
+        }
         let outer = if pal.is_light { 0x1E293B } else { 0x060A14 };
         self.draw_glass_panel_rounded(0, y, self.width, h, 0, pal.taskbar_tint, 0, false, outer, 255);
-        if self.transparent_theme {
+        if self.is_transparent() {
             // Double specular top bezel (crisp outer edge + bright white 1px crystal bevel)
             self.fill_rect_alpha(0, y, self.width, 1, outer, 175);
             self.fill_rect_alpha(0, y + 1, self.width, 1, 0xFFFFFF, if pal.is_light { 165 } else { 96 });
@@ -2527,11 +2878,21 @@ impl FluxCompositor {
         }
     }
 
-    /// Render a translucent rounded crystal progress bar with crisp specular highlight strip.
+    /// Render a progress bar — adapts automatically between crisp sharp Modern Metro bar
+    /// and translucent rounded Crystal Glass progress meter.
     pub fn draw_progress_bar(&mut self, x: i32, y: i32, w: i32, h: i32, pct: u32, fill_rgb: u32) {
         let pal = self.palette();
+        if self.is_metro() {
+            let track = if pal.is_light { 0xDCE1EA } else { 0x222733 };
+            self.fill_rect_alpha(x, y, w, h, track, 255);
+            let fw = ((w as u64) * (pct.min(100) as u64) / 100) as i32;
+            if fw > 0 {
+                self.fill_rect_alpha(x, y, fw, h, fill_rgb, 255);
+            }
+            return;
+        }
         let rad = (h / 2).clamp(2, 5);
-        if self.transparent_theme {
+        if self.is_transparent() {
             self.fill_rounded_rect_r(x, y, w, h, rad, 0x050A14, if pal.is_light { 46 } else { 105 });
             self.fill_rect_alpha(x + rad, y + 1, (w - rad * 2).max(0), 1, 0xFFFFFF, 48);
             self.stroke_rounded_rect_r(x, y, w, h, rad, if pal.is_light { 0x64748B } else { pal.card_border }, 155);

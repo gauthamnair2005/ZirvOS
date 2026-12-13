@@ -292,19 +292,26 @@ impl LoginOverlay {
         let d_px = font_ui_15().measure_str(ds);
         comp.draw_ui((sw - d_px) / 2, 62, ds, 0xCBD5E1);
 
-        // Centered Crystal Glass Sign-In Card
+        // Centered Sign-In Card (adapts cleanly between Modern Metro and Crystal Glass)
         let cr = Self::card_rect(sw, sh);
-        comp.fill_rounded_rect_r(cr.x0 - 8, cr.y0 + 8, CARD_W + 16, CARD_H + 14, 18, 0x000000, 96);
-        comp.draw_glass_panel_opacity(cr.x0, cr.y0, CARD_W, CARD_H, pal.menu_tint, 0, true, 0x94A3B8, 255);
-        comp.fill_rounded_rect_r(
-            cr.x0 + 2,
-            cr.y0 + 2,
-            CARD_W - 4,
-            CARD_H - 4,
-            10,
-            if pal.is_light { 0xF8FAFC } else { 0x0F172A },
-            if pal.is_light { 196 } else { 205 },
-        );
+        if comp.is_metro() {
+            comp.fill_rect_alpha(cr.x0 - 4, cr.y0 + 4, CARD_W + 8, CARD_H + 6, 0x000000, 92);
+            comp.fill_rect_alpha(cr.x0, cr.y0, CARD_W, CARD_H, pal.menu_tint, 255);
+            comp.fill_rect_alpha(cr.x0, cr.y0, CARD_W, 3, pal.accent, 255);
+            comp.stroke_rect_alpha(cr.x0, cr.y0, CARD_W, CARD_H, pal.card_border, 255);
+        } else {
+            comp.fill_rounded_rect_r(cr.x0 - 8, cr.y0 + 8, CARD_W + 16, CARD_H + 14, 18, 0x000000, 96);
+            comp.draw_glass_panel_opacity(cr.x0, cr.y0, CARD_W, CARD_H, pal.menu_tint, 0, true, 0x94A3B8, 255);
+            comp.fill_rounded_rect_r(
+                cr.x0 + 2,
+                cr.y0 + 2,
+                CARD_W - 4,
+                CARD_H - 4,
+                10,
+                if pal.is_light { 0xF8FAFC } else { 0x0F172A },
+                if pal.is_light { 196 } else { 205 },
+            );
+        }
 
         // Centered Tri-Facet Crystal Core emblem + title + orange BETA badge
         comp.draw_zirvos_mark(cr.x0 + CARD_W / 2 - 22, cr.y0 + 20, 44, pal.accent, false);
@@ -373,8 +380,7 @@ impl LoginOverlay {
         }
         comp.draw_ui(fx, fy - 2, core::str::from_utf8(lw.as_bytes()).unwrap_or("Password"), pal.text_secondary);
 
-        comp.fill_rounded_rect_r(fx, fy + 18, fw, 36, 7, pal.well_bg, 245);
-        comp.stroke_rounded_rect_r(fx, fy + 18, fw, 36, 7, pal.accent, 210);
+        comp.draw_input_box(fx, fy + 18, fw, 36, pal.accent, true, false);
         if self.pass_len == 0 {
             comp.draw_ui(
                 fx + 12,

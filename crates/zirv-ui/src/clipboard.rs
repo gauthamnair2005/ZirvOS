@@ -238,24 +238,41 @@ impl ClipboardManager {
                 let is_hov = self.hovered == Some(i) || is_sel;
 
                 if is_hov || i == 0 {
-                    comp.fill_rounded_rect_r(
-                        rx,
-                        ry,
-                        rw,
-                        rh,
-                        7,
-                        if is_hov { pal.accent } else { 0x050A14 },
-                        if is_hov { 42 } else { 20 },
-                    );
-                    comp.stroke_rounded_rect_r(
-                        rx,
-                        ry,
-                        rw,
-                        rh,
-                        7,
-                        if is_sel { pal.accent } else { 0xFFFFFF },
-                        if is_sel { 235 } else { 90 },
-                    );
+                    if comp.is_metro() {
+                        comp.fill_rect_alpha(
+                            rx,
+                            ry,
+                            rw,
+                            rh,
+                            if is_hov { pal.accent } else { pal.well_bg },
+                            if is_hov { 34 } else { 255 },
+                        );
+                        if is_sel {
+                            comp.fill_rect_alpha(rx, ry, 4, rh, pal.accent, 255);
+                            comp.stroke_rect_alpha(rx, ry, rw, rh, pal.accent, 255);
+                        } else {
+                            comp.stroke_rect_alpha(rx, ry, rw, rh, pal.divider, 255);
+                        }
+                    } else {
+                        comp.fill_rounded_rect_r(
+                            rx,
+                            ry,
+                            rw,
+                            rh,
+                            7,
+                            if is_hov { pal.accent } else { 0x050A14 },
+                            if is_hov { 42 } else { 20 },
+                        );
+                        comp.stroke_rounded_rect_r(
+                            rx,
+                            ry,
+                            rw,
+                            rh,
+                            7,
+                            if is_sel { pal.accent } else { 0xFFFFFF },
+                            if is_sel { 235 } else { 90 },
+                        );
+                    }
                 }
 
                 // Single-line sanitized preview

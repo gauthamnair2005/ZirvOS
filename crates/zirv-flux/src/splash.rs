@@ -329,6 +329,28 @@ impl FluxCompositor {
             return;
         }
 
+        // Modern Metro theme: crisp architectural square Start Tile (no glossy 3D glass sphere)
+        if self.is_metro() {
+            let pal = self.palette();
+            let tw = 40;
+            let th = 38;
+            let tx = cx - tw / 2;
+            let ty = cy - th / 2;
+            if active {
+                self.fill_rect_alpha(tx, ty, tw, th, accent, 255);
+                self.draw_zirvos_mark(cx - 11, cy - 11, 22, 0xFFFFFF, false);
+            } else if hovered {
+                self.fill_rect_alpha(tx, ty, tw, th, accent, if pal.is_light { 34 } else { 58 });
+                self.stroke_rect_alpha(tx, ty, tw, th, accent, 210);
+                self.draw_zirvos_mark(cx - 11, cy - 11, 22, accent, false);
+            } else {
+                let tile_bg = if pal.is_light { 0xE2E6EE } else { 0x1A1F29 };
+                self.fill_rect_alpha(tx, ty, tw, th, tile_bg, 255);
+                self.draw_zirvos_mark(cx - 11, cy - 11, 22, accent, false);
+            }
+            return;
+        }
+
         // 1. Soft grounding shadow + radiant backlit crystal aura on hover / active
         self.fill_circle_aa(cx, cy + 2, r + 1, 0x030812, 82);
         let aura_col = crate::blend_rgb_fast(accent, 0x38BDF8, 125);

@@ -11,6 +11,39 @@ pub enum ThemeMode {
     Light = 1,
 }
 
+/// System-wide OS Visual Design Language governed centrally by ZirvFlux + ZirvSDK.
+/// Every `zirv-sdk` application adapts automatically without changing a single line of app code.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum VisualStyle {
+    /// Default: Clean, flat-layered architectural Modern Metro design (crisp geometric edges,
+    /// high-contrast matte surfaces, bold accent blocks, flat Live Tiles, typographic tabs).
+    ModernMetro = 0,
+    /// Separate Theme: Translucent frosted Crystal Glass with rounded corners, specular
+    /// highlights, soft elevation shadows, pill toggles, and dynamic title glow.
+    CrystalGlass = 1,
+}
+
+impl VisualStyle {
+    pub const ALL: [Self; 2] = [Self::ModernMetro, Self::CrystalGlass];
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::ModernMetro => "Modern Metro",
+            Self::CrystalGlass => "Crystal Glass",
+        }
+    }
+
+    #[inline]
+    pub const fn is_metro(self) -> bool {
+        matches!(self, Self::ModernMetro)
+    }
+
+    #[inline]
+    pub const fn is_glass(self) -> bool {
+        matches!(self, Self::CrystalGlass)
+    }
+}
+
 /// System-wide UI Font Selection (#22) governed by `UiStyleSpec` and Settings -> Personalize.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum FontStyle {
@@ -229,6 +262,7 @@ pub const WALLPAPER_PRESETS: [WallpaperPreset; 9] = [
 /// semantic status colors across the entire OS and every `zirv-sdk` application.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct UiStyleSpec {
+    pub visual_style: VisualStyle,
     pub default_mode: ThemeMode,
     pub default_accent: usize,
     pub default_wallpaper: usize,
@@ -257,8 +291,9 @@ pub struct UiStyleSpec {
 }
 
 impl UiStyleSpec {
-    pub const fn default_crystal() -> Self {
+    pub const fn default_metro() -> Self {
         Self {
+            visual_style: VisualStyle::ModernMetro,
             default_mode: ThemeMode::Light,
             default_accent: 0,
             default_wallpaper: 0,
@@ -273,8 +308,8 @@ impl UiStyleSpec {
             row_h: 28,
             progress_h: 10,
             glass_strength: 205,
-            anim_popup_ms: 180,
-            anim_window_ms: 170,
+            anim_popup_ms: 175,
+            anim_window_ms: 165,
             positive_light: 0x059669,
             positive_dark: 0x34D399,
             caution_light: 0xB45309,
@@ -285,6 +320,14 @@ impl UiStyleSpec {
             info_dark: 0x38BDF8,
             loaded_from_file: false,
         }
+    }
+
+    pub const fn default_crystal() -> Self {
+        let mut s = Self::default_metro();
+        s.visual_style = VisualStyle::CrystalGlass;
+        s.anim_popup_ms = 180;
+        s.anim_window_ms = 170;
+        s
     }
 
     /// Parse declarative `key = value` lines from `/etc/ui/theme.conf` or `/tmp/ui-theme.conf`.
@@ -302,6 +345,15 @@ impl UiStyleSpec {
             let key = k_raw.trim();
             let val = v_raw.trim();
             match key {
+                "ui.style" => {
+                    if val.eq_ignore_ascii_case("metro") || val.eq_ignore_ascii_case("modern") {
+                        self.visual_style = VisualStyle::ModernMetro;
+                        applied = true;
+                    } else if val.eq_ignore_ascii_case("glass") || val.eq_ignore_ascii_case("crystal") {
+                        self.visual_style = VisualStyle::CrystalGlass;
+                        applied = true;
+                    }
+                }
                 "ui.theme" => {
                     if val.eq_ignore_ascii_case("dark") {
                         self.default_mode = ThemeMode::Dark;
@@ -550,11 +602,65 @@ pub struct ThemePalette {
 
 impl ThemePalette {
     pub fn build(mode: ThemeMode, accent_idx: usize) -> Self {
-        Self::build_with_style(mode, accent_idx, &UiStyleSpec::default_crystal())
+        Self::build_with_style(mode, accent_idx, &UiStyleSpec::default_metro())
     }
 
     pub fn build_with_style(mode: ThemeMode, accent_idx: usize, style: &UiStyleSpec) -> Self {
         let preset = ACCENT_PRESETS[accent_idx % ACCENT_PRESETS.len()];
+        if style.visual_style.is_metro() {
+            return match mode {
+                ThemeMode::Dark => Self {
+                    is_light: false,
+                    accent: preset.dark_accent,
+                    positive: style.positive_dark,
+                    caution: style.caution_dark,
+                    danger: style.danger_dark,
+                    info: style.info_dark,
+                    text_primary: 0xF8FAFC,
+                    text_secondary: 0xCBD5E1,
+                    text_muted: 0x8B95A5,
+                    text_on_accent: 0xFFFFFF,
+                    well_bg: 0x111318,
+                    well_border: 0x262B36,
+                    card_bg: 0x181C24,
+                    card_border: 0x2B313F,
+                    sidebar_bg: 0x151820,
+                    btn_base: 0x222733,
+                    btn_border: 0x3A4152,
+                    tile_base: 0x1B202A,
+                    taskbar_tint: 0x0C0E13,
+                    menu_tint: 0x14171F,
+                    frame_focused: 0x151820,
+                    frame_unfocused: 0x101218,
+                    divider: 0x272C38,
+                },
+                ThemeMode::Light => Self {
+                    is_light: true,
+                    accent: preset.light_accent,
+                    positive: style.positive_light,
+                    caution: style.caution_light,
+                    danger: style.danger_light,
+                    info: style.info_light,
+                    text_primary: 0x0F172A,
+                    text_secondary: 0x334155,
+                    text_muted: 0x64748B,
+                    text_on_accent: 0xFFFFFF,
+                    well_bg: 0xF4F5F7,
+                    well_border: 0xD1D5DB,
+                    card_bg: 0xFFFFFF,
+                    card_border: 0xD8DDE6,
+                    sidebar_bg: 0xECEEF2,
+                    btn_base: 0xE6E9EF,
+                    btn_border: 0x9CA3AF,
+                    tile_base: 0xFFFFFF,
+                    taskbar_tint: 0xF0F2F5,
+                    menu_tint: 0xF8F9FB,
+                    frame_focused: 0xFFFFFF,
+                    frame_unfocused: 0xECEEF2,
+                    divider: 0xD6DBE3,
+                },
+            };
+        }
         match mode {
             ThemeMode::Dark => Self {
                 is_light: false,

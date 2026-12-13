@@ -191,25 +191,8 @@ impl PaintApp {
     }
 
     pub fn view(&self, ui: &mut Ui) {
-        let status = self.status;
-        let sel_idx = self.color_idx;
-        let eraser = self.eraser;
-        ui.canvas(28, |comp, r| {
-            let pal = comp.palette();
-            for (i, &col) in PAINT_SWATCHES.iter().enumerate() {
-                let sx = r.x + (i as i32) * 28;
-                let sy = r.y + 2;
-                let sel = !eraser && sel_idx == i;
-                comp.fill_rounded_rect(sx, sy, 24, 24, col, 255);
-                comp.fill_rect_alpha(sx + 2, sy + 2, 20, 9, 0xFFFFFF, 68);
-                comp.stroke_rect_alpha(sx, sy, 24, 24, if sel { pal.accent } else { pal.card_border }, if sel { 255 } else { 190 });
-                if sel {
-                    comp.stroke_rect_alpha(sx - 1, sy - 1, 26, 26, pal.accent, 235);
-                }
-            }
-            let sw_txt = zirv_flux::font_ui_15().measure_str(status);
-            comp.draw_ui_clipped(r.x + r.w - sw_txt - 2, r.y + 6, r.x + r.w, status, pal.text_muted);
-        });
+        let sel = if self.eraser { None } else { Some(self.color_idx) };
+        ui.color_swatch_bar(&PAINT_SWATCHES, sel, self.status);
 
         ui.button_row(&[
             (PT_FINE, "S", ButtonKind::Secondary, self.brush_size == 1),
@@ -222,24 +205,7 @@ impl PaintApp {
         ]);
 
         let rem = ui.remaining_height().max(120);
-        let pixels = &self.pixels;
-        ui.canvas(rem, |comp, r| {
-            let pal = comp.palette();
-            let scale = ((r.w - 8) / PAINT_W as i32).min((r.h - 8) / PAINT_H as i32).clamp(2, 5);
-            let cw = PAINT_W as i32 * scale;
-            let ch = PAINT_H as i32 * scale;
-            let cx = r.x + (r.w - cw) / 2;
-            let cy = r.y + (r.h - ch).max(0) / 2;
-            comp.fill_rounded_rect(cx - 3, cy - 3, cw + 6, ch + 6, pal.card_border, 220);
-            for py in 0..PAINT_H {
-                let sy = cy + py as i32 * scale;
-                let row = py * PAINT_W;
-                for px in 0..PAINT_W {
-                    comp.fill_rect(cx + px as i32 * scale, sy, scale, scale, pixels[row + px]);
-                }
-            }
-            comp.stroke_rect_alpha(cx - 1, cy - 1, cw + 2, ch + 2, pal.accent, 150);
-        });
+        ui.pixel_grid(rem, PAINT_W, PAINT_H, &self.pixels);
     }
 }
 
@@ -514,16 +480,8 @@ impl CalendarApp {
         let dim = days_in_month(self.view_year, self.view_month);
 
         ui.card(248, |c| {
-            // Weekday labels row
-            c.canvas(20, |comp, r| {
-                let pal = comp.palette();
-                let cw = r.w / 7;
-                for (i, &wd) in WEEKDAYS.iter().enumerate() {
-                    let ww = zirv_flux::font_ui_15().measure_str(wd);
-                    let col = if i == 0 || i == 6 { pal.accent } else { pal.text_muted };
-                    comp.draw_ui(r.x + (i as i32) * cw + (cw - ww) / 2, r.y, wd, col);
-                }
-            });
+            // Weekday labels row via OS-governed column_headers
+            c.column_headers(&WEEKDAYS, true);
 
             // 6x7 day grid using OS-governed button rows
             let mut dbufs = [[0u8; 4]; 7];

@@ -10,7 +10,6 @@
 //!   and a crisp rendered slide canvas + Presenter Mode.
 
 use core::fmt::Write;
-use zirv_flux::{font_ui_15, font_ui_28};
 use zirv_sdk::{AppEffect, ButtonKind, Rect, Tone, Ui, UiStyleSpec, WidgetId};
 use zirv_shell::{sys, BufWriter};
 use zirvos_abi::{KeyCode, KeyEvent};
@@ -795,40 +794,21 @@ impl OfficeApp {
 
         let canvas_h = (ui.remaining_height() - 28).max(180);
         let theme_rgb = SLIDE_THEMES[sl.theme_idx % SLIDE_THEMES.len()];
-        let title = sl.title_str();
-        let body = sl.body_str();
         let slide_no = core::str::from_utf8(hw.as_bytes()).unwrap_or("Slide");
-        let presenting = self.presenting;
-
-        ui.canvas(canvas_h, |comp, r| {
-            // Crisp dark-sapphire / themed presentation slide stage
-            comp.fill_gradient_v(r.x, r.y, r.w, r.h, 0x0B1528, 0x162642);
-            comp.fill_rounded_rect_r(r.x, r.y, r.w, 8, 2, theme_rgb, 255);
-            comp.stroke_rounded_rect_r(r.x, r.y, r.w, r.h, 8, theme_rgb, 185);
-            comp.draw_zirvos_mark(r.x + r.w - 48, r.y + 18, 30, theme_rgb, false);
-
-            let tw = font_ui_28().measure_str(title);
-            let tx = if presenting { r.x + (r.w - tw) / 2 } else { r.x + 28 };
-            comp.draw_heading(tx.max(r.x + 18), r.y + 24, title, 0xF8FAFC);
-            comp.fill_rect_alpha(r.x + 28, r.y + 66, (r.w - 56).max(40), 2, theme_rgb, 210);
-
-            let mut cy = r.y + 84;
-            for line in body.lines() {
-                if cy + 22 > r.y + r.h - 26 {
-                    break;
-                }
-                comp.draw_ui_clipped(r.x + 32, cy, r.x + r.w - 24, line, 0xE2E8F0);
-                cy += 24;
-            }
-            let nw = font_ui_15().measure_str(slide_no);
-            comp.draw_ui(r.x + r.w - nw - 16, r.y + r.h - 24, slide_no, 0x94A3B8);
-            comp.draw_ui(
-                r.x + 18,
-                r.y + r.h - 24,
-                if presenting { "PRESENTING (Left/Right arrows, Esc to exit)" } else { "Type to edit bullets" },
-                0x94A3B8,
-            );
-        });
+        let hint = if self.presenting {
+            "PRESENTING (Left/Right arrows, Esc to exit)"
+        } else {
+            "Type to edit bullets"
+        };
+        ui.slide_stage(
+            canvas_h,
+            sl.title_str(),
+            sl.body_str(),
+            slide_no,
+            hint,
+            theme_rgb,
+            self.presenting,
+        );
     }
 }
 

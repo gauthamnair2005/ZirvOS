@@ -222,16 +222,23 @@ impl RunDialog {
         let pal = comp.palette();
         comp.fill_rounded_rect_r(r.x0 - 6, r.y0 + 6, r.width() + 12, r.height() + 10, 15, 0x000000, 82);
         let border = if pal.is_light { 0x334155 } else { pal.divider };
-        comp.draw_glass_panel_opacity(r.x0, r.y0, r.width(), r.height(), pal.menu_tint, 0, true, border, 255);
-        comp.fill_rounded_rect_r(
-            r.x0 + 2,
-            r.y0 + 2,
-            r.width() - 4,
-            r.height() - 4,
-            9,
-            if pal.is_light { 0xF8FAFC } else { 0x0F172A },
-            if pal.is_light { 210 } else { 218 },
-        );
+        if comp.is_metro() {
+            comp.fill_rect_alpha(r.x0 - 4, r.y0 + 4, r.width() + 8, r.height() + 6, 0x040812, 72);
+            comp.fill_rect_alpha(r.x0, r.y0, r.width(), r.height(), pal.menu_tint, 255);
+            comp.fill_rect_alpha(r.x0, r.y0, r.width(), 3, pal.accent, 255);
+            comp.stroke_rect_alpha(r.x0, r.y0, r.width(), r.height(), pal.accent, 230);
+        } else {
+            comp.draw_glass_panel_opacity(r.x0, r.y0, r.width(), r.height(), pal.menu_tint, 0, true, border, 255);
+            comp.fill_rounded_rect_r(
+                r.x0 + 2,
+                r.y0 + 2,
+                r.width() - 4,
+                r.height() - 4,
+                9,
+                if pal.is_light { 0xF8FAFC } else { 0x0F172A },
+                if pal.is_light { 210 } else { 218 },
+            );
+        }
 
         // Header
         comp.draw_icon_18(IconId::Terminal, r.x0 + 18, r.y0 + 14, pal.accent);
@@ -247,8 +254,7 @@ impl RunDialog {
         let fx = r.x0 + 20;
         let fy = r.y0 + 66;
         let fw = RUN_W - 40;
-        comp.fill_rounded_rect_r(fx, fy, fw, 36, 7, pal.well_bg, 250);
-        comp.stroke_rounded_rect_r(fx, fy, fw, 36, 7, pal.accent, 225);
+        comp.draw_input_box(fx, fy, fw, 36, pal.accent, true, false);
         let txt = self.input_str();
         if txt.is_empty() {
             comp.draw_ui(fx + 12, fy + 9, "e.g. browser, office, https://example.com, caps", pal.text_muted);

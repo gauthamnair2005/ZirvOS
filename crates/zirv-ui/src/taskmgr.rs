@@ -8,7 +8,6 @@
 //! - **Devices**: Clean overview of active system components and connected hardware.
 
 use core::fmt::Write;
-use zirv_flux::FluxCompositor;
 use zirv_sdk::{ButtonKind, Rect, Tone, Ui, UiStyleSpec, WidgetId};
 use zirv_shell::{cstr_trim, BufWriter};
 use zirvos_abi::{AudioInfo, DeviceRecord, DriverRecord, GpuInfo, NetInfo, SysInfo, TaskRecord};
@@ -277,10 +276,7 @@ impl TaskManagerApp {
                     let mut hw = BufWriter::new(&mut hbuf);
                     let _ = write!(hw, "Processor  ({}%)", cur_cpu);
                     c.section_title(core::str::from_utf8(hw.as_bytes()).unwrap_or("Processor"), Tone::Accent);
-                    c.canvas(84, |comp: &mut FluxCompositor, r| {
-                        let col = comp.palette().accent;
-                        comp.draw_sparkline_graph(r.x, r.y, r.w, r.h, &self.cpu_hist, col);
-                    });
+                    c.sparkline(84, &self.cpu_hist, Tone::Accent);
                     let mut mbuf = [0u8; 40];
                     let mut mw = BufWriter::new(&mut mbuf);
                     let _ = write!(mw, "{} active tasks running", data.sys.active_threads);
@@ -293,10 +289,7 @@ impl TaskManagerApp {
                     let mut hw = BufWriter::new(&mut hbuf);
                     let _ = write!(hw, "Memory  ({}%)", cur_mem);
                     c.section_title(core::str::from_utf8(hw.as_bytes()).unwrap_or("Memory"), Tone::Positive);
-                    c.canvas(84, |comp: &mut FluxCompositor, r| {
-                        let col = comp.palette().positive;
-                        comp.draw_sparkline_graph(r.x, r.y, r.w, r.h, &self.mem_hist, col);
-                    });
+                    c.sparkline(84, &self.mem_hist, Tone::Positive);
                     let mut mbuf = [0u8; 44];
                     let mut mw = BufWriter::new(&mut mbuf);
                     let _ = write!(mw, "{} MB used of {} MB", used_mb, total_mb);
@@ -316,10 +309,7 @@ impl TaskManagerApp {
                         if online { "Network  (Connected)" } else { "Network  (Offline)" },
                         if online { Tone::Info } else { Tone::Muted },
                     );
-                    c.canvas(84, |comp: &mut FluxCompositor, r| {
-                        let col = comp.palette().info;
-                        comp.draw_sparkline_graph(r.x, r.y, r.w, r.h, &self.net_hist, col);
-                    });
+                    c.sparkline(84, &self.net_hist, Tone::Info);
                     let mut nb = [0u8; 48];
                     let mut nw = BufWriter::new(&mut nb);
                     let _ = write!(

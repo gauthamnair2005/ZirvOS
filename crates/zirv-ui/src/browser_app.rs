@@ -11,8 +11,7 @@
 //!   page fetching using Ring-0 DNS (`sys::net_dns_lookup`) + `sys::net_https_get`.
 
 use core::fmt::Write;
-use zirv_flux::font_ui_15;
-use zirv_sdk::{AppEffect, ButtonKind, Rect, Tone, Ui, UiStyleSpec, WidgetId};
+use zirv_sdk::{AppEffect, ButtonKind, DocBlock, DocBlockKind, Rect, Tone, Ui, UiStyleSpec, WidgetId};
 use zirv_shell::{sys, BufWriter};
 use zirvos_abi::{KeyCode, KeyEvent};
 
@@ -566,76 +565,33 @@ impl BrowserApp {
             ],
         );
 
-        // Rendered HTML/CSS/JS Viewport Canvas
+        // Rendered HTML/CSS/JS Viewport via OS-governed document_view (zero raw pixel calls in Browser!)
         let vh = (ui.remaining_height() - 22).max(180);
-        let title = self.title_str();
-        let blocks = &self.blocks[..self.block_count];
-        let scroll = self.scroll_y;
-
-        ui.canvas(vh, |comp, r| {
-            let pal = comp.palette();
-            let page_bg = if pal.is_light { 0xFFFFFF } else { 0x0E1625 };
-            let page_fg = if pal.is_light { 0x0F172A } else { 0xE2E8F0 };
-            comp.fill_rounded_rect_r(r.x, r.y, r.w, r.h, 8, page_bg, 248);
-            comp.stroke_rounded_rect_r(r.x, r.y, r.w, r.h, 8, pal.card_border, 190);
-
-            // Page title banner strip
-            comp.fill_rounded_rect_r(r.x + 2, r.y + 2, r.w - 4, 24, 6, pal.sidebar_bg, 235);
-            comp.draw_ui_clipped(r.x + 12, r.y + 5, r.x + r.w - 12, title, pal.text_secondary);
-
-            let mut cy = r.y + 36;
-            for b in blocks.iter().skip(scroll) {
-                if cy + 20 > r.y + r.h - 8 {
-                    break;
-                }
-                let text = b.text_str();
-                match b.kind {
-                    BlockKind::Heading1 => {
-                        let col = b.fg_rgb.unwrap_or(pal.accent);
-                        comp.draw_heading(r.x + 16, cy, text, col);
-                        cy += 34;
-                    }
-                    BlockKind::Heading2 => {
-                        let col = b.fg_rgb.unwrap_or(pal.accent);
-                        comp.draw_ui_clipped(r.x + 16, cy, r.x + r.w - 16, text, col);
-                        comp.fill_rect_alpha(r.x + 16, cy + 18, (font_ui_15().measure_str(text)).min(r.w - 32), 1, col, 130);
-                        cy += 24;
-                    }
-                    BlockKind::Bullet => {
-                        let col = b.fg_rgb.unwrap_or(page_fg);
-                        comp.fill_circle_aa(r.x + 24, cy + 8, 3, pal.accent, 230);
-                        comp.draw_ui_clipped(r.x + 34, cy, r.x + r.w - 16, text, col);
-                        cy += 21;
-                    }
-                    BlockKind::Code | BlockKind::JsConsole => {
-                        let bg = b.bg_rgb.unwrap_or(0x0B1528);
-                        let fg = b.fg_rgb.unwrap_or(0x38BDF8);
-                        comp.fill_rounded_rect_r(r.x + 14, cy - 2, r.w - 28, 22, 5, bg, 235);
-                        comp.draw_mono(r.x + 22, cy + 2, r.x + r.w - 20, text, fg);
-                        cy += 26;
-                    }
-                    BlockKind::Link => {
-                        let col = b.fg_rgb.unwrap_or(0x2563EB);
-                        comp.draw_ui_clipped(r.x + 16, cy, r.x + r.w - 16, text, col);
-                        let lw = font_ui_15().measure_str(text).min(r.w - 32);
-                        comp.fill_rect_alpha(r.x + 16, cy + 16, lw, 1, col, 200);
-                        cy += 21;
-                    }
-                    BlockKind::Rule => {
-                        comp.fill_rect_alpha(r.x + 16, cy + 6, r.w - 32, 1, pal.divider, 180);
-                        cy += 14;
-                    }
-                    BlockKind::Paragraph => {
-                        if let Some(bg) = b.bg_rgb {
-                            comp.fill_rounded_rect_r(r.x + 14, cy - 2, r.w - 28, 22, 5, bg, 180);
-                        }
-                        let col = b.fg_rgb.unwrap_or(page_fg);
-                        comp.draw_ui_clipped(r.x + 16, cy, r.x + r.w - 16, text, col);
-                        cy += 21;
-                    }
-                }
-            }
-        });
+        let mut doc_blocks = [DocBlock {
+            kind: DocBlockKind::Paragraph,
+            text: "",
+            fg_rgb: None,
+            bg_rgb: None,
+        }; MAX_BLOCKS];
+        let count = self.block_count.min(MAX_BLOCKS);
+        for (i, b) in self.blocks[..count].iter().enumerate() {
+            doc_blocks[i] = DocBlock {
+                kind: match b.kind {
+                    BlockKind::Heading1 => DocBlockKind::Heading1,
+                    BlockKind::Heading2 => DocBlockKind::Heading2,
+                    BlockKind::Paragraph => DocBlockKind::Paragraph,
+                    BlockKind::Bullet => DocBlockKind::Bullet,
+                    BlockKind::Code => DocBlockKind::Code,
+                    BlockKind::JsConsole => DocBlockKind::JsConsole,
+                    BlockKind::Link => DocBlockKind::Link,
+                    BlockKind::Rule => DocBlockKind::Rule,
+                },
+                text: b.text_str(),
+                fg_rgb: b.fg_rgb,
+                bg_rgb: b.bg_rgb,
+            };
+        }
+        ui.document_view(vh, self.title_str(), &doc_blocks[..count], self.scroll_y);
         ui.text(self.status, Tone::Muted);
     }
 }

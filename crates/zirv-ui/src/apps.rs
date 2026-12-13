@@ -5,7 +5,6 @@
 //! - **Clock**: Live digital clock, date, and Stopwatch
 
 use core::fmt::Write;
-use zirv_flux::font_ui_15;
 use zirv_sdk::{AppEffect, ButtonKind, IconId, Rect, Tone, Ui, UiStyleSpec, WidgetId};
 use zirv_shell::{sys, BufWriter};
 use zirvos_abi::{KeyCode, KeyEvent, NetInfo, RtcTime};
@@ -192,45 +191,7 @@ impl NotesApp {
         ui.card_fill(|c| {
             let h = c.remaining_height().max(48);
             let text = core::str::from_utf8(&self.buf[..self.len]).unwrap_or("");
-            c.canvas(h, |comp, r| {
-                let pal = comp.palette();
-                let f = font_ui_15();
-                let line_h = 22i32;
-                let max_x = r.x + r.w - 4;
-                let max_y = r.y + r.h - 18;
-                let mut cx = r.x;
-                let mut cy = r.y;
-
-                if self.sel_all && self.len > 0 {
-                    comp.fill_rounded_rect_r(r.x - 2, r.y - 2, r.w + 4, r.h + 4, 6, pal.accent, 36);
-                }
-                for b in text.bytes() {
-                    if b == b'\n' {
-                        cx = r.x;
-                        cy += line_h;
-                        if cy > max_y {
-                            break;
-                        }
-                        continue;
-                    }
-                    let adv = f.advance(b);
-                    if cx + adv > max_x {
-                        cx = r.x;
-                        cy += line_h;
-                        if cy > max_y {
-                            break;
-                        }
-                    }
-                    let ch = [b];
-                    if let Ok(s) = core::str::from_utf8(&ch) {
-                        comp.draw_ui(cx, cy, s, pal.text_primary);
-                    }
-                    cx += adv;
-                }
-                if focused && cy <= max_y {
-                    comp.fill_rect(cx + 1, cy + 2, 2, 16, pal.accent);
-                }
-            });
+            c.text_editor(h, text, focused, self.sel_all);
         });
     }
 }
