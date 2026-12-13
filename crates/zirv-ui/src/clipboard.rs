@@ -239,19 +239,20 @@ impl ClipboardManager {
 
                 if is_hov || i == 0 {
                     if comp.is_metro() {
-                        comp.fill_rect_alpha(
+                        comp.fill_rounded_rect_r(
                             rx,
                             ry,
                             rw,
                             rh,
-                            if is_hov { pal.accent } else { pal.well_bg },
-                            if is_hov { 34 } else { 255 },
+                            7,
+                            if is_hov { pal.accent } else { pal.card_bg },
+                            if is_hov { 38 } else { 195 },
                         );
                         if is_sel {
-                            comp.fill_rect_alpha(rx, ry, 4, rh, pal.accent, 255);
-                            comp.stroke_rect_alpha(rx, ry, rw, rh, pal.accent, 255);
+                            comp.fill_rounded_rect_r(rx + 2, ry + 5, 3, (rh - 10).max(8), 2, pal.accent, 255);
+                            comp.stroke_rounded_rect_r(rx, ry, rw, rh, 7, pal.accent, 235);
                         } else {
-                            comp.stroke_rect_alpha(rx, ry, rw, rh, pal.divider, 255);
+                            comp.stroke_rounded_rect_r(rx, ry, rw, rh, 7, pal.divider, 185);
                         }
                     } else {
                         comp.fill_rounded_rect_r(

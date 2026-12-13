@@ -785,6 +785,27 @@ pub fn power_control(action: PowerAction) -> ! {
     loop {}
 }
 
+/// Query ACPI power profile, laptop/desktop chassis identification, and live battery telemetry.
+pub fn power_info() -> KResult<zirvos_abi::PowerInfo> {
+    let mut info = zirvos_abi::PowerInfo::default();
+    to_result(raw_syscall6(
+        Syscall::PowerInfo,
+        &mut info as *mut zirvos_abi::PowerInfo as u64,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ))?;
+    Ok(info)
+}
+
+/// Control hardware screen blank / backlight sleep (`blank = true` turns off backlight / DPMS).
+pub fn display_set_blank(blank: bool) -> KResult<()> {
+    let flag = if blank { 2u32 << 16 } else { 1u32 << 16 };
+    display_set_mode(0, 0, 0, flag, 0)
+}
+
 /// Query detailed Zirv3D v2.0 hardware GPU accelerator capabilities.
 pub fn gpu_caps() -> KResult<zirvos_abi::GpuCaps> {
     let mut caps = zirvos_abi::GpuCaps::default();

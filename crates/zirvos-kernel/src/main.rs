@@ -283,7 +283,7 @@ pub extern "sysv64" fn _start(boot_info: &'static BootInfo) -> ! {
     arch::caps::set_hw_flags(nvme_cnt, wifi_present, bt_present);
     drivers::splash::update(76, 15, "Setting up sound...", None);
     let audio_info = drivers::audio::init();
-    drivers::power::init();
+    drivers::power::init_with_acpi(boot_info.rsdp_phys);
     kprintln!("[tpad] Generic Touchpad HAL: {}", drivers::touchpad_hal::summary_line());
     if drivers::usb_storage::drive_count() > 0 {
         kprintln!("[usb]  {} USB Pendrive(s) attached", drivers::usb_storage::drive_count());

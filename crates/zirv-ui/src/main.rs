@@ -22,6 +22,7 @@ mod installer;
 mod login;
 mod office_app;
 mod run_dialog;
+mod screensaver;
 mod settings_app;
 mod store_updater;
 mod taskmgr;
@@ -37,6 +38,7 @@ use installer::InstallerApp;
 use login::{LoginEvent, LoginOverlay};
 use office_app::OfficeApp;
 use run_dialog::{eval_simple_math, RunAction, RunDialog};
+use screensaver::{ScreensaverEngine, ScreensaverMode};
 use settings_app::{SettingsTab, SettingsViewData, WirelessUiState};
 use store_updater::{StoreApp, StoreOutcome, UpdaterApp};
 use taskmgr::{AppSummary, TaskManagerApp, TaskMgrAction, TaskMgrViewData};
@@ -50,8 +52,8 @@ use zirv_sdk::{AppEffect, Rect, Tone, Ui, WidgetId};
 use zirv_shell::{cstr_trim, execute_pipeline, sys, BufWriter, ExecOutcome, History, MAX_LINE};
 use zirvos_abi::{
     AudioInfo, BtInfo, CpuCaps, DeviceRecord, DiskRecord, DisplayMode, DriverRecord, GpuInfo,
-    KeyCode, KeyEvent, MouseState, NetInfo, PowerAction, RtcTime, SessionInfo, StoreEntryInfo,
-    SysInfo, TaskRecord, WifiInfo,
+    KeyCode, KeyEvent, MouseState, NetInfo, PowerAction, PowerInfo, RtcTime, SessionInfo,
+    StoreEntryInfo, SysInfo, TaskRecord, WifiInfo,
 };
 
 const TASKBAR_H: i32 = 50;
@@ -125,6 +127,7 @@ enum HoverTarget {
     TaskbarStart,
     TaskbarTab(usize),
     TaskbarAudio,
+    TaskbarBattery,
     TaskbarNet,
     TaskbarClock,
     TaskbarPower,
@@ -135,6 +138,7 @@ enum HoverTarget {
     StartReboot,
     StartShutdown,
     ContextItem(usize),
+    AudioFlyoutSlider,
     AudioFlyoutBtn(usize),
     WinTitle(usize),
     WinMin(usize),
@@ -195,6 +199,11 @@ enum DragState {
         moved: bool,
     },
     PaintCanvas,
+    /// Active interactive slider drag (`kind`: `0` = Settings Volume, `1` = Settings Brightness, `2` = Flyout Volume).
+    Slider {
+        kind: u8,
+        track: Rect,
+    },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -949,6 +958,7 @@ struct CachedTelemetry {
     net: NetInfo,
     wifi: WifiInfo,
     bt: BtInfo,
+    power: PowerInfo,
     session: SessionInfo,
     audio: AudioInfo,
     rtc: RtcTime,
@@ -985,6 +995,9 @@ impl CachedTelemetry {
         }
         if let Ok(b) = sys::bt_status() {
             self.bt = b;
+        }
+        if let Ok(p) = sys::power_info() {
+            self.power = p;
         }
         if let Ok(sess) = sys::user_session() {
             self.session = sess;
@@ -1026,6 +1039,12 @@ static mut LOGIN_OVERLAY: LoginOverlay = LoginOverlay::new();
 static mut RUN_DIALOG: RunDialog = RunDialog::new();
 static mut CLIPBOARD: ClipboardManager = ClipboardManager::new();
 static mut WIRELESS_UI: WirelessUiState = WirelessUiState::new();
+static mut SCREENSAVER: ScreensaverEngine = ScreensaverEngine::empty();
+
+#[inline]
+fn screensaver() -> &'static mut ScreensaverEngine {
+    unsafe { &mut *core::ptr::addr_of_mut!(SCREENSAVER) }
+}
 
 #[inline]
 fn wireless_ui() -> &'static mut WirelessUiState {
@@ -1240,6 +1259,29 @@ static mut TELEMETRY: CachedTelemetry = CachedTelemetry {
         fw_loaded: 0,
         controller_name: [0; 32],
     },
+    power: PowerInfo {
+        form_factor: 1,
+        acpi_rev: 0,
+        pm_profile: 0,
+        ec_present: 0,
+        battery_present: 0,
+        ac_online: 1,
+        charging: 0,
+        discharging: 0,
+        critical_low: 0,
+        percent: 100,
+        s5_ready: 0,
+        _pad: 0,
+        voltage_mv: 0,
+        rate_mw: 0,
+        estimated_mins: 0,
+        chassis_type: 0,
+        remaining_mwh: 0,
+        full_mwh: 0,
+        design_mwh: 0,
+        chassis_label: [0; 24],
+        battery_model: [0; 24],
+    },
     session: SessionInfo {
         uid: 0,
         role: 2,
@@ -1427,10 +1469,10 @@ const START_ORB_R: i32 = 22;
 const TB_TAB_X0: i32 = 66;
 const TB_TAB_W: i32 = 136;
 const TB_TAB_STRIDE: i32 = 142;
-const TB_TRAY_W: i32 = 298;
-const ICON_W: i32 = 94;
+const TB_TRAY_W: i32 = 368;
+const ICON_W: i32 = 112;
 const ICON_H: i32 = 80;
-const ICON_COL_W: i32 = 106;
+const ICON_COL_W: i32 = 122;
 const ICON_ROW_H: i32 = 92;
 const ICON_X0: i32 = 20;
 const ICON_Y0: i32 = 24;
@@ -1495,17 +1537,6 @@ fn audio_nudge_volume(tel: &mut CachedTelemetry, delta: i32) {
     }
 }
 
-fn audio_set_level(tel: &mut CachedTelemetry, v: u8) {
-    let _ = sys::audio_set_volume(v);
-    if v > 0 && tel.audio.muted != 0 {
-        let _ = sys::audio_set_mute(false);
-    }
-    refresh_audio(tel);
-    if tel.audio.muted == 0 && v > 0 {
-        let _ = sys::audio_play_tone(660, 40);
-    }
-}
-
 fn audio_toggle_mute(tel: &mut CachedTelemetry) {
     let _ = sys::audio_set_mute(tel.audio.muted == 0);
     refresh_audio(tel);
@@ -1551,6 +1582,65 @@ fn draw_speaker_glyph(comp: &mut FluxCompositor, x: i32, y: i32, rgb: u32, muted
     }
 }
 
+/// Crisp anti-aliased battery / AC power glyph for the Taskbar Tray.
+/// On laptops with battery, renders shell + dynamic fill + charging bolt + pulsing RED low-battery
+/// warning light (`<= 15%` unplugged). On Desktop PCs, renders a calm AC plug/power indicator.
+fn draw_battery_glyph(comp: &mut FluxCompositor, x: i32, y: i32, p: &PowerInfo, pulse_on: bool, fg: u32) {
+    let is_laptop = p.form_factor == 2 || p.battery_present != 0;
+    if !is_laptop {
+        // Sleek AC plug / Desktop power icon (16x14)
+        comp.fill_rounded_rect_r(x + 2, y + 4, 10, 8, 3, fg, 235);
+        comp.fill_rect_alpha(x + 4, y + 1, 2, 4, fg, 235);
+        comp.fill_rect_alpha(x + 8, y + 1, 2, 4, fg, 235);
+        comp.fill_rect_alpha(x + 6, y + 12, 2, 3, fg, 220);
+        return;
+    }
+
+    // Battery body (22x12) + positive terminal nub (2x6)
+    let bx = x;
+    let by = y + 2;
+    let bw = 22;
+    let bh = 12;
+    let fill_col = if p.critical_low != 0 {
+        0xEF4444
+    } else if p.charging != 0 {
+        0x10B981
+    } else if p.percent <= 25 {
+        0xF59E0B
+    } else {
+        fg
+    };
+    let rim_col = if p.critical_low != 0 { 0xEF4444 } else { fg };
+    comp.stroke_rounded_rect_r(bx, by, bw, bh, 3, rim_col, 235);
+    comp.fill_rounded_rect_r(bx + bw, by + 3, 2, 6, 1, rim_col, 235);
+
+    let max_fw = bw - 4;
+    let fw = ((max_fw as u32 * p.percent.min(100) as u32 + 50) / 100).max(if p.percent > 0 { 2 } else { 0 }) as i32;
+    if fw > 0 {
+        comp.fill_rounded_rect_r(bx + 2, by + 2, fw.min(max_fw), bh - 4, 2, fill_col, 245);
+    }
+
+    // Charging bolt highlight
+    if p.charging != 0 {
+        comp.draw_line_aa(bx + 11, by + 1, bx + 8, by + 6, 0xFFFFFF);
+        comp.draw_line_aa(bx + 8, by + 6, bx + 13, by + 6, 0xFFFFFF);
+        comp.draw_line_aa(bx + 13, by + 6, bx + 10, by + 11, 0xFFFFFF);
+    }
+
+    // Pulsing vivid RED Low-Battery Warning Light!
+    if p.critical_low != 0 {
+        let led_x = bx + bw - 2;
+        let led_y = by - 2;
+        if pulse_on {
+            comp.fill_circle_aa(led_x, led_y, 6, 0xEF4444, 110);
+            comp.fill_circle_aa(led_x, led_y, 3, 0xFF2E2E, 255);
+            comp.fill_circle_aa(led_x - 1, led_y - 1, 1, 0xFFFFFF, 220);
+        } else {
+            comp.fill_circle_aa(led_x, led_y, 3, 0x991B1B, 225);
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn draw_desktop_icon(
     comp: &mut FluxCompositor,
@@ -1565,24 +1655,32 @@ fn draw_desktop_icon(
     let pal = comp.palette();
     if comp.is_metro() {
         if lifted {
-            comp.fill_rect_alpha(ix + 3, iy + 5, ICON_W, ICON_H, 0x000000, 64);
+            comp.fill_rounded_rect_r(ix + 3, iy + 5, ICON_W, ICON_H, 10, 0x000000, 64);
         }
         if hovered || lifted {
-            let hover_bg = if pal.is_light { 0xFFFFFF } else { 0x1E2430 };
-            comp.fill_rect_alpha(ix, iy, ICON_W, ICON_H, hover_bg, if lifted { 230 } else { 185 });
-            comp.stroke_rect_alpha(ix, iy, ICON_W, ICON_H, if lifted { pal.accent } else { col }, 235);
+            let hover_bg = if pal.is_light { 0xFFFFFF } else { 0x1E2534 };
+            let ha = if comp.has_translucency() {
+                if lifted { 215 } else { 155 }
+            } else {
+                230
+            };
+            comp.fill_rounded_rect_r(ix, iy, ICON_W, ICON_H, 10, hover_bg, ha);
+            comp.stroke_rounded_rect_r(ix, iy, ICON_W, ICON_H, 10, if lifted { pal.accent } else { col }, 220);
         }
-        // Signature Modern Metro bold colored flat square icon tile with pure white vector glyph!
+        // Smooth AA rounded Modern Metro icon tile with luminous top edge & pure white glyph!
         let tile_col = if hovered || lifted {
             zirv_flux::blend_rgb_fast(col, 0xFFFFFF, 22)
         } else {
             col
         };
-        comp.fill_rect_alpha(ix + 25, iy + 8, 44, 42, tile_col, 245);
-        comp.draw_icon_28(icon, ix + 33, iy + 15, 0xFFFFFF);
+        let tx0 = ix + (ICON_W - 44) / 2;
+        comp.fill_rounded_rect_r(tx0, iy + 10, 44, 42, 10, 0x050A14, 52);
+        comp.fill_rounded_rect_r(tx0, iy + 8, 44, 42, 10, tile_col, 245);
+        comp.fill_rect_alpha(tx0 + 8, iy + 9, 28, 1, 0xFFFFFF, 90);
+        comp.draw_icon_28(icon, tx0 + 8, iy + 15, 0xFFFFFF);
         let lw = font_ui_15().measure_str(label);
         let tx = ix + (ICON_W - lw) / 2;
-        comp.draw_ui(tx, iy + 55, label, pal.text_primary);
+        comp.draw_ui_fixed(tx.max(ix + 2), iy + 55, ix + ICON_W - 2, label, pal.text_primary);
         return;
     }
     if lifted {
@@ -1600,10 +1698,11 @@ fn draw_desktop_icon(
         }
     }
     let icon_col = if pal.is_light { col } else { zirv_flux::blend_rgb_fast(col, 0xE2E8F0, 100) };
+    let tx0 = ix + (ICON_W - 44) / 2;
     if comp.is_transparent() {
         // Pure clear crystal jewel icon badge (smooth rounded corners, zero opaque white square!)
         comp.fill_rounded_rect_r(
-            ix + 25,
+            tx0,
             iy + 8,
             44,
             42,
@@ -1611,10 +1710,10 @@ fn draw_desktop_icon(
             0x050A14,
             if pal.is_light { 34 } else { 68 },
         );
-        comp.fill_rounded_rect_r(ix + 27, iy + 9, 40, 15, 7, 0xFFFFFF, if hovered || lifted { 42 } else { 26 });
-        comp.fill_rect_alpha(ix + 34, iy + 9, 26, 1, 0xFFFFFF, if hovered || lifted { 165 } else { 118 });
+        comp.fill_rounded_rect_r(tx0 + 2, iy + 9, 40, 15, 7, 0xFFFFFF, if hovered || lifted { 42 } else { 26 });
+        comp.fill_rect_alpha(tx0 + 9, iy + 9, 26, 1, 0xFFFFFF, if hovered || lifted { 165 } else { 118 });
         comp.stroke_rounded_rect_r(
-            ix + 25,
+            tx0,
             iy + 8,
             44,
             42,
@@ -1624,13 +1723,13 @@ fn draw_desktop_icon(
         );
     } else {
         let badge_bg = if pal.is_light { 0xFFFFFF } else { 0x1A2130 };
-        comp.fill_rounded_rect_r(ix + 25, iy + 8, 44, 42, 10, badge_bg, 235);
-        comp.stroke_rounded_rect_r(ix + 25, iy + 8, 44, 42, 10, if hovered || lifted { icon_col } else { pal.divider }, 165);
+        comp.fill_rounded_rect_r(tx0, iy + 8, 44, 42, 10, badge_bg, 235);
+        comp.stroke_rounded_rect_r(tx0, iy + 8, 44, 42, 10, if hovered || lifted { icon_col } else { pal.divider }, 165);
     }
-    comp.draw_icon_28(icon, ix + 33, iy + 15, icon_col);
+    comp.draw_icon_28(icon, tx0 + 8, iy + 15, icon_col);
     let lw = font_ui_15().measure_str(label);
     let tx = ix + (ICON_W - lw) / 2;
-    comp.draw_ui(tx, iy + 55, label, pal.text_primary);
+    comp.draw_ui_fixed(tx.max(ix + 2), iy + 55, ix + ICON_W - 2, label, pal.text_primary);
 }
 
 impl Desktop {
@@ -1641,8 +1740,8 @@ impl Desktop {
         let games_h = 544.min(sh - TASKBAR_H - 48);
         let games_x = ((sw - games_w) / 2).max(120);
         let games_y = ((sh - TASKBAR_H - games_h) / 2).max(32);
-        let set_w = 816.min(sw - 120);
-        let set_h = 624.min(sh - TASKBAR_H - 28);
+        let set_w = 880.min(sw - 64);
+        let set_h = 692.min(sh - TASKBAR_H - 24);
         let set_x = ((sw - set_w) / 2).max(120);
         let set_y = ((sh - TASKBAR_H - set_h) / 2).max(20);
         let tm_w = 620.min(sw - 120);
@@ -1921,6 +2020,7 @@ impl Desktop {
     }
 
     fn settings_data<'a>(&self, net_ui: &'a NetUiApp, tel: &'a CachedTelemetry) -> SettingsViewData<'a> {
+        let sv = screensaver();
         SettingsViewData {
             tab: self.settings_tab,
             theme_mode: self.theme_mode,
@@ -1929,6 +2029,9 @@ impl Desktop {
             font_style: self.font_style,
             cursor_theme: self.cursor_theme,
             pointer_speed_pct: self.pointer_speed_pct,
+            saver_mode: sv.mode as u8,
+            saver_delay_sec: sv.saver_delay_sec,
+            blank_delay_sec: sv.blank_delay_sec,
             style: self.style,
             sys: &tel.sys,
             gpu: &tel.gpu,
@@ -1937,6 +2040,7 @@ impl Desktop {
             net: &tel.net,
             wifi: &tel.wifi,
             bt: &tel.bt,
+            power: &tel.power,
             session: &tel.session,
             net_ui,
             wireless: wireless_ui(),
@@ -2240,6 +2344,7 @@ impl Desktop {
             self.font_style as u8,
             self.cursor_theme as u8,
             self.style.visual_style as u8,
+            self.style.ui_scale_pct.clamp(100, 140) as u8,
         ];
         let _ = sys::store_write(APPEARANCE_KEY, &b);
     }
@@ -2289,7 +2394,7 @@ impl Desktop {
             }
         }
 
-        let mut ap = [0u8; 6];
+        let mut ap = [0u8; 7];
         if let Ok(n) = sys::store_read(APPEARANCE_KEY, &mut ap) {
             if n >= 3 {
                 self.theme_mode = if ap[0] == 0 { ThemeMode::Dark } else { ThemeMode::Light };
@@ -2306,6 +2411,9 @@ impl Desktop {
                 } else {
                     VisualStyle::ModernMetro
                 };
+            }
+            if n >= 7 && ap[6] >= 100 && ap[6] <= 140 {
+                self.style.ui_scale_pct = ap[6] as u16;
             }
         }
     }
@@ -2407,17 +2515,26 @@ impl Desktop {
         HoverTarget::None
     }
 
+    fn flyout_slider_rect(&self, sw: i32, sh: i32) -> Rect {
+        let fr = self.audio_flyout_rect(sw, sh);
+        Rect::new(fr.x0 + 14, fr.y0 + 58, FLYOUT_W - 28 - 54, 26)
+    }
+
     fn flyout_hit(&self, px: i32, py: i32, sw: i32, sh: i32) -> HoverTarget {
         let fr = self.audio_flyout_rect(sw, sh);
-        let bw4 = (FLYOUT_W - 56) / 4;
-        for i in 0..4 {
-            let bx = fr.x0 + 16 + (i as i32) * (bw4 + 8);
-            if pt_in(px, py, bx, fr.y0 + 92, bw4, 32) {
-                return HoverTarget::AudioFlyoutBtn(i);
-            }
+        let sl = self.flyout_slider_rect(sw, sh);
+        if sl.contains(px, py) {
+            return HoverTarget::AudioFlyoutSlider;
+        }
+        let bw2 = (FLYOUT_W - 40) / 2;
+        if pt_in(px, py, fr.x0 + 16, fr.y0 + 94, bw2, 32) {
+            return HoverTarget::AudioFlyoutBtn(0); // Mute / Unmute
+        }
+        if pt_in(px, py, fr.x0 + 24 + bw2, fr.y0 + 94, bw2, 32) {
+            return HoverTarget::AudioFlyoutBtn(1); // Test Sound
         }
         if pt_in(px, py, fr.x0 + 16, fr.y0 + 134, FLYOUT_W - 32, 28) {
-            return HoverTarget::AudioFlyoutBtn(4);
+            return HoverTarget::AudioFlyoutBtn(2); // Sound settings
         }
         HoverTarget::None
     }
@@ -2490,6 +2607,9 @@ impl Desktop {
                 if px >= bx && px < bx + TB_TAB_W {
                     return HoverTarget::TaskbarTab(i);
                 }
+            }
+            if px >= sw - 364 && px < sw - 298 {
+                return HoverTarget::TaskbarBattery;
             }
             if px >= sw - 294 && px < sw - 254 {
                 return HoverTarget::TaskbarAudio;
@@ -2661,6 +2781,7 @@ impl Desktop {
             }
             HoverTarget::TaskbarStart
             | HoverTarget::TaskbarTab(_)
+            | HoverTarget::TaskbarBattery
             | HoverTarget::TaskbarAudio
             | HoverTarget::TaskbarNet
             | HoverTarget::TaskbarClock
@@ -2672,7 +2793,9 @@ impl Desktop {
             | HoverTarget::StartReboot
             | HoverTarget::StartShutdown => self.start_menu_rect(sh).expand(12),
             HoverTarget::ContextItem(_) => self.ctx_menu.rect(),
-            HoverTarget::AudioFlyoutBtn(_) => self.audio_flyout_rect(sw, sh).expand(12),
+            HoverTarget::AudioFlyoutSlider | HoverTarget::AudioFlyoutBtn(_) => {
+                self.audio_flyout_rect(sw, sh).expand(12)
+            }
             HoverTarget::WinTitle(idx)
             | HoverTarget::WinMin(idx)
             | HoverTarget::WinMax(idx)
@@ -2900,6 +3023,29 @@ impl Desktop {
     // Input handling
     // ------------------------------------------------------------------
 
+    fn apply_slider_value(&mut self, kind: u8, pct: u32, tel: &mut CachedTelemetry) {
+        match kind {
+            0 | 2 => {
+                // Settings Volume slider (0) or Audio Flyout Volume slider (2)
+                let v = pct.min(100) as u8;
+                let _ = sys::audio_set_volume(v);
+                if v > 0 && tel.audio.muted != 0 {
+                    let _ = sys::audio_set_mute(false);
+                }
+                refresh_audio(tel);
+            }
+            1 => {
+                // Settings Display Brightness slider (10..=100%)
+                let b = pct.clamp(10, 100);
+                let _ = sys::display_set_mode(0, 0, 0, 0, b);
+                if let Ok(g) = sys::gpu_info() {
+                    tel.gpu = g;
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn handle_settings_click(
         &mut self,
         px: i32,
@@ -2909,13 +3055,53 @@ impl Desktop {
     ) -> bool {
         let win = self.windows[3];
         let rect = Rect::new(win.x + 14, win.y + TITLEBAR_H + 10, win.w - 28, win.h - TITLEBAR_H - 20);
-        let id = {
+        let (id, track_opt) = {
             let data = self.settings_data(net_ui, tel);
-            settings_app::hit_test_settings(&data, rect, px, py)
+            let hit = settings_app::hit_test_settings(&data, rect, px, py);
+            let tr = match hit {
+                Some(wid)
+                    if wid == WidgetId(settings_app::ID_VOL_SLIDER)
+                        || wid == WidgetId(settings_app::ID_BRIGHT_SLIDER)
+                        || wid == WidgetId(settings_app::ID_WIFI_SCROLL_TRACK)
+                        || wid == WidgetId(settings_app::ID_BT_SCROLL_TRACK) =>
+                {
+                    settings_app::find_settings_rect(&data, rect, wid)
+                }
+                _ => None,
+            };
+            (hit, tr)
         };
         let Some(id) = id else {
             return false;
         };
+        if id == WidgetId(settings_app::ID_VOL_SLIDER) {
+            if let Some(track) = track_opt {
+                let pct = Ui::slider_pct_from_x(track, px);
+                self.apply_slider_value(0, pct, tel);
+                self.drag = DragState::Slider { kind: 0, track };
+            }
+            return false;
+        }
+        if id == WidgetId(settings_app::ID_BRIGHT_SLIDER) {
+            if let Some(track) = track_opt {
+                let pct = Ui::slider_pct_from_x(track, px).clamp(10, 100);
+                self.apply_slider_value(1, pct, tel);
+                self.drag = DragState::Slider { kind: 1, track };
+            }
+            return true;
+        }
+        if id == WidgetId(settings_app::ID_WIFI_SCROLL_TRACK) {
+            if let Some(track) = track_opt {
+                wireless_ui().jump_wifi(py - track.y, track.h);
+            }
+            return false;
+        }
+        if id == WidgetId(settings_app::ID_BT_SCROLL_TRACK) {
+            if let Some(track) = track_opt {
+                wireless_ui().jump_bt(py - track.y, track.h);
+            }
+            return false;
+        }
         self.handle_settings_widget(id, net_ui, tel)
     }
 
@@ -2926,16 +3112,17 @@ impl Desktop {
         tel: &mut CachedTelemetry,
     ) -> bool {
         match v {
-            0..=8 => {
+            0..=9 => {
                 self.settings_tab = match v {
                     0 => SettingsTab::Personalize,
                     1 => SettingsTab::Display,
                     2 => SettingsTab::Sound,
-                    3 => SettingsTab::Wifi,
-                    4 => SettingsTab::Bluetooth,
-                    5 => SettingsTab::Network,
-                    6 => SettingsTab::Devices,
-                    7 => SettingsTab::Users,
+                    3 => SettingsTab::Power,
+                    4 => SettingsTab::Wifi,
+                    5 => SettingsTab::Bluetooth,
+                    6 => SettingsTab::Network,
+                    7 => SettingsTab::Devices,
+                    8 => SettingsTab::Users,
                     _ => SettingsTab::About,
                 };
                 if self.settings_tab != SettingsTab::Wifi {
@@ -2943,6 +3130,10 @@ impl Desktop {
                 }
                 if self.settings_tab == SettingsTab::Sound {
                     refresh_audio(tel);
+                } else if self.settings_tab == SettingsTab::Power {
+                    if let Ok(p) = sys::power_info() {
+                        tel.power = p;
+                    }
                 } else if self.settings_tab == SettingsTab::Wifi {
                     if let Ok(w) = sys::wifi_status() {
                         tel.wifi = w;
@@ -2969,7 +3160,7 @@ impl Desktop {
             settings_app::ID_STYLE_METRO => {
                 self.style.visual_style = VisualStyle::ModernMetro;
                 self.save_appearance();
-                self.show_toast("Theme: Modern Metro", self.tone_color(Tone::Accent));
+                self.show_toast("Theme: Modern Metro (Mica)", self.tone_color(Tone::Accent));
                 true
             }
             settings_app::ID_STYLE_GLASS => {
@@ -2980,6 +3171,19 @@ impl Desktop {
                 }
                 self.save_appearance();
                 self.show_toast("Theme: Crystal Glass", 0x38BDF8);
+                true
+            }
+            32..=35 => {
+                let pct = settings_app::UI_SCALE_OPTS[v - settings_app::ID_SCALE_BASE];
+                self.style.ui_scale_pct = pct;
+                self.save_appearance();
+                let msg = match pct {
+                    115 => "UI Scaling: 115%",
+                    125 => "UI Scaling: 125%",
+                    140 => "UI Scaling: 140%",
+                    _ => "UI Scaling: 100%",
+                };
+                self.show_toast(msg, self.tone_color(Tone::Positive));
                 true
             }
             20..=25 => {
@@ -3045,30 +3249,6 @@ impl Desktop {
                 self.raise_window(14);
                 true
             }
-            settings_app::ID_GLASS_TOGGLE => {
-                if self.style.visual_style.is_metro() {
-                    self.style.visual_style = VisualStyle::CrystalGlass;
-                    if tel.gpu.transparency_supported != 0 && tel.gpu.transparency_enabled == 0 {
-                        let _ = sys::display_set_mode(0, 0, 0, 2u32 << 8, 0);
-                        tel.refresh();
-                    }
-                    self.save_appearance();
-                    self.show_toast("Theme: Crystal Glass", 0x38BDF8);
-                    return true;
-                }
-                if tel.gpu.transparency_supported != 0 {
-                    let turning_on = tel.gpu.transparency_enabled == 0;
-                    let next = if turning_on { 2u32 } else { 1u32 };
-                    let _ = sys::display_set_mode(0, 0, 0, next << 8, 0);
-                    tel.refresh();
-                    self.show_toast(
-                        if turning_on { "Crystal Glass Effects: On" } else { "Crystal Glass Effects: Off" },
-                        0x38BDF8,
-                    );
-                    return true;
-                }
-                false
-            }
             settings_app::ID_RELOAD_THEME => {
                 self.reload_theme_file(false);
                 self.show_toast("Theme reloaded from config", self.tone_color(Tone::Positive));
@@ -3090,12 +3270,6 @@ impl Desktop {
                 tel.refresh();
                 false
             }
-            60..=63 => {
-                let pct = settings_app::BRIGHT_OPTS[v - settings_app::ID_BRIGHT_BASE];
-                let _ = sys::display_set_mode(0, 0, 0, 0, pct);
-                tel.refresh();
-                true
-            }
             settings_app::ID_VSYNC_TOGGLE => {
                 let next = if tel.gpu.vsync_enabled != 0 { 1 } else { 2 };
                 let _ = sys::display_set_mode(0, 0, 0, next, 0);
@@ -3105,13 +3279,53 @@ impl Desktop {
             80..=87 => {
                 let k = v - settings_app::ID_SOUND_BASE;
                 match k {
-                    0 => audio_nudge_volume(tel, -10),
-                    1 => audio_nudge_volume(tel, 10),
                     2 => audio_toggle_mute(tel),
                     3 => audio_test_chime(tel),
-                    _ => audio_set_level(tel, settings_app::SOUND_PRESETS[k - 4]),
+                    _ => {}
                 }
                 false
+            }
+            settings_app::ID_WIFI_SCROLL_UP => {
+                wireless_ui().scroll_wifi(-1);
+                false
+            }
+            settings_app::ID_WIFI_SCROLL_DN => {
+                wireless_ui().scroll_wifi(1);
+                false
+            }
+            settings_app::ID_BT_SCROLL_UP => {
+                wireless_ui().scroll_bt(-1);
+                false
+            }
+            settings_app::ID_BT_SCROLL_DN => {
+                wireless_ui().scroll_bt(1);
+                false
+            }
+            230..=234 => {
+                let m = ScreensaverMode::from_u8((v - settings_app::ID_SAVER_MODE_BASE) as u8);
+                screensaver().mode = m;
+                self.show_toast(m.name(), self.tone_color(Tone::Accent));
+                false
+            }
+            236..=239 => {
+                screensaver().saver_delay_sec =
+                    settings_app::SAVER_DELAY_OPTS[v - settings_app::ID_SAVER_DELAY_BASE];
+                self.show_toast("Screensaver timer updated", self.tone_color(Tone::Accent));
+                false
+            }
+            240..=243 => {
+                screensaver().blank_delay_sec =
+                    settings_app::BLANK_DELAY_OPTS[v - settings_app::ID_BLANK_DELAY_BASE];
+                self.show_toast("Screen blank timer updated", self.tone_color(Tone::Positive));
+                false
+            }
+            settings_app::ID_SAVER_PREVIEW => {
+                screensaver().start_preview(sys::clock_monotonic());
+                true
+            }
+            settings_app::ID_BLANK_NOW => {
+                screensaver().blank_now(sys::clock_monotonic());
+                true
             }
             90..=91 => {
                 let k = v - settings_app::ID_NET_BASE;
@@ -3511,6 +3725,14 @@ impl Desktop {
         if ms.scroll != 0 && self.windows[0].contains(ms.x, ms.y) {
             term.scroll(ms.scroll);
             damage = damage.union(self.windows[0].bounds_with_shadow());
+        } else if ms.scroll != 0 && self.windows[3].is_visible() && self.windows[3].contains(ms.x, ms.y) {
+            if self.settings_tab == SettingsTab::Wifi {
+                wireless_ui().scroll_wifi(-ms.scroll);
+                damage = damage.union(self.windows[3].bounds_with_shadow());
+            } else if self.settings_tab == SettingsTab::Bluetooth {
+                wireless_ui().scroll_bt(-ms.scroll);
+                damage = damage.union(self.windows[3].bounds_with_shadow());
+            }
         }
 
         // Smooth mouse steering for Brick Breaker, Neon Velocity 3D & Cyber Pong while playing
@@ -3543,6 +3765,30 @@ impl Desktop {
         // ---------------- Active drag gestures ----------------
         let drag = self.drag;
         match drag {
+            DragState::Slider { kind, track } => {
+                if left_now {
+                    if moved {
+                        let pct = Ui::slider_pct_from_x(track, ms.x);
+                        self.apply_slider_value(kind, pct, tel);
+                        return match kind {
+                            1 => MouseAction::Damage(DirtyRect::full(sw, sh)),
+                            2 => MouseAction::Damage(
+                                self.audio_flyout_rect(sw, sh).expand(24).union(tb_rect),
+                            ),
+                            _ => MouseAction::Damage(
+                                self.windows[3].bounds_with_shadow().union(tb_rect),
+                            ),
+                        };
+                    }
+                    return MouseAction::None;
+                }
+                self.drag = DragState::None;
+                if kind == 0 || kind == 2 {
+                    if tel.audio.muted == 0 && tel.audio.volume_pct > 0 {
+                        let _ = sys::audio_play_tone(660, 35);
+                    }
+                }
+            }
             DragState::PaintCanvas => {
                 if left_now {
                     if moved && self.windows[8].is_visible() {
@@ -3852,20 +4098,23 @@ impl Desktop {
             if self.audio_flyout {
                 let fr = self.audio_flyout_rect(sw, sh);
                 if pt_in(px, py, fr.x0, fr.y0, fr.width(), fr.height()) {
-                    if let HoverTarget::AudioFlyoutBtn(i) = self.flyout_hit(px, py, sw, sh) {
-                        match i {
-                            0 => audio_nudge_volume(tel, -10),
-                            1 => audio_nudge_volume(tel, 10),
-                            2 => audio_toggle_mute(tel),
-                            3 => audio_test_chime(tel),
-                            _ => {
-                                self.set_audio_flyout(false);
-                                self.settings_tab = SettingsTab::Sound;
-                                self.raise_window(3);
-                                self.hover = self.hit_test_hover(px, py, sw, sh, notes, calc, net_ui, clock, games, taskmgr, tel);
-                                return MouseAction::Damage(full);
-                            }
+                    match self.flyout_hit(px, py, sw, sh) {
+                        HoverTarget::AudioFlyoutSlider => {
+                            let sl = self.flyout_slider_rect(sw, sh);
+                            let pct = Ui::slider_pct_from_x(sl, px);
+                            self.apply_slider_value(2, pct, tel);
+                            self.drag = DragState::Slider { kind: 2, track: sl };
                         }
+                        HoverTarget::AudioFlyoutBtn(0) => audio_toggle_mute(tel),
+                        HoverTarget::AudioFlyoutBtn(1) => audio_test_chime(tel),
+                        HoverTarget::AudioFlyoutBtn(2) => {
+                            self.set_audio_flyout(false);
+                            self.settings_tab = SettingsTab::Sound;
+                            self.raise_window(3);
+                            self.hover = self.hit_test_hover(px, py, sw, sh, notes, calc, net_ui, clock, games, taskmgr, tel);
+                            return MouseAction::Damage(full);
+                        }
+                        _ => {}
                     }
                     return MouseAction::Damage(fr.expand(24).union(tb_rect));
                 }
@@ -3941,6 +4190,14 @@ impl Desktop {
                             };
                         }
                         return MouseAction::Damage(damage.union(tb_rect));
+                    }
+                    HoverTarget::TaskbarBattery => {
+                        if let Ok(p) = sys::power_info() {
+                            tel.power = p;
+                        }
+                        self.settings_tab = SettingsTab::Power;
+                        self.raise_window(3);
+                        return MouseAction::Damage(full);
                     }
                     HoverTarget::TaskbarAudio => {
                         self.set_audio_flyout(true);
@@ -4295,27 +4552,33 @@ impl Desktop {
         let tab_acc = if w == 3 { pal.accent } else { win.accent };
         if comp.is_metro() {
             if lifted {
-                comp.fill_rect_alpha(bx + 2, tb_y + 9, TB_TAB_W, 38, 0x000000, 68);
+                comp.fill_rounded_rect_r(bx + 2, tb_y + 9, TB_TAB_W, 36, 7, 0x000000, 62);
             }
             if active || hovered || lifted || win.open {
                 let bg = if active || lifted {
-                    if pal.is_light { 0xFFFFFF } else { 0x1D222D }
+                    if pal.is_light { 0xFFFFFF } else { 0x242B3A }
                 } else if hovered {
-                    if pal.is_light { 0xE2E6EE } else { 0x191D27 }
+                    if pal.is_light { 0xFFFFFF } else { 0x1E2534 }
                 } else if pal.is_light {
-                    0xE8EBF1
+                    0xF1F5F9
                 } else {
-                    0x14171F
+                    0x171D2B
                 };
-                comp.fill_rect_alpha(bx, tb_y + 5, TB_TAB_W, 40, bg, 255);
+                let a = if comp.has_translucency() {
+                    if active || lifted { 225 } else if hovered { 190 } else { 155 }
+                } else {
+                    255
+                };
+                comp.fill_rounded_rect_r(bx, tb_y + 7, TB_TAB_W, 36, 7, bg, a);
                 if active || lifted || hovered {
-                    comp.stroke_rect_alpha(
+                    comp.stroke_rounded_rect_r(
                         bx,
-                        tb_y + 5,
+                        tb_y + 7,
                         TB_TAB_W,
-                        40,
+                        36,
+                        7,
                         if active || lifted { tab_acc } else { pal.divider },
-                        if active || lifted { 220 } else { 255 },
+                        if active || lifted { 225 } else { 190 },
                     );
                 }
             }
@@ -4336,11 +4599,12 @@ impl Desktop {
             );
             if win.open {
                 if win.minimized {
-                    comp.fill_rect_alpha(bx + TB_TAB_W / 2 - 8, tb_y + 42, 16, 3, pal.text_muted, 255);
+                    comp.fill_rounded_rect_r(bx + TB_TAB_W / 2 - 7, tb_y + 40, 14, 3, 2, pal.text_muted, 220);
                 } else if active {
-                    comp.fill_rect_alpha(bx, tb_y + 42, TB_TAB_W, 3, tab_acc, 255);
+                    let iw = 44;
+                    comp.fill_rounded_rect_r(bx + (TB_TAB_W - iw) / 2, tb_y + 40, iw, 3, 2, tab_acc, 255);
                 } else {
-                    comp.fill_rect_alpha(bx + (TB_TAB_W - 22) / 2, tb_y + 42, 22, 3, tab_acc, 210);
+                    comp.fill_rounded_rect_r(bx + (TB_TAB_W - 18) / 2, tb_y + 40, 18, 3, 2, tab_acc, 200);
                 }
             }
             return;
@@ -4469,6 +4733,13 @@ impl Desktop {
         let sh = comp.height;
         let tb_y = sh - TASKBAR_H;
         let pal = comp.palette();
+
+        // Full-screen Animated Screensaver or Hardware Screen Blank takes over cleanly
+        if screensaver().is_engaged() {
+            screensaver().render(comp, tel.rtc, &tel.power);
+            comp.commit_frame(clip, -64, -64);
+            return;
+        }
 
         // Full-screen Lock / Login Screen overlay takes over rendering cleanly
         if login_overlay().locked {
@@ -4824,7 +5095,7 @@ impl Desktop {
                         let hov = self.ctx_menu.open && self.hover == HoverTarget::ContextItem(i);
                         if hov {
                             if comp.is_metro() {
-                                comp.fill_rect_alpha(m.x + 2, iy, m.w - 4, 26, pal.accent, 255);
+                                comp.fill_rounded_rect_r(m.x + 5, iy, m.w - 10, 26, 6, pal.accent, 240);
                             } else {
                                 comp.fill_rounded_rect(m.x + 5, iy, m.w - 10, 26, pal.accent, 230);
                                 comp.fill_rect_alpha(m.x + 7, iy + 1, m.w - 14, 11, 0xFFFFFF, 58);
@@ -4861,11 +5132,10 @@ impl Desktop {
         let s1 = ((if pal.is_light { 20u32 } else { 42u32 }) * p) >> 8;
         let s2 = ((if pal.is_light { 38u32 } else { 82u32 }) * p) >> 8;
         if metro {
-            comp.fill_rect_alpha(sm.x0 - 4, sm.y0 + 4, sm.width() + 8, sm.height() + 6, 0x040812, s1);
-            comp.fill_rect_alpha(sm.x0 - 1, sm.y0 + 2, sm.width() + 2, sm.height() + 2, 0x000000, s2);
-            comp.fill_rect_alpha(sm.x0, sm.y0, sm.width(), sm.height(), pal.menu_tint, p);
-            comp.fill_rect_alpha(sm.x0, sm.y0, sm.width(), 3, pal.accent, p);
-            comp.stroke_rect_alpha(sm.x0, sm.y0, sm.width(), sm.height(), pal.card_border, p);
+            comp.fill_rounded_rect_r(sm.x0 - 7, sm.y0 + 6, sm.width() + 14, sm.height() + 12, 16, 0x040812, s1);
+            comp.fill_rounded_rect_r(sm.x0 - 3, sm.y0 + 3, sm.width() + 6, sm.height() + 6, 13, 0x000000, s2);
+            comp.draw_acrylic_panel(sm.x0, sm.y0, sm.width(), sm.height(), 12, pal.menu_tint, pal.card_border, p);
+            comp.fill_rounded_rect_r(sm.x0 + 12, sm.y0 + 1, sm.width() - 24, 3, 2, pal.accent, p);
         } else {
             comp.fill_rounded_rect_r(sm.x0 - 7, sm.y0 + 6, sm.width() + 14, sm.height() + 12, 15, 0x040812, s1);
             comp.fill_rounded_rect_r(sm.x0 - 3, sm.y0 + 3, sm.width() + 6, sm.height() + 6, 13, 0x000000, s2);
@@ -4933,11 +5203,18 @@ impl Desktop {
             if metro { 255 } else { 62 },
         );
 
-        // Sidebar (matte Modern Metro nav rail vs transparent glass depth)
+        // Sidebar (translucent Mica rail in Modern Metro vs clear glass depth in Crystal Glass)
         let side_h = sm.height() - 49 - 58;
         if metro {
-            comp.fill_rect_alpha(sm.x0 + 1, sm.y0 + 49, START_SIDEBAR_W, side_h, pal.sidebar_bg, 255);
-            comp.fill_rect_alpha(sm.x0 + START_SIDEBAR_W, sm.y0 + 49, 1, side_h, pal.divider, 255);
+            comp.fill_rect_alpha(
+                sm.x0 + 1,
+                sm.y0 + 49,
+                START_SIDEBAR_W,
+                side_h,
+                pal.sidebar_bg,
+                if comp.has_translucency() { if pal.is_light { 135 } else { 150 } } else { 255 },
+            );
+            comp.fill_rect_alpha(sm.x0 + START_SIDEBAR_W, sm.y0 + 49, 1, side_h, pal.divider, 185);
         } else if comp.is_transparent() {
             comp.fill_rect_alpha(
                 sm.x0 + 1,
@@ -4960,11 +5237,7 @@ impl Desktop {
             let hov = self.start_open && (self.hover == HoverTarget::StartCat(i) || kbd_f);
             comp.draw_nav_rail_item(x, y, w, 34, pal.accent, active, hov);
             if kbd_f {
-                if metro {
-                    comp.stroke_rect_alpha(x - 1, y - 1, w + 2, 36, pal.accent, 255);
-                } else {
-                    comp.stroke_rounded_rect_r(x - 2, y - 2, w + 4, 38, 8, pal.accent, 245);
-                }
+                comp.stroke_rounded_rect_r(x - 2, y - 2, w + 4, 38, 8, pal.accent, 245);
             }
             let lbl_col = if active {
                 if pal.is_light { pal.accent } else { 0xFFFFFF }
@@ -4982,8 +5255,8 @@ impl Desktop {
             let hov = self.start_open && (self.hover == HoverTarget::StartQuick(i) || kbd_f);
             if hov {
                 if metro {
-                    comp.fill_rect_alpha(x, y, w, 30, pal.accent, if pal.is_light { 24 } else { 44 });
-                    comp.fill_rect_alpha(x, y, 3, 30, pal.accent, 255);
+                    comp.fill_rounded_rect_r(x, y, w, 30, 6, pal.accent, if pal.is_light { 24 } else { 44 });
+                    comp.fill_rounded_rect_r(x + 2, y + 5, 3, 20, 2, pal.accent, 255);
                 } else if comp.is_transparent() {
                     comp.fill_rounded_rect_r(x, y, w, 30, 6, 0x050A14, 24);
                     comp.fill_rounded_rect_r(x + 2, y + 1, w - 4, 12, 4, 0xFFFFFF, 28);
@@ -4995,11 +5268,7 @@ impl Desktop {
                 }
             }
             if kbd_f {
-                if metro {
-                    comp.stroke_rect_alpha(x - 1, y - 1, w + 2, 32, pal.accent, 255);
-                } else {
-                    comp.stroke_rounded_rect_r(x - 2, y - 2, w + 4, 34, 8, pal.accent, 245);
-                }
+                comp.stroke_rounded_rect_r(x - 2, y - 2, w + 4, 34, 8, pal.accent, 245);
             }
             comp.draw_ui(x + 14, y + 6, label, if hov { pal.text_primary } else { pal.text_secondary });
         }
@@ -5050,32 +5319,38 @@ impl Desktop {
             let running = self.windows[w_idx].open;
             if metro {
                 let tile_bg = if hov {
-                    if pal.is_light { 0xE6E9EF } else { 0x222834 }
+                    if pal.is_light { 0xFFFFFF } else { 0x262F40 }
                 } else if running {
-                    if pal.is_light { 0xFFFFFF } else { 0x1A202B }
+                    if pal.is_light { 0xFFFFFF } else { 0x1D2534 }
                 } else if pal.is_light {
                     0xFFFFFF
                 } else {
                     pal.card_bg
                 };
-                comp.fill_rect_alpha(rx, ry, col_w, START_ROW_H - 6, tile_bg, 255);
-                comp.stroke_rect_alpha(
+                let ta = if comp.has_translucency() {
+                    if hov { 228 } else { 188 }
+                } else {
+                    255
+                };
+                comp.fill_rounded_rect_r(rx, ry, col_w, START_ROW_H - 6, 8, tile_bg, ta);
+                comp.stroke_rounded_rect_r(
                     rx,
                     ry,
                     col_w,
                     START_ROW_H - 6,
+                    8,
                     if hov || kbd_f { col } else if running { pal.accent } else { pal.card_border },
-                    if hov || kbd_f { 255 } else { 200 },
+                    if hov || kbd_f { 240 } else { 180 },
                 );
-                // Bold Modern Metro colored square icon tile with pure white glyph!
-                comp.fill_rect_alpha(rx + 8, ry + 7, 32, 32, col, 255);
+                // Smooth rounded Modern Metro colored icon tile with pure white glyph!
+                comp.fill_rounded_rect_r(rx + 8, ry + 7, 32, 32, 8, col, 245);
                 comp.draw_icon_18(icon, rx + 15, ry + 14, 0xFFFFFF);
                 comp.draw_ui_clipped(rx + 48, ry + 5, rx + col_w - 18, label, pal.text_primary);
                 comp.draw_ui_clipped(rx + 48, ry + 23, rx + col_w - 10, sub, pal.text_muted);
                 if running {
-                    comp.fill_rect_alpha(rx + col_w - 12, ry + 10, 6, 6, col, 255);
+                    comp.fill_circle_aa(rx + col_w - 11, ry + 14, 4, col, 245);
                 } else if self.pinned_apps[w_idx] {
-                    comp.fill_rect_alpha(rx + col_w - 11, ry + 11, 4, 4, pal.text_muted, 200);
+                    comp.fill_circle_aa(rx + col_w - 11, ry + 14, 3, pal.text_muted, 200);
                 }
                 continue;
             }
@@ -5190,10 +5465,9 @@ impl Desktop {
         let muted = a.muted != 0;
         let sa = ((if pal.is_light { 34u32 } else { 78u32 }) * p) >> 8;
         if comp.is_metro() {
-            comp.fill_rect_alpha(fr.x0 - 3, fr.y0 + 3, fr.width() + 6, fr.height() + 5, 0x040812, sa);
-            comp.fill_rect_alpha(fr.x0, fr.y0, fr.width(), fr.height(), pal.menu_tint, p);
-            comp.fill_rect_alpha(fr.x0, fr.y0, fr.width(), 3, pal.accent, p);
-            comp.stroke_rect_alpha(fr.x0, fr.y0, fr.width(), fr.height(), pal.card_border, p);
+            comp.fill_rounded_rect_r(fr.x0 - 5, fr.y0 + 4, fr.width() + 10, fr.height() + 8, 13, 0x040812, sa);
+            comp.draw_acrylic_panel(fr.x0, fr.y0, fr.width(), fr.height(), 10, pal.menu_tint, pal.card_border, p);
+            comp.fill_rounded_rect_r(fr.x0 + 10, fr.y0 + 1, fr.width() - 20, 3, 2, pal.accent, p);
         } else {
             comp.fill_rounded_rect_r(fr.x0 - 5, fr.y0 + 4, fr.width() + 10, fr.height() + 8, 13, 0x040812, sa);
             let fr_border = if pal.is_light { 0x334155 } else { pal.divider };
@@ -5238,15 +5512,23 @@ impl Desktop {
             if comp.is_transparent() { 0x0B1220 } else { pal.text_primary },
         );
         let dev = if a.present != 0 { cstr_trim(&a.device_name) } else { "No audio device" };
-        comp.draw_ui_clipped(fr.x0 + 16, fr.y0 + 38, fr.x1 - 14, dev, pal.text_muted);
+        comp.draw_ui_clipped(fr.x0 + 16, fr.y0 + 36, fr.x1 - 14, dev, pal.text_muted);
 
-        comp.draw_progress_bar(
-            fr.x0 + 16,
-            fr.y0 + 68,
-            FLYOUT_W - 32 - 56,
-            10,
-            (a.volume_pct as u32).max(1),
+        // Smooth interactive click+drag Volume Slider
+        let sl_x = fr.x0 + 14;
+        let sl_y = fr.y0 + 58;
+        let sl_w = FLYOUT_W - 28 - 54;
+        let sl_hov = self.audio_flyout
+            && (self.hover == HoverTarget::AudioFlyoutSlider
+                || matches!(self.drag, DragState::Slider { kind: 2, .. }));
+        comp.draw_slider(
+            sl_x,
+            sl_y,
+            sl_w,
+            26,
+            if muted { 0 } else { a.volume_pct as u32 },
             if muted { pal.text_muted } else { pal.accent },
+            sl_hov,
         );
         let mut vb = [0u8; 16];
         let mut vw = BufWriter::new(&mut vb);
@@ -5255,21 +5537,22 @@ impl Desktop {
         } else {
             let _ = write!(vw, "{}%", a.volume_pct);
         }
-        comp.draw_ui(fr.x1 - 62, fr.y0 + 62, core::str::from_utf8(vw.as_bytes()).unwrap_or(""), pal.text_primary);
+        comp.draw_ui(fr.x1 - 58, fr.y0 + 62, core::str::from_utf8(vw.as_bytes()).unwrap_or(""), pal.text_primary);
 
-        let bw4 = (FLYOUT_W - 56) / 4;
-        let labels = ["-10", "+10", if muted { "Unmute" } else { "Mute" }, "Test"];
-        for (i, &lbl) in labels.iter().enumerate() {
-            let bx = fr.x0 + 16 + (i as i32) * (bw4 + 8);
-            let by = fr.y0 + 92;
-            let active = i == 2 && muted;
-            let hov = self.audio_flyout && self.hover == HoverTarget::AudioFlyoutBtn(i);
-            comp.draw_clear_glass_button(bx, by, bw4, 32, pal.btn_base, pal.accent, active, hov);
-            let lw = font_ui_15().measure_str(lbl);
-            comp.draw_ui(bx + (bw4 - lw) / 2, by + 7, lbl, if active { 0xFFFFFF } else { pal.text_primary });
-        }
-        let hov4 = self.audio_flyout && self.hover == HoverTarget::AudioFlyoutBtn(4);
-        comp.draw_clear_glass_button(fr.x0 + 16, fr.y0 + 134, FLYOUT_W - 32, 28, pal.btn_base, pal.accent, false, hov4);
+        let bw2 = (FLYOUT_W - 40) / 2;
+        let mute_lbl = if muted { "Unmute" } else { "Mute" };
+        let hov0 = self.audio_flyout && self.hover == HoverTarget::AudioFlyoutBtn(0);
+        comp.draw_clear_glass_button(fr.x0 + 16, fr.y0 + 94, bw2, 32, pal.btn_base, pal.accent, muted, hov0);
+        let lw0 = font_ui_15().measure_str(mute_lbl);
+        comp.draw_ui(fr.x0 + 16 + (bw2 - lw0) / 2, fr.y0 + 101, mute_lbl, if muted { 0xFFFFFF } else { pal.text_primary });
+
+        let hov1 = self.audio_flyout && self.hover == HoverTarget::AudioFlyoutBtn(1);
+        comp.draw_clear_glass_button(fr.x0 + 24 + bw2, fr.y0 + 94, bw2, 32, pal.btn_base, pal.accent, false, hov1);
+        let lw1 = font_ui_15().measure_str("Test Sound");
+        comp.draw_ui(fr.x0 + 24 + bw2 + (bw2 - lw1) / 2, fr.y0 + 101, "Test Sound", pal.text_primary);
+
+        let hov2 = self.audio_flyout && self.hover == HoverTarget::AudioFlyoutBtn(2);
+        comp.draw_clear_glass_button(fr.x0 + 16, fr.y0 + 134, FLYOUT_W - 32, 28, pal.btn_base, pal.accent, false, hov2);
         let sl = "Sound settings";
         let slw = font_ui_15().measure_str(sl);
         comp.draw_ui(fr.x0 + 16 + (FLYOUT_W - 32 - slw) / 2, fr.y0 + 139, sl, pal.text_primary);
@@ -5289,10 +5572,9 @@ impl Desktop {
         }
         let sa = ((if pal.is_light { 30u32 } else { 76u32 }) * p) >> 8;
         if comp.is_metro() {
-            comp.fill_rect_alpha(tr.x0 - 3, tr.y0 + 3, tr.width() + 6, tr.height() + 5, 0x040812, sa);
-            comp.fill_rect_alpha(tr.x0, tr.y0, tr.width(), tr.height(), pal.menu_tint, p);
-            comp.stroke_rect_alpha(tr.x0, tr.y0, tr.width(), tr.height(), pal.card_border, p);
-            comp.fill_rect_alpha(tr.x0, tr.y0, 4, tr.height(), self.toast.accent, p);
+            comp.fill_rounded_rect_r(tr.x0 - 4, tr.y0 + 4, tr.width() + 8, tr.height() + 6, 13, 0x040812, sa);
+            comp.draw_acrylic_panel(tr.x0, tr.y0, tr.width(), tr.height(), 10, pal.menu_tint, pal.card_border, p);
+            comp.fill_rounded_rect_r(tr.x0 + 6, tr.y0 + 8, 4, tr.height() - 16, 2, self.toast.accent, p);
         } else {
             comp.fill_rounded_rect_r(tr.x0 - 4, tr.y0 + 4, tr.width() + 8, tr.height() + 6, 13, 0x040812, sa);
             comp.draw_glass_panel_opacity(
@@ -5360,11 +5642,47 @@ impl Desktop {
             self.draw_taskbar_tab(comp, drag_win, drag_left, tb_y, false, true);
         }
 
-        // Subtle glass divider before system tray
-        comp.fill_rect_alpha(sw - 302, tb_y + 11, 1, 28, pal.divider, 130);
-        comp.fill_rect_alpha(sw - 301, tb_y + 11, 1, 28, 0xFFFFFF, if pal.is_light { 120 } else { 42 });
+        // Subtle frosted divider before system tray
+        comp.fill_rect_alpha(sw - 372, tb_y + 11, 1, 28, pal.divider, 130);
+        comp.fill_rect_alpha(sw - 371, tb_y + 11, 1, 28, 0xFFFFFF, if pal.is_light { 120 } else { 42 });
 
-        // System tray: Audio + Network + Live Clock (with seconds heartbeat) + Power
+        // System tray: Battery/AC (+ pulsing Red Warning Light) + Audio + Network + Live Clock + Power
+        let bat_hov = self.hover == HoverTarget::TaskbarBattery;
+        let bat_act = self.windows[3].is_visible() && self.settings_tab == SettingsTab::Power;
+        let p = &tel.power;
+        let pulse_on = (tel.rtc.second & 1) == 0;
+        let bat_acc = if p.critical_low != 0 { 0xEF4444 } else { pal.accent };
+        if bat_hov || bat_act || p.critical_low != 0 {
+            comp.draw_clear_glass_button(
+                sw - 364,
+                tb_y + 8,
+                66,
+                34,
+                pal.btn_base,
+                bat_acc,
+                bat_act || (p.critical_low != 0 && pulse_on),
+                bat_hov,
+            );
+        }
+        let is_laptop = p.form_factor == 2 || p.battery_present != 0;
+        let bat_fg = if bat_act || (p.critical_low != 0 && pulse_on) {
+            0xFFFFFF
+        } else if p.critical_low != 0 {
+            0xEF4444
+        } else {
+            pal.text_primary
+        };
+        draw_battery_glyph(comp, sw - 357, tb_y + 17, p, pulse_on, bat_fg);
+        let mut pbuf = [0u8; 8];
+        let mut pwr = BufWriter::new(&mut pbuf);
+        if is_laptop {
+            let _ = write!(pwr, "{}%", p.percent);
+        } else {
+            let _ = write!(pwr, "AC");
+        }
+        let plbl = core::str::from_utf8(pwr.as_bytes()).unwrap_or("AC");
+        comp.draw_ui_fixed(sw - 331, tb_y + 16, sw - 300, plbl, bat_fg);
+
         let au_hov = self.hover == HoverTarget::TaskbarAudio;
         if au_hov || self.audio_flyout {
             comp.draw_clear_glass_button(sw - 294, tb_y + 8, 40, 34, pal.btn_base, pal.accent, self.audio_flyout, au_hov);
@@ -5408,9 +5726,10 @@ impl Desktop {
         );
         if let Ok(ts) = core::str::from_utf8(tw.as_bytes()) {
             let text_w = font_ui_15().measure_str(ts);
-            comp.draw_ui(
+            comp.draw_ui_fixed(
                 sw - 202 + (152 - text_w) / 2,
                 tb_y + 16,
+                sw - 50,
                 ts,
                 if clk_act { 0xFFFFFF } else { pal.text_primary },
             );
@@ -5437,8 +5756,7 @@ fn render_terminal(
     h: i32,
     focused: bool,
 ) {
-    let tr = if comp.is_metro() { 0 } else { 6 };
-    comp.fill_rounded_rect_r(x, y, w, h, tr, 0x09101D, if comp.is_transparent() { 206 } else { 255 });
+    comp.fill_rounded_rect_r(x, y, w, h, 6, 0x09101D, if comp.has_translucency() { 218 } else { 255 });
     comp.stroke_rounded_rect_r(x, y, w, h, 6, 0x334155, 190);
 
     let mono = font_mono_14();
@@ -5586,35 +5904,54 @@ pub extern "sysv64" fn _start(_arg: u64) -> ! {
     let mut last_refresh_ns = sys::clock_monotonic();
     let mut last_sw_ns = last_refresh_ns;
     let mut last_game_ns = last_refresh_ns;
+    let mut last_saver_ns = last_refresh_ns;
+    screensaver().init(last_refresh_ns);
     let mut damage = DirtyRect::EMPTY;
 
     loop {
         let mut active_input = false;
 
         if let Ok(ms) = sys::input_read_mouse() {
-            match desktop.handle_mouse(ms, sw, sh, term, notes, calc, net_ui, clock, games, taskmgr, tel) {
-                MouseAction::None => {}
-                MouseAction::CursorOnly => {
-                    active_input = true;
-                    if damage.is_empty() && !desktop.has_active_animations() {
-                        if let Some(ref mut c) = comp {
-                            c.set_cursor_shape(desktop.cursor_shape());
-                            c.move_cursor_fast(desktop.mouse.x, desktop.mouse.y);
+            let mouse_changed = ms.x != desktop.mouse.x
+                || ms.y != desktop.mouse.y
+                || ms.buttons != desktop.prev_buttons
+                || ms.scroll != 0;
+            if mouse_changed && screensaver().on_input(sys::clock_monotonic()) {
+                desktop.mouse = ms;
+                desktop.prev_buttons = ms.buttons;
+                damage = DirtyRect::full(sw, sh);
+            } else {
+                if mouse_changed {
+                    screensaver().last_input_ns = sys::clock_monotonic();
+                }
+                match desktop.handle_mouse(ms, sw, sh, term, notes, calc, net_ui, clock, games, taskmgr, tel) {
+                    MouseAction::None => {}
+                    MouseAction::CursorOnly => {
+                        active_input = true;
+                        if damage.is_empty() && !desktop.has_active_animations() && !screensaver().is_engaged() {
+                            if let Some(ref mut c) = comp {
+                                c.set_cursor_shape(desktop.cursor_shape());
+                                c.move_cursor_fast(desktop.mouse.x, desktop.mouse.y);
+                            }
                         }
                     }
-                }
-                MouseAction::Damage(d) => {
-                    active_input = true;
-                    damage = damage.union(d);
-                }
-                MouseAction::Power(action) => {
-                    run_power_transition(&mut comp, action);
+                    MouseAction::Damage(d) => {
+                        active_input = true;
+                        damage = damage.union(d);
+                    }
+                    MouseAction::Power(action) => {
+                        run_power_transition(&mut comp, action);
+                    }
                 }
             }
         }
 
         while let Ok(ev) = sys::console_read_key(false) {
             active_input = true;
+            if screensaver().on_input(sys::clock_monotonic()) {
+                damage = DirtyRect::full(sw, sh);
+                continue;
+            }
             let tb_rect = DirtyRect::new(0, sh - TASKBAR_H, sw, TASKBAR_H);
 
             // 0. Lock / Login Screen intercepts all keyboard input
@@ -6417,6 +6754,14 @@ pub extern "sysv64" fn _start(_arg: u64) -> ! {
 
         let now = sys::clock_monotonic();
 
+        // Advance screensaver & screen-blank idle engine (~30 FPS while animated)
+        if now.saturating_sub(last_saver_ns) >= 33_000_000 {
+            last_saver_ns = now;
+            if screensaver().update(now) {
+                damage = DirtyRect::full(sw, sh);
+            }
+        }
+
         // Advance 60 FPS popup, window & toast animations
         let anim_dirty = desktop.tick_animations(now, sw, sh);
         if !anim_dirty.is_empty() {
@@ -6513,6 +6858,10 @@ pub extern "sysv64" fn _start(_arg: u64) -> ! {
 
         if game_playing {
             sys::thread_sleep(2_000_000);
+        } else if screensaver().active {
+            sys::thread_sleep(28_000_000);
+        } else if screensaver().blanked {
+            sys::thread_sleep(90_000_000);
         } else if desktop.has_active_animations() {
             sys::thread_sleep(10_000_000);
         } else if active_input || desktop.drag != DragState::None {

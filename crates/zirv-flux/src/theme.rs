@@ -268,6 +268,8 @@ pub struct UiStyleSpec {
     pub default_wallpaper: usize,
     pub default_font: FontStyle,
     pub default_cursor: CursorTheme,
+    /// Native-resolution UI scaling percentage (`100`, `115`, `125`, `140`).
+    pub ui_scale_pct: u16,
     pub spacing_sm: i32,
     pub spacing_md: i32,
     pub spacing_lg: i32,
@@ -299,6 +301,7 @@ impl UiStyleSpec {
             default_wallpaper: 0,
             default_font: FontStyle::UiSans,
             default_cursor: CursorTheme::CrystalLight,
+            ui_scale_pct: 100,
             spacing_sm: 6,
             spacing_md: 10,
             spacing_lg: 14,
@@ -330,6 +333,43 @@ impl UiStyleSpec {
         s
     }
 
+    /// Scale a logical pixel metric by the active native-resolution `ui_scale_pct` (`100..=140%`).
+    #[inline]
+    pub const fn scaled(&self, px: i32) -> i32 {
+        let s = if self.ui_scale_pct < 90 { 100 } else { self.ui_scale_pct as i32 };
+        (px * s + 50) / 100
+    }
+
+    #[inline]
+    pub const fn eff_button_h(&self) -> i32 {
+        self.scaled(self.button_h)
+    }
+
+    #[inline]
+    pub const fn eff_tab_h(&self) -> i32 {
+        self.scaled(self.tab_h)
+    }
+
+    #[inline]
+    pub const fn eff_row_h(&self) -> i32 {
+        self.scaled(self.row_h)
+    }
+
+    #[inline]
+    pub const fn eff_card_pad(&self) -> i32 {
+        self.scaled(self.card_pad)
+    }
+
+    #[inline]
+    pub const fn eff_spacing_sm(&self) -> i32 {
+        self.scaled(self.spacing_sm)
+    }
+
+    #[inline]
+    pub const fn eff_spacing_md(&self) -> i32 {
+        self.scaled(self.spacing_md)
+    }
+
     /// Parse declarative `key = value` lines from `/etc/ui/theme.conf` or `/tmp/ui-theme.conf`.
     /// Unknown keys are safely ignored so future OS theme profiles stay forward-compatible.
     pub fn apply_config(&mut self, text: &str) -> bool {
@@ -351,6 +391,12 @@ impl UiStyleSpec {
                         applied = true;
                     } else if val.eq_ignore_ascii_case("glass") || val.eq_ignore_ascii_case("crystal") {
                         self.visual_style = VisualStyle::CrystalGlass;
+                        applied = true;
+                    }
+                }
+                "ui.scale" => {
+                    if let Some(n) = parse_u32_dec(val) {
+                        self.ui_scale_pct = (n as u16).clamp(100, 140);
                         applied = true;
                     }
                 }

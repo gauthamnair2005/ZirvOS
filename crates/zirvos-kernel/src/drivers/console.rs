@@ -474,7 +474,8 @@ pub fn set_vsync(enable: bool) {
 }
 
 pub fn set_brightness(pct: u8) {
-    BRIGHTNESS_PCT.store(pct.clamp(20, 100), Ordering::Relaxed);
+    let val = if pct == 0 { 0 } else { pct.clamp(10, 100) };
+    BRIGHTNESS_PCT.store(val, Ordering::Relaxed);
 }
 
 /// Wait briefly for hardware VGA vertical retrace (port `0x3DA` bit 3) when VSync is enabled.

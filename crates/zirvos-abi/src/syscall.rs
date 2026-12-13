@@ -155,6 +155,9 @@ pub enum Syscall {
     /// Multi-User, Session, `admin` Capability Elevation & Input Preference Operations (`UserOp`).
     /// args: `(op, arg1, arg2, arg3, arg4)` -> `rdx = result`
     UserOp = 100,
+    /// Query ACPI platform power, laptop/desktop chassis & live battery status (`*mut PowerInfo`).
+    /// args: `(out_power_ptr)`
+    PowerInfo = 101,
 }
 
 impl Syscall {
@@ -209,6 +212,7 @@ impl Syscall {
             98 => Some(Syscall::SecurityOp),
             99 => Some(Syscall::HardwareCaps),
             100 => Some(Syscall::UserOp),
+            101 => Some(Syscall::PowerInfo),
             _ => None,
         }
     }
@@ -540,6 +544,85 @@ impl GpuAccelFlags {
     pub const AUTO_DRS_UPSCALE: u32 = 1 << 6;
     pub const PBR_BLOOM_HDR: u32 = 1 << 7;
     pub const HW_MODESET: u32 = 1 << 8;
+    pub const INTEL_EDP_VBLANK: u32 = 1 << 9;
+    pub const INTEL_HW_BLITTER: u32 = 1 << 10;
+    pub const HW_PWM_BACKLIGHT: u32 = 1 << 11;
+    pub const DISCRETE_GPU: u32 = 1 << 12;
+}
+
+/// ACPI Platform Power, Laptop/Desktop Form-Factor & Live Battery Telemetry (`Syscall::PowerInfo`).
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct PowerInfo {
+    /// 0 = Unknown, 1 = Desktop PC, 2 = Laptop / Mobile, 3 = Tablet / Convertible
+    pub form_factor: u8,
+    /// ACPI RSDP revision (0 = ACPI 1.0, 2+ = ACPI 2.0-6.5)
+    pub acpi_rev: u8,
+    /// FADT Preferred_PM_Profile (1=Desktop, 2=Mobile, 3=Workstation, 4=Server, 8=Tablet)
+    pub pm_profile: u8,
+    /// 1 if ACPI Embedded Controller (`PNP0C09` / `ECDT` ports 0x62/0x66) is active
+    pub ec_present: u8,
+    /// 1 if a battery (`PNP0C0A`) is present on this system
+    pub battery_present: u8,
+    /// 1 if external AC mains power is connected
+    pub ac_online: u8,
+    /// 1 if battery is actively charging
+    pub charging: u8,
+    /// 1 if battery is actively discharging
+    pub discharging: u8,
+    /// 1 if unplugged and battery <= 15% (triggers red warning light & critical alert!)
+    pub critical_low: u8,
+    /// Battery charge percentage (`0..=100`, or `100` on AC Desktop)
+    pub percent: u8,
+    /// 1 if real ACPI FADT PM1a_CNT S5 hardware shutdown is available
+    pub s5_ready: u8,
+    pub _pad: u8,
+    /// Live battery pack voltage in millivolts (e.g. 11400 mV)
+    pub voltage_mv: u16,
+    /// Present charge/discharge rate in mW
+    pub rate_mw: u16,
+    /// Estimated remaining minutes (0 if unknown / AC)
+    pub estimated_mins: u16,
+    /// SMBIOS / ACPI chassis type code
+    pub chassis_type: u16,
+    /// Remaining energy in mWh (or mAh * 10)
+    pub remaining_mwh: u32,
+    /// Last full-charge capacity in mWh
+    pub full_mwh: u32,
+    /// Design capacity in mWh
+    pub design_mwh: u32,
+    /// Human-readable chassis form factor (e.g., "Laptop PC", "Desktop PC")
+    pub chassis_label: [u8; 24],
+    /// Battery / ACPI power source label
+    pub battery_model: [u8; 24],
+}
+
+impl Default for PowerInfo {
+    fn default() -> Self {
+        Self {
+            form_factor: 1,
+            acpi_rev: 0,
+            pm_profile: 0,
+            ec_present: 0,
+            battery_present: 0,
+            ac_online: 1,
+            charging: 0,
+            discharging: 0,
+            critical_low: 0,
+            percent: 100,
+            s5_ready: 0,
+            _pad: 0,
+            voltage_mv: 0,
+            rate_mw: 0,
+            estimated_mins: 0,
+            chassis_type: 0,
+            remaining_mwh: 0,
+            full_mwh: 0,
+            design_mwh: 0,
+            chassis_label: [0; 24],
+            battery_model: [0; 24],
+        }
+    }
 }
 
 /// GPU hardware command & capability sub-operations for `Syscall::GpuOp`.

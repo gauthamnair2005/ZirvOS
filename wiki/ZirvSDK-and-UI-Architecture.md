@@ -1,8 +1,12 @@
-# ZirvSDK & Centralized Crystal Glass UI Architecture
+# ZirvSDK & Centralized Dual-Theme UI Engine (Modern Metro + Crystal Glass)
 
-**ZirvOS `v1.2 Beta`** includes a centralized, file-governed graphical design system (**ZirvFlux Crystal Glass** / `ZirvGlass`) paired with **ZirvSDK** (`crates/zirv-sdk`), a pure-Rust `#![no_std]` declarative UI framework with **0 external crates**.
+**ZirvOS `v1.2 Beta`** features a centralized, file-governed graphical design engine (**ZirvFlux**) paired with **ZirvSDK** (`crates/zirv-sdk`), a pure-Rust `#![no_std]` declarative content-only UI framework with **0 external crates**.
 
-Applications describe **what** content and semantic actions they expose, while ZirvOS centrally governs **how** every surface, spacing token, animation duration, glass refraction strength, theme mode, wallpaper, and accent color renders. When ZirvOS evolves its visual language or updates `/etc/ui/theme.conf`, every system and third-party app built with `zirv-sdk` upgrades automatically without changing a single line of app code.
+Applications supply **only content, data, and logic** — containing zero raw pixel drawing, zero theme conditionals, and zero `zirv_flux` compositor imports. **ZirvOS centrally draws and decorates every window, shell surface, and app widget**, automatically adapting all apps live between:
+- **Modern Metro (Default — Mica & Acrylic):** Smooth anti-aliased rounded corners (`r = 8..12px`), frosted Mica windows and translucent Acrylic shell surfaces (taskbar, Start Menu, audio flyout, toasts, dialogs), smooth interactive click+drag sliders (sound & brightness), scrollable Wi-Fi/Bluetooth lists with proportional scrollbars, and native resolution-preserving UI scaling (`100%`, `115%`, `125%`, `140%`).
+- **Crystal Glass (Separate Theme):** Translucent O(1) frosted glass titlebars, outer bezels, taskbar, Start Menu, smooth rounded corners, circular 3D Start Orb, capsule option chips, sculpted buttons, and luminance-adaptive title glow.
+
+When ZirvOS introduces a new visual style or updates `/etc/ui/theme.conf`, every application adapts automatically without changing a single line of app code.
 
 ---
 
@@ -10,12 +14,14 @@ Applications describe **what** content and semantic actions they expose, while Z
 
 At boot, `zirv-ui` loads the active `UiStyleSpec` (`crates/zirv-flux/src/theme.rs`) from the sealed read-only root filesystem file `/etc/ui/theme.conf` and applies any live runtime overrides placed in RAM at `/tmp/ui-theme.conf`.
 
-Press **`Alt + R`** (or click **Settings → Personalize → Reload Theme File**) to hot-reload design tokens immediately across all open windows.
+Press **`Alt + R`** (or click **Settings → Personalize → Reload Theme**) to hot-reload design tokens immediately across all open windows, or switch **Modern Metro ↔ Crystal Glass** live with one click in **Settings → Personalize**.
 
 ### Supported Configuration Keys
 
 | Key | Default | Description |
 | :--- | :---: | :--- |
+| `ui.style` | `metro` | Active visual design theme (`metro` for Modern Metro Mica/Acrylic, `glass` for Crystal Glass) |
+| `ui.scale` | `100` | Resolution-preserving native UI scaling percentage (`100`, `115`, `125`, `140`) |
 | `ui.theme` | `light` | Default appearance mode (`light` or `dark`) |
 | `ui.accent` | `navy` | Default accent preset (`navy`, `slate`, `forest`, `teal`, `amber`, `burgundy`, or `0..5`) |
 | `ui.wallpaper` | `crystal` | Default wallpaper preset (`crystal`, `forest`, `river`, `meadow`, `alpine`, `aurora`, `sunset`, `amethyst`, `obsidian`, or `0..8`) |
@@ -94,8 +100,8 @@ Because both paths run the identical layout code, pointer hit targets can never 
 | **Navigation** | `tabs(labels, active, base_id)`, `tabs_with_caption(...)`, `sidebar_nav(items, active, base_id)` |
 | **Containers & Layout** | `card(h, body)`, `card_tone(h, tone, body)`, `card_fill(body)`, `split_h(left_pct, h, left, right)`, `split_fixed_left(left_w, h, left, right)`, `divider()`, `space_sm()`, `space_md()` |
 | **Status & Telemetry** | `status_banner(title, detail, tone)`, `status_banner_icon(icon, title, detail, tone)`, `status_pills(items, cols)`, `progress(label, value_text, pct, tone)` |
-| **Interactive Controls** | `button(id, label, kind, active)`, `button_row(items)`, `button_row_h(h, items)`, `toggle_button(...)`, `chip_grid(items, cols, tone)`, `accent_swatch_grid(...)`, `wallpaper_grid(...)`, `list_row(id, primary, badge, selected)` |
-| **Custom Surfaces** | `canvas(h, |comp, rect| ...)` — embeds sparkline charts, paint buffers, or custom vector views cleanly inside centralized SDK layout chrome |
+| **Interactive Controls** | `button(id, label, kind, active)`, `button_row(items)`, `button_row_h(h, items)`, `toggle_button(...)`, `input_field(...)`, `chip_grid(items, cols, tone)`, `accent_swatch_grid(...)`, `wallpaper_grid(...)`, `list_row(id, primary, badge, selected)` |
+| **Rich Content Surfaces** | `os_brand_header(...)`, `text_editor(...)`, `sparkline(...)`, `column_headers(...)`, `color_swatch_bar(...)`, `pixel_grid(...)`, `slide_stage(...)`, `document_view(...)`, `hero_spotlight(...)`, `preview_stage(...)` — all standard ZirvOS apps supply pure content & logic with zero raw pixel drawing! |
 
 ### Minimal Pure-Rust `#![no_std]` App Example
 

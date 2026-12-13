@@ -528,8 +528,10 @@ impl BreakerGame {
 /// Unified Gaming Console Hub & 8-Title Arcade Container.
 pub struct GamesSuite {
     pub in_hub: bool,
+    pub category: usize, // 0 = All, 1 = 3D Action, 2 = Arcade, 3 = Puzzle
     pub selected: usize,
     pub active: GameTab,
+    pub hub_tick: u32,
     pub velocity3d: NeonVelocity3D,
     pub theft_run: TheftRun3D,
     pub snake: SnakeGame,
@@ -542,15 +544,21 @@ pub struct GamesSuite {
 
 /// Interactive hit-test button codes inside the Games window (both Console Hub & In-Game bar).
 pub const HUB_BTN_PLAY: usize = 10;
+pub const HUB_BTN_RANDOM: usize = 11;
 pub const PLAY_BTN_LIBRARY: usize = 20;
 pub const PLAY_BTN_RESTART: usize = 21;
+pub const HUB_CAT_BASE: usize = 30; // 30..=33
+
+const HUB_CATS: [&str; 4] = ["All Games", "3D Action", "Arcade", "Puzzle"];
 
 impl GamesSuite {
     pub const fn new() -> Self {
         Self {
             in_hub: true,
+            category: 0,
             selected: 0,
             active: GameTab::Velocity3D,
+            hub_tick: 0,
             velocity3d: NeonVelocity3D::new(),
             theft_run: TheftRun3D::new(),
             snake: SnakeGame::new(),
@@ -564,6 +572,7 @@ impl GamesSuite {
 
     pub fn init(&mut self) {
         self.in_hub = true;
+        self.category = 0;
         self.selected = 0;
         self.velocity3d.reset();
         self.theft_run.reset();
@@ -573,6 +582,35 @@ impl GamesSuite {
         self.tile2048.reset();
         self.pong.reset();
         self.mines.reset();
+    }
+
+    fn matches_category(cat: usize, idx: usize) -> bool {
+        match cat {
+            1 => matches!(idx, 0 | 1),          // 3D Action (Velocity 3D, Theft Run 3D)
+            2 => matches!(idx, 2 | 3 | 6),      // Arcade (Snake, Breaker, Cyber Pong)
+            3 => matches!(idx, 4 | 5 | 7),      // Puzzle (Prism Blocks, Crystal 2048, Mines)
+            _ => true,
+        }
+    }
+
+    fn visible_indices(&self) -> ([usize; 8], usize) {
+        let mut out = [0usize; 8];
+        let mut n = 0usize;
+        for i in 0..GAME_CATALOG.len() {
+            if Self::matches_category(self.category, i) {
+                out[n] = i;
+                n += 1;
+            }
+        }
+        (out, n)
+    }
+
+    fn best_score_for(&self, idx: usize) -> u32 {
+        match idx {
+            2 => self.snake.best,
+            3 => self.breaker.score,
+            _ => 0,
+        }
     }
 
     pub fn launch_index(&mut self, idx: usize) -> (&'static str, u32) {
@@ -710,38 +748,59 @@ impl GamesSuite {
         }
     }
 
-    /// Hit-test buttons/cards inside the Games window content region `(bx, by, bw, bh)`.
+    /// Hit-test buttons/cards/category tabs inside the Games window content region `(bx, by, bw, bh)`.
     pub fn hit_test(&self, px: i32, py: i32, bx: i32, by: i32, bw: i32, bh: i32) -> Option<usize> {
         if self.in_hub {
-            // Hero "Play Now" button
-            let play_x = bx + 286;
-            let play_y = by + 162;
-            if px >= play_x && px < play_x + 158 && py >= play_y && py < play_y + 34 {
+            // Category filter tabs in top bar
+            let f = font_ui_15();
+            let mut tx = bx + 188;
+            for (ci, &lbl) in HUB_CATS.iter().enumerate() {
+                let tw = (f.measure_str(lbl) + 22).clamp(68, 118);
+                if px >= tx && px < tx + tw && py >= by + 2 && py < by + 32 {
+                    return Some(HUB_CAT_BASE + ci);
+                }
+                tx += tw + 4;
+            }
+
+            // Hero "Play Now" and "Random" buttons
+            let hero_y = by + 40;
+            let art_w = ((bw * 36) / 100).clamp(210, 272);
+            let play_x = bx + 14 + art_w + 18;
+            let play_y = hero_y + 130;
+            if px >= play_x && px < play_x + 150 && py >= play_y && py < play_y + 34 {
                 return Some(HUB_BTN_PLAY);
             }
-            // 4x2 Console Game Cards
+            if px >= play_x + 160 && px < play_x + 286 && py >= play_y && py < play_y + 34 {
+                return Some(HUB_BTN_RANDOM);
+            }
+
+            // Filtered Console Game Cards Grid
+            let (vis, vis_n) = self.visible_indices();
+            let cols = if vis_n <= 3 { vis_n.max(1) as i32 } else { 4 };
             let gap = 10;
-            let card_w = (bw - gap * 3) / 4;
-            let shelf_y = by + 236;
-            let avail_h = (by + bh - shelf_y).max(200);
-            let card_h = ((avail_h - gap) / 2).clamp(92, 112);
-            for i in 0..GAME_CATALOG.len() {
-                let col = (i % 4) as i32;
-                let row = (i / 4) as i32;
+            let card_w = (bw - gap * (cols - 1)) / cols;
+            let shelf_y = hero_y + 178 + 24;
+            let avail_h = (by + bh - shelf_y).max(180);
+            let rows = if vis_n <= 4 { 1 } else { 2 };
+            let card_h = ((avail_h - gap * (rows - 1)) / rows).clamp(96, 134);
+            for slot in 0..vis_n {
+                let idx = vis[slot];
+                let col = (slot as i32) % cols;
+                let row = (slot as i32) / cols;
                 let cx = bx + col * (card_w + gap);
                 let cy = shelf_y + row * (card_h + gap);
                 if px >= cx && px < cx + card_w && py >= cy - 4 && py < cy + card_h {
-                    return Some(i);
+                    return Some(idx);
                 }
             }
             None
         } else {
             // In-Game Top Bar: `< Library` button (left) and `Restart` button (right)
-            if py >= by && py < by + 30 {
-                if px >= bx && px < bx + 114 {
+            if py >= by && py < by + 34 {
+                if px >= bx + 6 && px < bx + 120 {
                     return Some(PLAY_BTN_LIBRARY);
                 }
-                if px >= bx + bw - 96 && px < bx + bw {
+                if px >= bx + bw - 104 && px < bx + bw - 6 {
                     return Some(PLAY_BTN_RESTART);
                 }
             }
@@ -761,8 +820,8 @@ impl GamesSuite {
         bh: i32,
         right_click: bool,
     ) -> (bool, Option<(&'static str, u32)>) {
-        if !self.in_hub && self.active == GameTab::Mines && py >= by + 36 {
-            let changed = self.mines.handle_click(px, py, bx, by + 38, bw, (bh - 38).max(200), right_click);
+        if !self.in_hub && self.active == GameTab::Mines && py >= by + 40 {
+            let changed = self.mines.handle_click(px, py, bx, by + 42, bw, (bh - 42).max(200), right_click);
             return (changed, None);
         }
         if right_click {
@@ -772,8 +831,24 @@ impl GamesSuite {
             return (false, None);
         };
         if self.in_hub {
+            if (HUB_CAT_BASE..HUB_CAT_BASE + HUB_CATS.len()).contains(&hit) {
+                self.category = hit - HUB_CAT_BASE;
+                let (vis, n) = self.visible_indices();
+                if n > 0 && !Self::matches_category(self.category, self.selected) {
+                    self.selected = vis[0];
+                }
+                return (true, Some(("Games", GAME_CATALOG[self.selected].accent)));
+            }
             if hit == HUB_BTN_PLAY {
                 return (true, Some(self.launch_index(self.selected)));
+            }
+            if hit == HUB_BTN_RANDOM {
+                self.hub_tick = self.hub_tick.wrapping_add(3);
+                let (vis, n) = self.visible_indices();
+                if n > 0 {
+                    let pick = vis[(self.hub_tick as usize + self.selected + 1) % n];
+                    return (true, Some(self.launch_index(pick)));
+                }
             }
             if hit < GAME_CATALOG.len() {
                 if self.selected == hit {
@@ -998,7 +1073,7 @@ impl GamesSuite {
                 }
             }
         }
-        comp.stroke_rect_alpha(ax, ay, aw, ah, GAME_CATALOG[idx].accent, 175);
+        comp.stroke_rounded_rect_r(ax, ay, aw, ah, 7, GAME_CATALOG[idx].accent, 190);
     }
 
     fn render_console_hub(
@@ -1014,77 +1089,152 @@ impl GamesSuite {
         let style = *comp.style();
         let sel = &GAME_CATALOG[self.selected];
 
-        // 1. Sleek Gaming Console Header Bar
-        comp.draw_heading(x + 4, y - 2, "Game Library", pal.text_primary);
-        comp.fill_rounded_rect(x + 196, y + 6, 122, 22, pal.accent, if pal.is_light { 32 } else { 52 });
-        comp.stroke_rect_alpha(x + 196, y + 6, 122, 22, pal.accent, 165);
-        comp.draw_ui(x + 206, y + 8, "8 Titles Ready", pal.accent);
+        // 1. Modern Console Header Bar + Category Filter Tabs
+        comp.draw_heading(x + 2, y - 2, "Game Hub", pal.text_primary);
+        let f = font_ui_15();
+        let mut tx_tab = x + 188;
+        comp.fill_rect_alpha(x + 188, y + 31, (w - 188).max(60), 1, pal.divider, 155);
+        for (ci, &lbl) in HUB_CATS.iter().enumerate() {
+            let tw = (f.measure_str(lbl) + 22).clamp(68, 118);
+            let active = self.category == ci;
+            let hov = hovered_btn == Some(HUB_CAT_BASE + ci);
+            comp.draw_nav_tab(tx_tab, y + 2, tw, 30, sel.accent, active, hov);
+            let lw = f.measure_str(lbl);
+            let fg = if active {
+                if pal.is_light { sel.accent } else { 0xFFFFFF }
+            } else if hov {
+                pal.text_primary
+            } else {
+                pal.text_secondary
+            };
+            comp.draw_ui(tx_tab + (tw - lw) / 2, y + 8, lbl, fg);
+            tx_tab += tw + 4;
+        }
 
-        let hint = "Arrows: Browse  |  Enter / 1-8: Play";
-        let hw = font_ui_15().measure_str(hint);
-        comp.draw_ui(x + w - hw - 4, y + 8, hint, pal.text_muted);
+        // Right-aligned title count badge
+        let (vis, vis_n) = self.visible_indices();
+        let mut cb = [0u8; 24];
+        let mut cw = BufWriter::new(&mut cb);
+        let _ = write!(cw, "{} Titles", vis_n);
+        let c_str = core::str::from_utf8(cw.as_bytes()).unwrap_or("8 Titles");
+        let c_px = f.measure_str(c_str) + 16;
+        if tx_tab + c_px + 8 < x + w {
+            comp.fill_rounded_rect_r(x + w - c_px, y + 6, c_px, 22, 11, sel.accent, if pal.is_light { 26 } else { 48 });
+            comp.stroke_rounded_rect_r(x + w - c_px, y + 6, c_px, 22, 11, sel.accent, 175);
+            comp.draw_ui(x + w - c_px + 8, y + 8, c_str, if pal.is_light { sel.accent } else { 0xFFFFFF });
+        }
 
-        // 2. Refined Console Hero Showcase Banner for Selected Game
-        let hero_y = y + 34;
-        let hero_h = 172;
-        comp.draw_glass_card(x, hero_y, w, hero_h, pal.card_bg, pal.card_border);
+        // 2. Atmospheric Featured Hero Showcase Card
+        let hero_y = y + 40;
+        let hero_h = 178;
+        comp.draw_glass_card(x, hero_y, w, hero_h, pal.card_bg, sel.accent);
+        // Subtle atmospheric ambient glow matching the selected title's signature hue
+        let prev_clip = comp.clip_rect();
+        comp.set_clip(prev_clip.intersect(zirv_flux::DirtyRect::new(x + 1, hero_y + 1, w - 2, hero_h - 2)));
+        comp.draw_radial_glow(x + w - 90, hero_y + 42, 150, sel.accent, if pal.is_light { 28 } else { 46 });
+        comp.fill_rounded_rect_r(x + 2, hero_y + 12, 4, hero_h - 24, 2, sel.accent, 250);
+        comp.set_clip(prev_clip);
 
         // Hero Cover Artwork (Left)
-        let pad = style.card_pad;
+        let pad = 14;
         let art_x = x + pad;
         let art_y = hero_y + pad;
-        let art_w = 256;
+        let art_w = ((w * 36) / 100).clamp(210, 272);
         let art_h = hero_h - pad * 2;
         Self::draw_cover_art(comp, self.selected, art_x, art_y, art_w, art_h);
-        let bw_tag = font_ui_15().measure_str(sel.badge) + 14;
-        comp.fill_rounded_rect(art_x + 8, art_y + 8, bw_tag, 20, 0x0B101B, 215);
-        comp.draw_ui(art_x + 15, art_y + 9, sel.badge, 0xE2E8F0);
+        let bw_tag = f.measure_str(sel.badge) + 16;
+        comp.fill_rounded_rect_r(art_x + 8, art_y + 8, bw_tag, 21, 10, 0x070D1A, 218);
+        comp.stroke_rounded_rect_r(art_x + 8, art_y + 8, bw_tag, 21, 10, sel.accent, 210);
+        comp.draw_ui(art_x + 16, art_y + 10, sel.badge, 0xFFFFFF);
 
-        // Hero Game Info + Glossy Primary "Play Now" Button (Right)
+        // Hero Game Metadata + Primary "Play Now" & "Surprise Me" CTAs (Right)
         let tx = art_x + art_w + 18;
         let max_tx = x + w - pad;
-        comp.draw_ui(tx, hero_y + 12, sel.genre, pal.accent);
-        comp.draw_heading(tx, hero_y + 30, sel.title, pal.text_primary);
-        comp.draw_ui_clipped(tx, hero_y + 66, max_tx, sel.desc_line1, pal.text_secondary);
-        comp.draw_ui_clipped(tx, hero_y + 84, max_tx, sel.desc_line2, pal.text_secondary);
-        comp.draw_ui_clipped(tx, hero_y + 106, max_tx, sel.controls, pal.text_muted);
+
+        // Genre pill + Live Best Score pill
+        let gw_pill = f.measure_str(sel.genre) + 16;
+        comp.fill_rounded_rect_r(tx, hero_y + 12, gw_pill, 20, 10, sel.accent, if pal.is_light { 28 } else { 52 });
+        comp.draw_ui(tx + 8, hero_y + 13, sel.genre, if pal.is_light { sel.accent } else { 0xFFFFFF });
+
+        let best = self.best_score_for(self.selected);
+        let mut bb = [0u8; 32];
+        let mut bbw = BufWriter::new(&mut bb);
+        if best > 0 {
+            let _ = write!(bbw, "Best: {}", best);
+        } else {
+            let _ = write!(bbw, "60 FPS Ready");
+        }
+        let best_s = core::str::from_utf8(bbw.as_bytes()).unwrap_or("Ready");
+        let b_px = f.measure_str(best_s) + 16;
+        if tx + gw_pill + 8 + b_px < max_tx {
+            comp.fill_rounded_rect_r(tx + gw_pill + 8, hero_y + 12, b_px, 20, 10, pal.positive, if pal.is_light { 26 } else { 48 });
+            comp.draw_ui(tx + gw_pill + 16, hero_y + 13, best_s, pal.positive);
+        }
+
+        comp.draw_heading(tx, hero_y + 36, sel.title, pal.text_primary);
+        comp.draw_ui_clipped(tx, hero_y + 72, max_tx, sel.desc_line1, pal.text_secondary);
+        comp.draw_ui_clipped(tx, hero_y + 90, max_tx, sel.desc_line2, pal.text_secondary);
+        comp.draw_ui_clipped(tx, hero_y + 110, max_tx, sel.controls, pal.text_muted);
 
         let play_hov = hovered_btn == Some(HUB_BTN_PLAY);
         let play_h = (style.button_h + 2).clamp(32, 36);
-        comp.draw_glass_button(tx, hero_y + 128, 158, play_h, pal.accent, pal.accent, true, play_hov);
+        let play_col = zirv_flux::blend_rgb_fast(sel.accent, 0x091124, 52);
+        comp.draw_action_button(tx, hero_y + 130, 150, play_h, play_col, play_col, 0, play_hov);
         let ptxt = "Play Now";
-        let pw = font_ui_15().measure_str(ptxt);
-        comp.draw_ui(tx + (158 - pw) / 2, hero_y + 128 + (play_h - 16) / 2, ptxt, 0xFFFFFF);
+        let pw = f.measure_str(ptxt);
+        comp.draw_ui(tx + (150 - pw) / 2, hero_y + 130 + (play_h - 16) / 2, ptxt, 0xFFFFFF);
 
-        // 3. Clean 4x2 Console Game Showcase Grid (8 Cards)
-        let label_y = hero_y + hero_h + style.spacing_md;
-        comp.draw_ui(x + 4, label_y, "All Installed Titles", pal.text_secondary);
+        let rand_hov = hovered_btn == Some(HUB_BTN_RANDOM);
+        if tx + 286 <= max_tx {
+            comp.draw_action_button(tx + 160, hero_y + 130, 126, play_h, pal.btn_base, sel.accent, 1, rand_hov);
+            let rtxt = "Quick Play";
+            let rw = f.measure_str(rtxt);
+            comp.draw_ui(tx + 160 + (126 - rw) / 2, hero_y + 130 + (play_h - 16) / 2, rtxt, pal.text_primary);
+        }
+
+        // 3. Smooth Rounded Console Game Showcase Grid
+        let label_y = hero_y + hero_h + 8;
+        comp.draw_ui(x + 4, label_y, HUB_CATS[self.category], pal.text_secondary);
+        let khint = "Arrows / WASD: Browse  |  Enter or 1-8: Launch";
+        let khw = f.measure_str(khint);
+        comp.draw_ui(x + w - khw - 4, label_y, khint, pal.text_muted);
 
         let shelf_y = label_y + 20;
-        let gap = style.spacing_md;
-        let card_w = (w - gap * 3) / 4;
-        let avail_h = (y + h - shelf_y).max(200);
-        let card_h = ((avail_h - gap) / 2).clamp(92, 112);
+        let cols = if vis_n <= 3 { vis_n.max(1) as i32 } else { 4 };
+        let gap = 10;
+        let card_w = (w - gap * (cols - 1)) / cols;
+        let avail_h = (y + h - shelf_y).max(180);
+        let rows = if vis_n <= 4 { 1 } else { 2 };
+        let card_h = ((avail_h - gap * (rows - 1)) / rows).clamp(96, 134);
 
-        for (i, entry) in GAME_CATALOG.iter().enumerate() {
-            let col = (i % 4) as i32;
-            let row = (i / 4) as i32;
+        for slot in 0..vis_n {
+            let i = vis[slot];
+            let entry = &GAME_CATALOG[i];
+            let col = (slot as i32) % cols;
+            let row = (slot as i32) / cols;
             let cx = x + col * (card_w + gap);
             let is_sel = self.selected == i;
             let is_hov = hovered_btn == Some(i);
             let lift = if is_sel { -3 } else if is_hov { -2 } else { 0 };
-            let cy = shelf_y + row * (card_h + 10) + lift;
+            let cy = shelf_y + row * (card_h + gap) + lift;
 
             let card_bg = if is_sel { pal.btn_base } else { pal.card_bg };
-            let border = if is_sel { entry.accent } else if is_hov { pal.btn_border } else { pal.card_border };
+            let border = if is_sel { entry.accent } else if is_hov { pal.accent } else { pal.card_border };
             comp.draw_glass_card(cx, cy, card_w, card_h, card_bg, border);
             if is_sel {
-                comp.stroke_rect_alpha(cx, cy, card_w, card_h, entry.accent, 225);
+                comp.stroke_rounded_rect_r(cx, cy, card_w, card_h, 8, entry.accent, 240);
+                comp.fill_rounded_rect_r(cx + 8, cy + card_h - 3, (card_w - 16).max(8), 3, 2, entry.accent, 255);
             }
 
             // Miniature Cover Art Thumbnail
-            let thumb_h = (card_h - 46).clamp(44, 64);
+            let thumb_h = (card_h - 48).clamp(44, 78);
             Self::draw_cover_art(comp, i, cx + 8, cy + 7, card_w - 16, thumb_h);
+
+            // Top-left hotkey badge pill (`1`..`8`)
+            let num_b = [b'1' + (i as u8)];
+            let num_s = core::str::from_utf8(&num_b).unwrap_or("1");
+            comp.fill_rounded_rect_r(cx + 12, cy + 11, 18, 17, 6, 0x070D1A, 200);
+            comp.draw_ui(cx + 17, cy + 11, num_s, 0xE2E8F0);
 
             // Title & Genre
             let ty = cy + 11 + thumb_h;
@@ -1116,38 +1266,41 @@ impl GamesSuite {
         let pal = comp.palette();
         let cur = &GAME_CATALOG[self.selected];
 
-        comp.draw_glass_button(
-            x,
-            y,
+        // Floating rounded Mica/Glass in-game HUD bar
+        comp.draw_glass_card(x, y, w, 34, pal.card_bg, pal.card_border);
+
+        comp.draw_action_button(
+            x + 6,
+            y + 3,
             114,
-            30,
+            28,
             pal.btn_base,
             cur.accent,
-            false,
+            1,
             hovered_btn == Some(PLAY_BTN_LIBRARY),
         );
         let lw = font_ui_15().measure_str("< Library");
-        comp.draw_ui(x + (114 - lw) / 2, y + 6, "< Library", pal.text_primary);
+        comp.draw_ui(x + 6 + (114 - lw) / 2, y + 8, "< Library", pal.text_primary);
 
         let tw = font_ui_15().measure_str(cur.title);
-        comp.draw_ui(x + (w - tw) / 2, y + 6, cur.title, cur.accent);
+        comp.draw_ui(x + (w - tw) / 2, y + 8, cur.title, cur.accent);
 
-        let rx = x + w - 96;
-        comp.draw_glass_button(
+        let rx = x + w - 104;
+        comp.draw_action_button(
             rx,
-            y,
-            96,
-            30,
+            y + 3,
+            98,
+            28,
             pal.btn_base,
             pal.caution,
-            false,
+            1,
             hovered_btn == Some(PLAY_BTN_RESTART),
         );
         let rw = font_ui_15().measure_str("Restart");
-        comp.draw_ui(rx + (96 - rw) / 2, y + 6, "Restart", pal.text_primary);
+        comp.draw_ui(rx + (98 - rw) / 2, y + 8, "Restart", pal.text_primary);
 
-        let gy = y + 38;
-        let gh = (h - 38).max(200);
+        let gy = y + 40;
+        let gh = (h - 40).max(200);
         match self.active {
             GameTab::Velocity3D => self.velocity3d.render(comp, x, gy, w, gh),
             GameTab::TheftRun => self.theft_run.render(comp, x, gy, w, gh),

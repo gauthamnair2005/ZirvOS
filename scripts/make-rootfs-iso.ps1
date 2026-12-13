@@ -689,6 +689,7 @@ $uiThemeConf = @"
 # Governed by ZirvFlux + ZirvSDK: upgrading this file updates every OS & SDK app automatically.
 # Supported visual styles: metro (Modern Metro default) | glass (Crystal Glass theme)
 ui.style = metro
+ui.scale = 100
 ui.theme = light
 ui.accent = navy
 ui.wallpaper = crystal

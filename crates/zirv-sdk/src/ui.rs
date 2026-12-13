@@ -105,6 +105,10 @@ enum UiBackend<'a> {
         ids: [WidgetId; 64],
         count: usize,
     },
+    FindRect {
+        target: WidgetId,
+        found: Option<Rect>,
+    },
 }
 
 /// Declarative UI surface passed to every app's `view(&self, ui: &mut Ui)` method.
@@ -204,6 +208,45 @@ impl<'a> Ui<'a> {
         }
     }
 
+    /// Locate the exact screen `Rect` of a specific `WidgetId` using the same declarative layout
+    /// closure (used by interactive sliders & scrollbar tracks on click/drag with zero hardcoded coords).
+    pub fn find_rect(
+        style: &UiStyleSpec,
+        bounds: Rect,
+        target: WidgetId,
+        build: impl FnOnce(&mut Ui),
+    ) -> Option<Rect> {
+        let mut ui = Ui {
+            backend: UiBackend::FindRect { target, found: None },
+            focused: None,
+            style: *style,
+            x: bounds.x,
+            y: bounds.y,
+            w: bounds.w.max(0),
+            bottom: bounds.y + bounds.h.max(0),
+        };
+        build(&mut ui);
+        match ui.backend {
+            UiBackend::FindRect { found, .. } => found,
+            _ => None,
+        }
+    }
+
+    /// Convert a screen X coordinate inside a `Ui::slider` track `Rect` into `0..=100%`.
+    #[inline]
+    pub fn slider_pct_from_x(track: Rect, px: i32) -> u32 {
+        let pad_x = 8i32;
+        let usable = (track.w - pad_x * 2).max(1);
+        let rel = (px - (track.x + pad_x)).clamp(0, usable);
+        (((rel as u64) * 100 + (usable as u64) / 2) / (usable as u64)).min(100) as u32
+    }
+
+    #[inline]
+    fn measure_scaled(&self, text: &str) -> i32 {
+        let base = font_ui_15().measure_str(text);
+        (base * (self.style.ui_scale_pct.clamp(100, 140) as i32) + 50) / 100
+    }
+
     #[inline]
     pub fn style(&self) -> UiStyleSpec {
         self.style
@@ -237,21 +280,24 @@ impl<'a> Ui<'a> {
                     *count += 1;
                 }
             }
+            UiBackend::FindRect { target, ref mut found } => {
+                if id == target {
+                    *found = Some(rect);
+                }
+            }
             UiBackend::Render { ref mut comp, .. } => {
                 if self.focused == Some(id) {
                     let pal = comp.palette();
-                    if comp.is_metro() {
-                        comp.stroke_rect_alpha(rect.x - 1, rect.y - 1, rect.w + 2, rect.h + 2, pal.accent, 255);
-                    } else {
-                        comp.stroke_rounded_rect_r(
-                            rect.x - 2,
-                            rect.y - 2,
-                            rect.w + 4,
-                            rect.h + 4,
-                            8,
-                            pal.accent,
-                            245,
-                        );
+                    comp.stroke_rounded_rect_r(
+                        rect.x - 2,
+                        rect.y - 2,
+                        rect.w + 4,
+                        rect.h + 4,
+                        8,
+                        pal.accent,
+                        245,
+                    );
+                    if !comp.is_metro() {
                         comp.stroke_rounded_rect_r(
                             rect.x - 1,
                             rect.y - 1,
@@ -299,11 +345,11 @@ impl<'a> Ui<'a> {
     }
 
     pub fn space_sm(&mut self) {
-        self.y += self.style.spacing_sm;
+        self.y += self.style.eff_spacing_sm();
     }
 
     pub fn space_md(&mut self) {
-        self.y += self.style.spacing_md;
+        self.y += self.style.eff_spacing_md();
     }
 
     pub fn divider(&mut self) {
@@ -320,17 +366,17 @@ impl<'a> Ui<'a> {
     // -------------------------------------------------------------------------
 
     pub fn page_header(&mut self, title: &str, subtitle: &str) {
+        let sub_off = self.style.scaled(21);
+        let sep_y = self.y + if subtitle.is_empty() { self.style.scaled(23) } else { self.style.scaled(42) };
         if let UiBackend::Render { ref mut comp, .. } = self.backend {
             let pal = comp.palette();
             comp.draw_ui_clipped(self.x, self.y + 1, self.x + self.w, title, pal.text_primary);
             if !subtitle.is_empty() {
-                comp.draw_ui_clipped(self.x, self.y + 21, self.x + self.w, subtitle, pal.text_muted);
+                comp.draw_ui_clipped(self.x, self.y + sub_off, self.x + self.w, subtitle, pal.text_muted);
             }
-            // Crisp editorial bottom hairline separating page title from workspace content
-            let sep_y = self.y + if subtitle.is_empty() { 23 } else { 42 };
             comp.fill_rect_alpha(self.x, sep_y, self.w, 1, pal.divider, 145);
         }
-        self.y += if subtitle.is_empty() { 28 } else { 48 };
+        self.y += if subtitle.is_empty() { self.style.scaled(28) } else { self.style.scaled(48) };
     }
 
     pub fn section_title(&mut self, title: &str, tone: Tone) {
@@ -338,13 +384,13 @@ impl<'a> Ui<'a> {
             let pal = comp.palette();
             let col = Self::resolve_tone(&pal, tone);
             comp.draw_ui_clipped(self.x, self.y, self.x + self.w, title, col);
-            let tw = font_ui_15().measure_str(title);
+            let tw = comp.measure_ui(title);
             let line_x = self.x + tw + 10;
             if line_x + 24 < self.x + self.w {
                 comp.fill_rect_alpha(line_x, self.y + 8, self.x + self.w - line_x, 1, pal.divider, 110);
             }
         }
-        self.y += 22;
+        self.y += self.style.scaled(22);
     }
 
     pub fn heading(&mut self, text: &str, tone: Tone) {
@@ -382,27 +428,27 @@ impl<'a> Ui<'a> {
             let col = Self::resolve_tone(&pal, tone);
             comp.draw_ui_clipped(self.x, self.y, self.x + self.w, text, col);
         }
-        self.y += 20;
+        self.y += self.style.scaled(20);
     }
 
     pub fn text_centered(&mut self, text: &str, tone: Tone) {
         if let UiBackend::Render { ref mut comp, .. } = self.backend {
             let pal = comp.palette();
             let col = Self::resolve_tone(&pal, tone);
-            let tw = font_ui_15().measure_str(text);
+            let tw = comp.measure_ui(text);
             comp.draw_ui(self.x + (self.w - tw) / 2, self.y, text, col);
         }
-        self.y += 20;
+        self.y += self.style.scaled(20);
     }
 
     pub fn text_right(&mut self, text: &str, tone: Tone) {
         if let UiBackend::Render { ref mut comp, .. } = self.backend {
             let pal = comp.palette();
             let col = Self::resolve_tone(&pal, tone);
-            let tw = font_ui_15().measure_str(text);
+            let tw = comp.measure_ui(text);
             comp.draw_ui((self.x + self.w - tw).max(self.x), self.y, text, col);
         }
-        self.y += 20;
+        self.y += self.style.scaled(20);
     }
 
     pub fn mono_line(&mut self, text: &str, tone: Tone) {
@@ -416,6 +462,7 @@ impl<'a> Ui<'a> {
 
     pub fn text_lines(&mut self, text: &str, max_lines: usize, tone: Tone) {
         let mut drawn = 0usize;
+        let lh = self.style.scaled(19);
         if let UiBackend::Render { ref mut comp, .. } = self.backend {
             let pal = comp.palette();
             let col = Self::resolve_tone(&pal, tone);
@@ -423,7 +470,7 @@ impl<'a> Ui<'a> {
                 if drawn >= max_lines {
                     break;
                 }
-                comp.draw_ui_clipped(self.x, self.y + (drawn as i32) * 19, self.x + self.w, line, col);
+                comp.draw_ui_clipped(self.x, self.y + (drawn as i32) * lh, self.x + self.w, line, col);
                 drawn += 1;
             }
         } else {
@@ -434,11 +481,11 @@ impl<'a> Ui<'a> {
                 drawn += 1;
             }
         }
-        self.y += (drawn.max(1) as i32) * 19;
+        self.y += (drawn.max(1) as i32) * lh;
     }
 
     pub fn key_value(&mut self, label: &str, value: &str, value_tone: Tone) {
-        self.key_value_wide(136, label, value, value_tone);
+        self.key_value_wide(self.style.scaled(136).min(self.w / 2), label, value, value_tone);
     }
 
     pub fn key_value_wide(&mut self, label_w: i32, label: &str, value: &str, value_tone: Tone) {
@@ -448,7 +495,7 @@ impl<'a> Ui<'a> {
             comp.draw_ui_clipped(self.x, self.y, self.x + label_w - 6, label, pal.text_muted);
             comp.draw_ui_clipped(self.x + label_w, self.y, self.x + self.w, value, col);
         }
-        self.y += 24;
+        self.y += self.style.scaled(24);
     }
 
     // -------------------------------------------------------------------------
@@ -466,10 +513,9 @@ impl<'a> Ui<'a> {
         base_id: usize,
         right_caption: &str,
     ) {
-        let th = (self.style.tab_h + 2).clamp(30, 38);
+        let th = (self.style.eff_tab_h() + 2).clamp(30, 44);
         let gap = 4;
         let mut cx = self.x;
-        let f = font_ui_15();
 
         // Draw continuous full-width editorial bottom hairline rail under the tab strip
         if let UiBackend::Render { ref mut comp, .. } = self.backend {
@@ -478,7 +524,7 @@ impl<'a> Ui<'a> {
         }
 
         for (i, &lbl) in labels.iter().enumerate() {
-            let bw = (f.measure_str(lbl) + 28).clamp(80, 172);
+            let bw = (self.measure_scaled(lbl) + 28).clamp(80, 196);
             let rect = Rect::new(cx, self.y, bw, th);
             let id = WidgetId(base_id + i);
             self.register_hit(id, rect);
@@ -487,7 +533,7 @@ impl<'a> Ui<'a> {
                 let active = i == active_idx;
                 let hov = hovered == Some(id);
                 comp.draw_nav_tab(rect.x, rect.y, rect.w, rect.h, pal.accent, active, hov);
-                let tw = f.measure_str(lbl);
+                let tw = comp.measure_ui(lbl);
                 let fg = if active {
                     if pal.is_light { pal.accent } else { 0xFFFFFF }
                 } else if hov {
@@ -495,9 +541,10 @@ impl<'a> Ui<'a> {
                 } else {
                     pal.text_secondary
                 };
-                comp.draw_ui(
-                    rect.x + (rect.w - tw) / 2,
-                    rect.y + (rect.h - 18) / 2,
+                comp.draw_ui_clipped(
+                    rect.x + (rect.w - tw).max(6) / 2,
+                    rect.y + (rect.h - 17) / 2,
+                    rect.x + rect.w - 4,
                     lbl,
                     fg,
                 );
@@ -507,17 +554,22 @@ impl<'a> Ui<'a> {
         if !right_caption.is_empty() {
             if let UiBackend::Render { ref mut comp, .. } = self.backend {
                 let pal = comp.palette();
-                let cw = f.measure_str(right_caption);
+                let cw = comp.measure_ui(right_caption);
                 let rx = (self.x + self.w - cw - 2).max(cx + 8);
-                comp.draw_ui_clipped(rx, self.y + (th - 18) / 2, self.x + self.w, right_caption, pal.text_muted);
+                comp.draw_ui_clipped(rx, self.y + (th - 17) / 2, self.x + self.w, right_caption, pal.text_muted);
             }
         }
-        self.y += th + self.style.spacing_md;
+        self.y += th + self.style.eff_spacing_md();
     }
 
     pub fn sidebar_nav(&mut self, items: &[(IconId, &str)], active_idx: usize, base_id: usize) {
-        let item_h = (self.style.button_h + 2).clamp(32, 38);
         let gap = 4;
+        let max_item_h = if !items.is_empty() && self.remaining_height() > 140 {
+            ((self.remaining_height() - 16) / items.len() as i32 - gap).clamp(28, 44)
+        } else {
+            44
+        };
+        let item_h = (self.style.eff_button_h() + 2).clamp(28, max_item_h);
         let total_h = (items.len() as i32) * (item_h + gap) + 10;
         let rail_h = if items.len() >= 7 {
             self.remaining_height().max(total_h)
@@ -525,28 +577,17 @@ impl<'a> Ui<'a> {
             total_h
         };
 
-        // Dedicated navigation rail container + crisp separator (adapts to Modern Metro vs Crystal Glass)
+        // Smooth AA rounded Mica / Crystal Glass navigation rail
         if let UiBackend::Render { ref mut comp, .. } = self.backend {
             let pal = comp.palette();
-            if comp.is_metro() {
-                comp.fill_rect_alpha(self.x, self.y, self.w, rail_h, pal.sidebar_bg, 255);
-                comp.stroke_rect_alpha(self.x, self.y, self.w, rail_h, pal.divider, 255);
+            let rad = if comp.is_metro() { 8 } else { 9 };
+            let a = if comp.has_translucency() {
+                if pal.is_light { 172 } else { 178 }
             } else {
-                comp.fill_rounded_rect_r(
-                    self.x,
-                    self.y,
-                    self.w,
-                    rail_h,
-                    9,
-                    pal.sidebar_bg,
-                    if comp.is_transparent() {
-                        if pal.is_light { 162 } else { 172 }
-                    } else {
-                        255
-                    },
-                );
-                comp.stroke_rounded_rect_r(self.x, self.y, self.w, rail_h, 9, pal.divider, 165);
-            }
+                255
+            };
+            comp.fill_rounded_rect_r(self.x, self.y, self.w, rail_h, rad, pal.sidebar_bg, a);
+            comp.stroke_rounded_rect_r(self.x, self.y, self.w, rail_h, rad, pal.divider, 175);
         }
 
         let inset = 6;
@@ -608,7 +649,7 @@ impl<'a> Ui<'a> {
 
     fn card_inner(&mut self, height: i32, border_tone: Option<Tone>, body: impl FnOnce(&mut Ui)) {
         let h = height.max(32);
-        let pad = self.style.card_pad;
+        let pad = self.style.eff_card_pad();
         let rect = Rect::new(self.x, self.y, self.w, h);
         if let UiBackend::Render { ref mut comp, .. } = self.backend {
             let pal = comp.palette();
@@ -627,7 +668,7 @@ impl<'a> Ui<'a> {
         self.x = saved.0;
         self.w = saved.2;
         self.bottom = saved.3;
-        self.y = rect.y + rect.h + self.style.spacing_md;
+        self.y = rect.y + rect.h + self.style.eff_spacing_md();
     }
 
     pub fn split_h(
@@ -637,7 +678,7 @@ impl<'a> Ui<'a> {
         left: impl FnOnce(&mut Ui),
         right: impl FnOnce(&mut Ui),
     ) {
-        let gap = self.style.spacing_md;
+        let gap = self.style.eff_spacing_md();
         let lw = ((self.w - gap) * left_pct.clamp(15, 85)) / 100;
         self.split_fixed_left(lw, height, left, right);
     }
@@ -649,7 +690,7 @@ impl<'a> Ui<'a> {
         left: impl FnOnce(&mut Ui),
         right: impl FnOnce(&mut Ui),
     ) {
-        let gap = self.style.spacing_md;
+        let gap = self.style.eff_spacing_md();
         let lw = left_w.clamp(60, (self.w - gap - 60).max(60));
         let rw = (self.w - lw - gap).max(60);
         let h = height.max(40);
@@ -672,68 +713,70 @@ impl<'a> Ui<'a> {
         self.x = saved.0;
         self.w = saved.2;
         self.bottom = saved.3;
-        self.y = saved.1 + h + self.style.spacing_md;
+        self.y = saved.1 + h + self.style.eff_spacing_md();
     }
 
     // -------------------------------------------------------------------------
-    // Status Banners, Protection Pills & Progress Meters
+    // Status Banners, Protection Pills, Progress Meters & Interactive Sliders
     // -------------------------------------------------------------------------
 
     pub fn status_banner(&mut self, title: &str, detail: &str, tone: Tone) {
-        let h = 66;
+        let h = self.style.scaled(64).clamp(62, 78);
         let rect = Rect::new(self.x, self.y, self.w, h);
         if let UiBackend::Render { ref mut comp, .. } = self.backend {
             let pal = comp.palette();
             let col = Self::resolve_tone(&pal, tone);
             if comp.is_metro() {
                 comp.draw_glass_card(rect.x, rect.y, rect.w, rect.h, pal.card_bg, pal.card_border);
-                comp.fill_rect_alpha(rect.x, rect.y, 4, rect.h, col, 255);
-                comp.fill_rect_alpha(rect.x + 16, rect.y + 16, 34, 34, col, if pal.is_light { 26 } else { 52 });
-                comp.fill_rect_alpha(rect.x + 28, rect.y + 28, 10, 10, col, 255);
-                comp.draw_ui_clipped(rect.x + 62, rect.y + 14, rect.x + rect.w - 12, title, pal.text_primary);
-                comp.draw_ui_clipped(rect.x + 62, rect.y + 37, rect.x + rect.w - 12, detail, pal.text_muted);
+                comp.fill_rounded_rect_r(rect.x + 2, rect.y + 8, 4, rect.h - 16, 2, col, 255);
+                comp.fill_rounded_rect_r(rect.x + 16, rect.y + (h - 34) / 2, 34, 34, 8, col, if pal.is_light { 26 } else { 52 });
+                comp.fill_circle_aa(rect.x + 33, rect.y + h / 2, 6, col, 255);
+                comp.fill_circle_aa(rect.x + 33, rect.y + h / 2, 2, 0xFFFFFF, 240);
+                comp.draw_ui_clipped(rect.x + 62, rect.y + 13, rect.x + rect.w - 12, title, pal.text_primary);
+                comp.draw_ui_clipped(rect.x + 62, rect.y + 36, rect.x + rect.w - 12, detail, pal.text_muted);
             } else {
                 comp.draw_glass_card(rect.x, rect.y, rect.w, rect.h, pal.card_bg, col);
-                comp.fill_rounded_rect_r(rect.x + 14, rect.y + 16, 34, 34, 8, col, if pal.is_light { 34 } else { 60 });
-                comp.stroke_rounded_rect_r(rect.x + 14, rect.y + 16, 34, 34, 8, col, 185);
-                comp.fill_circle_aa(rect.x + 31, rect.y + 33, 7, col, 255);
-                comp.fill_circle_aa(rect.x + 31, rect.y + 33, 3, 0xFFFFFF, 235);
-                comp.draw_ui_clipped(rect.x + 60, rect.y + 14, rect.x + rect.w - 12, title, pal.text_primary);
-                comp.draw_ui_clipped(rect.x + 60, rect.y + 37, rect.x + rect.w - 12, detail, pal.text_muted);
+                comp.fill_rounded_rect_r(rect.x + 14, rect.y + (h - 34) / 2, 34, 34, 8, col, if pal.is_light { 34 } else { 60 });
+                comp.stroke_rounded_rect_r(rect.x + 14, rect.y + (h - 34) / 2, 34, 34, 8, col, 185);
+                comp.fill_circle_aa(rect.x + 31, rect.y + h / 2, 7, col, 255);
+                comp.fill_circle_aa(rect.x + 31, rect.y + h / 2, 3, 0xFFFFFF, 235);
+                comp.draw_ui_clipped(rect.x + 60, rect.y + 13, rect.x + rect.w - 12, title, pal.text_primary);
+                comp.draw_ui_clipped(rect.x + 60, rect.y + 36, rect.x + rect.w - 12, detail, pal.text_muted);
             }
         }
-        self.y += h + self.style.spacing_md;
+        self.y += h + self.style.eff_spacing_md();
     }
 
     pub fn status_banner_icon(&mut self, icon: IconId, title: &str, detail: &str, tone: Tone) {
-        let h = 66;
+        let h = self.style.scaled(64).clamp(62, 78);
         let rect = Rect::new(self.x, self.y, self.w, h);
         if let UiBackend::Render { ref mut comp, .. } = self.backend {
             let pal = comp.palette();
             let col = Self::resolve_tone(&pal, tone);
             if comp.is_metro() {
                 comp.draw_glass_card(rect.x, rect.y, rect.w, rect.h, pal.card_bg, pal.card_border);
-                comp.fill_rect_alpha(rect.x, rect.y, 4, rect.h, col, 255);
-                comp.draw_icon_28(icon, rect.x + 16, rect.y + 18, col);
-                comp.draw_ui_clipped(rect.x + 56, rect.y + 14, rect.x + rect.w - 12, title, pal.text_primary);
-                comp.draw_ui_clipped(rect.x + 56, rect.y + 37, rect.x + rect.w - 12, detail, pal.text_muted);
+                comp.fill_rounded_rect_r(rect.x + 2, rect.y + 8, 4, rect.h - 16, 2, col, 255);
+                comp.fill_rounded_rect_r(rect.x + 14, rect.y + (h - 36) / 2, 36, 36, 8, col, if pal.is_light { 22 } else { 44 });
+                comp.draw_icon_28(icon, rect.x + 18, rect.y + (h - 28) / 2, col);
+                comp.draw_ui_clipped(rect.x + 60, rect.y + 13, rect.x + rect.w - 12, title, pal.text_primary);
+                comp.draw_ui_clipped(rect.x + 60, rect.y + 36, rect.x + rect.w - 12, detail, pal.text_muted);
             } else {
                 comp.draw_glass_card(rect.x, rect.y, rect.w, rect.h, pal.card_bg, col);
-                comp.draw_icon_28(icon, rect.x + 14, rect.y + 18, col);
-                comp.draw_ui_clipped(rect.x + 54, rect.y + 14, rect.x + rect.w - 12, title, pal.text_primary);
-                comp.draw_ui_clipped(rect.x + 54, rect.y + 37, rect.x + rect.w - 12, detail, pal.text_muted);
+                comp.draw_icon_28(icon, rect.x + 14, rect.y + (h - 28) / 2, col);
+                comp.draw_ui_clipped(rect.x + 54, rect.y + 13, rect.x + rect.w - 12, title, pal.text_primary);
+                comp.draw_ui_clipped(rect.x + 54, rect.y + 36, rect.x + rect.w - 12, detail, pal.text_muted);
             }
         }
-        self.y += h + self.style.spacing_md;
+        self.y += h + self.style.eff_spacing_md();
     }
 
     pub fn status_pills(&mut self, items: &[(&str, bool)], cols: usize) {
         if items.is_empty() || cols == 0 {
             return;
         }
-        let gap = self.style.spacing_sm + 2;
+        let gap = self.style.eff_spacing_sm() + 2;
         let pill_w = (self.w - gap * (cols as i32 - 1)) / cols as i32;
-        let pill_h = 30;
+        let pill_h = self.style.scaled(30).clamp(30, 38);
         let rows = (items.len() + cols - 1) / cols;
         if let UiBackend::Render { ref mut comp, .. } = self.backend {
             let pal = comp.palette();
@@ -744,17 +787,10 @@ impl<'a> Ui<'a> {
                 let px = self.x + c * (pill_w + gap);
                 let py = self.y + r * (pill_h + gap);
                 let col = if ok { pal.positive } else { pal.caution };
-                if metro {
-                    comp.fill_rect_alpha(px, py, pill_w, pill_h, col, if pal.is_light { 22 } else { 44 });
-                    comp.stroke_rect_alpha(px, py, pill_w, pill_h, col, 210);
-                    comp.fill_rect_alpha(px, py, 3, pill_h, col, 255);
-                    comp.draw_ui_clipped(px + 12, py + 7, px + pill_w - 6, label, pal.text_primary);
-                } else {
-                    comp.fill_rounded_rect_r(px, py, pill_w, pill_h, 6, col, if pal.is_light { 30 } else { 52 });
-                    comp.stroke_rounded_rect_r(px, py, pill_w, pill_h, 6, col, 168);
-                    comp.fill_circle_aa(px + 13, py + pill_h / 2, 4, col, 255);
-                    comp.draw_ui_clipped(px + 24, py + 7, px + pill_w - 6, label, pal.text_primary);
-                }
+                comp.fill_rounded_rect_r(px, py, pill_w, pill_h, 7, col, if pal.is_light { 24 } else { 46 });
+                comp.stroke_rounded_rect_r(px, py, pill_w, pill_h, 7, col, if metro { 185 } else { 168 });
+                comp.fill_circle_aa(px + 13, py + pill_h / 2, 4, col, 255);
+                comp.draw_ui_clipped(px + 24, py + (pill_h - 16) / 2, px + pill_w - 6, label, pal.text_primary);
             }
         }
         self.y += (rows as i32) * (pill_h + gap);
@@ -777,6 +813,159 @@ impl<'a> Ui<'a> {
         self.y += bh + 14;
     }
 
+    /// Interactive horizontal slider (`pct` in `0..=100`) with smooth AA circular thumb and
+    /// click+drag support. Returns the slider track `Rect` for live dragging calculations.
+    pub fn slider(
+        &mut self,
+        id: WidgetId,
+        label: &str,
+        value_text: &str,
+        pct: u32,
+        tone: Tone,
+    ) -> Rect {
+        if !label.is_empty() || !value_text.is_empty() {
+            let hdr_h = self.style.scaled(22);
+            if let UiBackend::Render { ref mut comp, .. } = self.backend {
+                let pal = comp.palette();
+                let col = Self::resolve_tone(&pal, tone);
+                if !label.is_empty() {
+                    comp.draw_ui_clipped(self.x, self.y, self.x + self.w - 64, label, pal.text_primary);
+                }
+                if !value_text.is_empty() {
+                    let vw = comp.measure_ui(value_text);
+                    comp.draw_ui((self.x + self.w - vw).max(self.x), self.y, value_text, col);
+                }
+            }
+            self.y += hdr_h;
+        }
+        let track_h = 26;
+        let rect = Rect::new(self.x, self.y, self.w, track_h);
+        self.register_hit(id, rect);
+        if let UiBackend::Render { ref mut comp, hovered } = self.backend {
+            let pal = comp.palette();
+            let col = Self::resolve_tone(&pal, tone);
+            let hov = hovered == Some(id);
+            comp.draw_slider(rect.x, rect.y, rect.w, rect.h, pct.min(100), col, hov);
+        }
+        self.y += track_h + self.style.eff_spacing_md();
+        rect
+    }
+
+    /// Scrollable list container with automatic proportional vertical scrollbar + up/down step
+    /// controls whenever `total_items > visible_rows`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn scroll_list(
+        &mut self,
+        visible_rows: usize,
+        total_items: usize,
+        scroll_offset: usize,
+        up_id: WidgetId,
+        down_id: WidgetId,
+        track_id: WidgetId,
+        mut draw_row: impl FnMut(&mut Ui, usize),
+    ) {
+        let vis = visible_rows.max(1);
+        let max_off = total_items.saturating_sub(vis);
+        let start = scroll_offset.min(max_off);
+        let end = (start + vis).min(total_items);
+        let show_bar = total_items > vis;
+        let bar_w = if show_bar { 18 } else { 0 };
+        let gap = if show_bar { 6 } else { 0 };
+
+        let saved = (self.x, self.y, self.w, self.bottom);
+        let list_w = (self.w - bar_w - gap).max(60);
+        self.w = list_w;
+        for idx in start..end {
+            draw_row(self, idx);
+        }
+        let end_y = self.y;
+        let list_h = (end_y - saved.1).max(48);
+
+        self.x = saved.0;
+        self.w = saved.2;
+        self.bottom = saved.3;
+
+        if show_bar {
+            let bx = saved.0 + list_w + gap;
+            let by = saved.1;
+            let btn_h = 16i32;
+            let up_rect = Rect::new(bx, by, bar_w, btn_h);
+            let dn_rect = Rect::new(bx, by + list_h - btn_h, bar_w, btn_h);
+            let track_y = by + btn_h + 3;
+            let track_h = (list_h - btn_h * 2 - 6).max(20);
+            let track_rect = Rect::new(bx + 3, track_y, (bar_w - 6).max(8), track_h);
+
+            self.register_hit(up_id, up_rect);
+            self.register_hit(track_id, Rect::new(bx, track_y, bar_w, track_h));
+            self.register_hit(down_id, dn_rect);
+
+            if let UiBackend::Render { ref mut comp, hovered } = self.backend {
+                let pal = comp.palette();
+                let hov_up = hovered == Some(up_id);
+                let hov_dn = hovered == Some(down_id);
+                let hov_tr = hovered == Some(track_id);
+
+                // Up arrow pill
+                let up_col = if start == 0 {
+                    pal.text_muted
+                } else if hov_up {
+                    pal.accent
+                } else {
+                    pal.text_secondary
+                };
+                comp.fill_rounded_rect_r(
+                    up_rect.x,
+                    up_rect.y,
+                    up_rect.w,
+                    up_rect.h,
+                    5,
+                    if hov_up { pal.accent } else { pal.card_bg },
+                    if hov_up { 42 } else { 150 },
+                );
+                let ucx = up_rect.x + up_rect.w / 2;
+                let ucy = up_rect.y + up_rect.h / 2;
+                comp.draw_line_aa(ucx - 4, ucy + 2, ucx, ucy - 2, up_col);
+                comp.draw_line_aa(ucx, ucy - 2, ucx + 4, ucy + 2, up_col);
+
+                // Proportional vertical scrollbar thumb & track
+                comp.draw_scrollbar(
+                    track_rect.x,
+                    track_rect.y,
+                    track_rect.w,
+                    track_rect.h,
+                    start,
+                    vis,
+                    total_items,
+                    pal.accent,
+                    hov_tr,
+                );
+
+                // Down arrow pill
+                let dn_col = if start >= max_off {
+                    pal.text_muted
+                } else if hov_dn {
+                    pal.accent
+                } else {
+                    pal.text_secondary
+                };
+                comp.fill_rounded_rect_r(
+                    dn_rect.x,
+                    dn_rect.y,
+                    dn_rect.w,
+                    dn_rect.h,
+                    5,
+                    if hov_dn { pal.accent } else { pal.card_bg },
+                    if hov_dn { 42 } else { 150 },
+                );
+                let dcx = dn_rect.x + dn_rect.w / 2;
+                let dcy = dn_rect.y + dn_rect.h / 2;
+                comp.draw_line_aa(dcx - 4, dcy - 2, dcx, dcy + 2, dn_col);
+                comp.draw_line_aa(dcx, dcy + 2, dcx + 4, dcy - 2, dn_col);
+            }
+        }
+        self.y = end_y;
+    }
+
     // -------------------------------------------------------------------------
     // Buttons, Toggles, Choice Chips, Accent Swatches & List Rows
     // -------------------------------------------------------------------------
@@ -786,16 +975,15 @@ impl<'a> Ui<'a> {
     }
 
     pub fn button_row(&mut self, items: &[(WidgetId, &str, ButtonKind, bool)]) {
-        self.button_row_h(self.style.button_h, items);
+        self.button_row_h(self.style.eff_button_h(), items);
     }
 
     pub fn button_row_h(&mut self, height: i32, items: &[(WidgetId, &str, ButtonKind, bool)]) {
         if items.is_empty() {
             return;
         }
-        let gap = self.style.spacing_sm + 2;
+        let gap = self.style.eff_spacing_sm() + 2;
         let bw = (self.w - gap * (items.len() as i32 - 1)) / items.len() as i32;
-        let f = font_ui_15();
         for (i, &(id, label, kind, active)) in items.iter().enumerate() {
             let rect = Rect::new(self.x + (i as i32) * (bw + gap), self.y, bw, height);
             self.register_hit(id, rect);
@@ -810,7 +998,7 @@ impl<'a> Ui<'a> {
                     ButtonKind::Secondary => if active { 0 } else { 1 },
                 };
                 comp.draw_action_button(rect.x, rect.y, rect.w, rect.h, pal.btn_base, acc, btn_style, hov);
-                let lw = f.measure_str(label);
+                let lw = comp.measure_ui(label);
                 let fg = if btn_style == 0 || (btn_style == 3 && hov) {
                     0xFFFFFF
                 } else if matches!(kind, ButtonKind::Danger) {
@@ -820,15 +1008,21 @@ impl<'a> Ui<'a> {
                 } else {
                     pal.text_primary
                 };
-                comp.draw_ui(rect.x + (rect.w - lw) / 2, rect.y + (rect.h - 16) / 2, label, fg);
+                comp.draw_ui_clipped(
+                    rect.x + (rect.w - lw).max(6) / 2,
+                    rect.y + (rect.h - 16) / 2,
+                    rect.x + rect.w - 4,
+                    label,
+                    fg,
+                );
             }
         }
-        self.y += height + self.style.spacing_md;
+        self.y += height + self.style.eff_spacing_md();
     }
 
-    /// Render an executive toggle row with label on the left and a sliding pill switch on the right.
+    /// Render an executive toggle row with label on the left and a smooth rounded pill switch on the right.
     pub fn toggle_button(&mut self, id: WidgetId, label: &str, enabled: bool, width: i32) {
-        let h = (self.style.button_h + 4).clamp(34, 40);
+        let h = (self.style.eff_button_h() + 4).clamp(34, 46);
         let rw = width.min(self.w).max(160.min(self.w));
         let rect = Rect::new(self.x, self.y, rw, h);
         self.register_hit(id, rect);
@@ -836,34 +1030,27 @@ impl<'a> Ui<'a> {
             let pal = comp.palette();
             let hov = hovered == Some(id);
             let row_fill = if hov {
-                if pal.is_light { 0xFFFFFF } else { 0x222A38 }
+                if pal.is_light { 0xFFFFFF } else { 0x242C3D }
             } else if pal.is_light {
                 0xFFFFFF
             } else {
                 pal.card_bg
             };
-            if comp.is_metro() {
-                comp.fill_rect_alpha(rect.x, rect.y, rect.w, rect.h, row_fill, 255);
-                comp.stroke_rect_alpha(
-                    rect.x,
-                    rect.y,
-                    rect.w,
-                    rect.h,
-                    if hov { pal.accent } else { pal.card_border },
-                    255,
-                );
+            let a = if comp.has_translucency() {
+                if hov { 228 } else { 184 }
             } else {
-                comp.fill_rounded_rect_r(rect.x, rect.y, rect.w, rect.h, 8, row_fill, if hov { 220 } else { 165 });
-                comp.stroke_rounded_rect_r(
-                    rect.x,
-                    rect.y,
-                    rect.w,
-                    rect.h,
-                    8,
-                    if hov { pal.accent } else { pal.card_border },
-                    if hov { 185 } else { 150 },
-                );
-            }
+                255
+            };
+            comp.fill_rounded_rect_r(rect.x, rect.y, rect.w, rect.h, 8, row_fill, a);
+            comp.stroke_rounded_rect_r(
+                rect.x,
+                rect.y,
+                rect.w,
+                rect.h,
+                8,
+                if hov { pal.accent } else { pal.card_border },
+                if hov { 215 } else { 165 },
+            );
             let sw_w = 42;
             let sw_h = 22;
             let sw_x = rect.x + rect.w - sw_w - 10;
@@ -877,7 +1064,7 @@ impl<'a> Ui<'a> {
             );
             comp.draw_toggle_switch(sw_x, sw_y, sw_w, sw_h, pal.accent, enabled, hov);
         }
-        self.y += h + self.style.spacing_md;
+        self.y += h + self.style.eff_spacing_md();
     }
 
     /// Render a recessed executive text input box (`id`, `label`, `value`, `placeholder`, `focused`).
@@ -889,8 +1076,8 @@ impl<'a> Ui<'a> {
         placeholder: &str,
         focused: bool,
     ) {
-        let h = 32;
-        let label_w = if label.is_empty() { 0 } else { 126.min(self.w / 3) };
+        let h = self.style.scaled(32).clamp(32, 42);
+        let label_w = if label.is_empty() { 0 } else { self.style.scaled(126).min(self.w / 3) };
         let box_x = self.x + label_w;
         let box_w = (self.w - label_w).max(60);
         let rect = Rect::new(self.x, self.y, self.w, h);
@@ -913,21 +1100,20 @@ impl<'a> Ui<'a> {
             let fg = if show_placeholder { pal.text_muted } else { pal.text_primary };
             comp.draw_ui_clipped(box_x + 10, self.y + (h - 16) / 2, box_x + box_w - 14, display, fg);
             if focused {
-                let tw = font_ui_15().measure_str(value).min((box_w - 22).max(0));
+                let tw = comp.measure_ui(value).min((box_w - 22).max(0));
                 comp.fill_rect_alpha(box_x + 10 + tw + 1, self.y + 7, 2, h - 14, pal.accent, 245);
             }
         }
-        self.y += h + self.style.spacing_sm + 2;
+        self.y += h + self.style.eff_spacing_sm() + 2;
     }
 
     pub fn chip_grid(&mut self, items: &[(WidgetId, &str, bool)], cols: usize, tone: Tone) {
         if items.is_empty() || cols == 0 {
             return;
         }
-        let gap = self.style.spacing_sm + 2;
-        let ch = (self.style.button_h - 2).max(26);
+        let gap = self.style.eff_spacing_sm() + 2;
+        let ch = (self.style.eff_button_h() - 2).clamp(26, 38);
         let cw = (self.w - gap * (cols as i32 - 1)) / cols as i32;
-        let f = font_ui_15();
         let rows = (items.len() + cols - 1) / cols;
         for (i, &(id, label, active)) in items.iter().enumerate() {
             let c = (i % cols) as i32;
@@ -939,11 +1125,11 @@ impl<'a> Ui<'a> {
                 let acc = Self::resolve_tone(&pal, tone);
                 let hov = hovered == Some(id);
                 comp.draw_choice_chip(rect.x, rect.y, rect.w, rect.h, acc, active, hov);
-                let lw = f.measure_str(label);
+                let lw = comp.measure_ui(label);
                 let tx = if active {
-                    (rect.x + 18 + (rect.w - 22 - lw) / 2).max(rect.x + 18)
+                    (rect.x + 16 + (rect.w - 20 - lw) / 2).max(rect.x + 14)
                 } else {
-                    rect.x + (rect.w - lw) / 2
+                    (rect.x + (rect.w - lw) / 2).max(rect.x + 6)
                 };
                 let fg = if active {
                     if pal.is_light { acc } else { 0xFFFFFF }
@@ -960,9 +1146,9 @@ impl<'a> Ui<'a> {
 
     pub fn accent_swatch_grid(&mut self, base_id: usize, selected_idx: usize, cols: usize) {
         let cols = cols.max(1);
-        let gap = self.style.spacing_sm + 2;
+        let gap = self.style.eff_spacing_sm() + 2;
         let cw = (self.w - gap * (cols as i32 - 1)) / cols as i32;
-        let ch = self.style.button_h.clamp(28, 34);
+        let ch = self.style.eff_button_h().clamp(28, 38);
         let rows = (ACCENT_PRESETS.len() + cols - 1) / cols;
         for (i, preset) in ACCENT_PRESETS.iter().enumerate() {
             let c = (i % cols) as i32;
@@ -975,43 +1161,29 @@ impl<'a> Ui<'a> {
                 let col = if pal.is_light { preset.light_accent } else { preset.dark_accent };
                 let active = i == selected_idx;
                 let hov = hovered == Some(id);
-                if comp.is_metro() {
-                    if active {
-                        comp.fill_rect_alpha(rect.x, rect.y, rect.w, rect.h, col, if pal.is_light { 24 } else { 48 });
-                        comp.stroke_rect_alpha(rect.x, rect.y, rect.w, rect.h, col, 255);
-                        comp.fill_rect_alpha(rect.x, rect.y, 4, rect.h, col, 255);
-                    } else {
-                        let fill = if hov {
-                            if pal.is_light { 0xE6E9EF } else { 0x242A36 }
-                        } else if pal.is_light {
-                            0xFFFFFF
-                        } else {
-                            pal.card_bg
-                        };
-                        comp.fill_rect_alpha(rect.x, rect.y, rect.w, rect.h, fill, 255);
-                        comp.stroke_rect_alpha(rect.x, rect.y, rect.w, rect.h, if hov { col } else { pal.card_border }, 255);
-                    }
-                    comp.fill_rect_alpha(rect.x + 10, rect.y + (rect.h - 14) / 2, 14, 14, col, 255);
+                let rad = if comp.is_metro() { 7 } else { (rect.h / 2).clamp(8, 15) };
+                if active {
+                    comp.fill_rounded_rect_r(rect.x, rect.y, rect.w, rect.h, rad, col, if pal.is_light { 30 } else { 54 });
+                    comp.stroke_rounded_rect_r(rect.x, rect.y, rect.w, rect.h, rad, col, 240);
                 } else {
-                    let rad = (rect.h / 2).clamp(8, 15);
-                    if active {
-                        comp.fill_rounded_rect_r(rect.x, rect.y, rect.w, rect.h, rad, col, if pal.is_light { 34 } else { 56 });
-                        comp.stroke_rounded_rect_r(rect.x, rect.y, rect.w, rect.h, rad, col, 240);
+                    let fill = if hov {
+                        if pal.is_light { 0xFFFFFF } else { 0x253247 }
+                    } else if pal.is_light {
+                        0xF8FAFC
                     } else {
-                        let fill = if hov {
-                            if pal.is_light { 0xFFFFFF } else { 0x253247 }
-                        } else if pal.is_light {
-                            0xF8FAFC
-                        } else {
-                            0x1B2434
-                        };
-                        comp.fill_rounded_rect_r(rect.x, rect.y, rect.w, rect.h, rad, fill, if hov { 215 } else { 155 });
-                        comp.stroke_rounded_rect_r(rect.x, rect.y, rect.w, rect.h, rad, if hov { col } else { pal.card_border }, 175);
-                    }
-                    comp.fill_circle_aa(rect.x + 16, rect.y + rect.h / 2, 7, col, 255);
-                    if active {
-                        comp.fill_circle_aa(rect.x + 16, rect.y + rect.h / 2, 2, 0xFFFFFF, 255);
-                    }
+                        0x1B2434
+                    };
+                    let a = if comp.has_translucency() {
+                        if hov { 224 } else { 176 }
+                    } else {
+                        255
+                    };
+                    comp.fill_rounded_rect_r(rect.x, rect.y, rect.w, rect.h, rad, fill, a);
+                    comp.stroke_rounded_rect_r(rect.x, rect.y, rect.w, rect.h, rad, if hov { col } else { pal.card_border }, 180);
+                }
+                comp.fill_circle_aa(rect.x + 16, rect.y + rect.h / 2, 7, col, 255);
+                if active {
+                    comp.fill_circle_aa(rect.x + 16, rect.y + rect.h / 2, 2, 0xFFFFFF, 255);
                 }
                 comp.draw_ui_clipped(
                     rect.x + 30,
@@ -1141,7 +1313,7 @@ impl<'a> Ui<'a> {
                     if active { pal.accent } else { 0x070D1A },
                     if active { 225 } else { 165 },
                 );
-                comp.draw_ui_clipped(
+                comp.draw_ui_fixed(
                     rect.x + 8,
                     strip_y + 1,
                     rect.x + rect.w - 8,
@@ -1155,11 +1327,11 @@ impl<'a> Ui<'a> {
                     comp.fill_circle_aa(rect.x + rect.w - 11, rect.y + 10, 2, 0xFFFFFF, 255);
                 }
 
-                // Double-rim crystal border
+                // Smooth AA rounded outer rim
                 let rim = if active { pal.accent } else if hov { pal.info } else { pal.card_border };
-                comp.stroke_rect_alpha(rect.x, rect.y, rect.w, rect.h, rim, if active || hov { 245 } else { 185 });
+                comp.stroke_rounded_rect_r(rect.x, rect.y, rect.w, rect.h, 6, rim, if active || hov { 245 } else { 195 });
                 if active {
-                    comp.stroke_rect_alpha(rect.x + 1, rect.y + 1, rect.w - 2, rect.h - 2, pal.accent, 225);
+                    comp.stroke_rounded_rect_r(rect.x + 1, rect.y + 1, rect.w - 2, rect.h - 2, 5, pal.accent, 225);
                 }
             }
         }
@@ -1167,57 +1339,40 @@ impl<'a> Ui<'a> {
     }
 
     pub fn list_row(&mut self, id: WidgetId, primary: &str, right_badge: &str, selected: bool) {
-        let rh = (self.style.row_h + 2).clamp(28, 36);
+        let rh = (self.style.eff_row_h() + 2).clamp(28, 42);
         let rect = Rect::new(self.x, self.y, self.w, rh - 2);
         self.register_hit(id, rect);
         if let UiBackend::Render { ref mut comp, hovered } = self.backend {
             let pal = comp.palette();
             let hov = hovered == Some(id);
-            let metro = comp.is_metro();
             if selected {
-                if metro {
-                    comp.fill_rect_alpha(rect.x, rect.y, rect.w, rect.h, pal.accent, if pal.is_light { 24 } else { 48 });
-                    comp.fill_rect_alpha(rect.x, rect.y, 4, rect.h, pal.accent, 255);
-                } else {
-                    comp.fill_rounded_rect_r(
-                        rect.x,
-                        rect.y,
-                        rect.w,
-                        rect.h,
-                        6,
-                        pal.accent,
-                        if pal.is_light { 30 } else { 52 },
-                    );
-                    comp.fill_rounded_rect_r(rect.x + 2, rect.y + 5, 3, (rect.h - 10).max(8), 2, pal.accent, 255);
-                }
+                comp.fill_rounded_rect_r(
+                    rect.x,
+                    rect.y,
+                    rect.w,
+                    rect.h,
+                    6,
+                    pal.accent,
+                    if pal.is_light { 26 } else { 50 },
+                );
+                comp.fill_rounded_rect_r(rect.x + 2, rect.y + 5, 3, (rect.h - 10).max(8), 2, pal.accent, 255);
             } else if hov {
-                if metro {
-                    comp.fill_rect_alpha(
-                        rect.x,
-                        rect.y,
-                        rect.w,
-                        rect.h,
-                        if pal.is_light { 0x0F172A } else { 0xFFFFFF },
-                        if pal.is_light { 14 } else { 18 },
-                    );
-                } else {
-                    comp.fill_rounded_rect_r(
-                        rect.x,
-                        rect.y,
-                        rect.w,
-                        rect.h,
-                        6,
-                        if pal.is_light { 0x0F172A } else { 0xFFFFFF },
-                        if pal.is_light { 14 } else { 20 },
-                    );
-                }
+                comp.fill_rounded_rect_r(
+                    rect.x,
+                    rect.y,
+                    rect.w,
+                    rect.h,
+                    6,
+                    if pal.is_light { 0x0F172A } else { 0xFFFFFF },
+                    if pal.is_light { 14 } else { 20 },
+                );
             } else {
                 comp.fill_rect_alpha(rect.x + 8, rect.y + rect.h, (rect.w - 16).max(0), 1, pal.divider, 90);
             }
             let badge_w = if right_badge.is_empty() {
                 0
             } else {
-                font_ui_15().measure_str(right_badge) + 22
+                comp.measure_ui(right_badge) + 22
             };
             let fg = if selected {
                 if pal.is_light { pal.accent } else { 0xFFFFFF }
@@ -1232,7 +1387,7 @@ impl<'a> Ui<'a> {
                 fg,
             );
             if !right_badge.is_empty() {
-                let bw = font_ui_15().measure_str(right_badge);
+                let bw = comp.measure_ui(right_badge);
                 let pill_w = bw + 14;
                 let pill_h = 20;
                 let px = rect.x + rect.w - pill_w - 6;
@@ -1257,11 +1412,7 @@ impl<'a> Ui<'a> {
                 } else {
                     34
                 };
-                if metro {
-                    comp.fill_rect_alpha(px, py, pill_w, pill_h, pill_col, pill_a);
-                } else {
-                    comp.fill_rounded_rect_r(px, py, pill_w, pill_h, 10, pill_col, pill_a);
-                }
+                comp.fill_rounded_rect_r(px, py, pill_w, pill_h, 10, pill_col, pill_a);
                 let bfg = if is_connected_badge {
                     pal.positive
                 } else if selected {
@@ -1306,11 +1457,7 @@ impl<'a> Ui<'a> {
             let mut cy = r.y;
 
             if selected_all && !text.is_empty() {
-                if comp.is_metro() {
-                    comp.fill_rect_alpha(r.x - 2, r.y - 2, r.w + 4, r.h + 4, pal.accent, 34);
-                } else {
-                    comp.fill_rounded_rect_r(r.x - 2, r.y - 2, r.w + 4, r.h + 4, 6, pal.accent, 36);
-                }
+                comp.fill_rounded_rect_r(r.x - 2, r.y - 2, r.w + 4, r.h + 4, 6, pal.accent, 36);
             }
             for b in text.bytes() {
                 if b == b'\n' {
@@ -1387,14 +1534,14 @@ impl<'a> Ui<'a> {
                 let sy = r.y + 2;
                 let sel = selected == Some(i);
                 if metro {
-                    comp.fill_rect_alpha(sx, sy, 24, 24, col, 255);
+                    comp.fill_rounded_rect_r(sx, sy, 24, 24, 6, col, 255);
                 } else {
                     comp.fill_rounded_rect(sx, sy, 24, 24, col, 255);
                     comp.fill_rect_alpha(sx + 2, sy + 2, 20, 9, 0xFFFFFF, 68);
                 }
-                comp.stroke_rect_alpha(sx, sy, 24, 24, if sel { pal.accent } else { pal.card_border }, if sel { 255 } else { 190 });
+                comp.stroke_rounded_rect_r(sx, sy, 24, 24, 6, if sel { pal.accent } else { pal.card_border }, if sel { 255 } else { 190 });
                 if sel {
-                    comp.stroke_rect_alpha(sx - 1, sy - 1, 26, 26, pal.accent, 235);
+                    comp.stroke_rounded_rect_r(sx - 1, sy - 1, 26, 26, 7, pal.accent, 235);
                 }
             }
             if !status.is_empty() {
@@ -1455,9 +1602,9 @@ impl<'a> Ui<'a> {
         if let UiBackend::Render { ref mut comp, .. } = self.backend {
             let metro = comp.is_metro();
             if metro {
-                comp.fill_rect_alpha(r.x, r.y, r.w, r.h, 0x111722, 255);
-                comp.fill_rect_alpha(r.x, r.y, r.w, 6, theme_rgb, 255);
-                comp.stroke_rect_alpha(r.x, r.y, r.w, r.h, theme_rgb, 235);
+                comp.fill_rounded_rect_r(r.x, r.y, r.w, r.h, 8, 0x111722, 248);
+                comp.fill_rounded_rect_r(r.x + 2, r.y + 1, r.w - 4, 6, 3, theme_rgb, 255);
+                comp.stroke_rounded_rect_r(r.x, r.y, r.w, r.h, 8, theme_rgb, 225);
             } else {
                 comp.fill_gradient_v(r.x, r.y, r.w, r.h, 0x0B1528, 0x162642);
                 comp.fill_rounded_rect_r(r.x, r.y, r.w, 8, 2, theme_rgb, 255);
@@ -1490,19 +1637,11 @@ impl<'a> Ui<'a> {
         let r = Rect::new(self.x, self.y, self.w, height.max(120));
         if let UiBackend::Render { ref mut comp, .. } = self.backend {
             let pal = comp.palette();
-            let metro = comp.is_metro();
             let page_bg = if pal.is_light { 0xFFFFFF } else { 0x0E1625 };
             let page_fg = if pal.is_light { 0x0F172A } else { 0xE2E8F0 };
-            if metro {
-                comp.fill_rect_alpha(r.x, r.y, r.w, r.h, page_bg, 255);
-                comp.stroke_rect_alpha(r.x, r.y, r.w, r.h, pal.card_border, 255);
-                comp.fill_rect_alpha(r.x + 1, r.y + 1, r.w - 2, 24, pal.sidebar_bg, 255);
-                comp.fill_rect_alpha(r.x + 1, r.y + 25, r.w - 2, 1, pal.divider, 255);
-            } else {
-                comp.fill_rounded_rect_r(r.x, r.y, r.w, r.h, 8, page_bg, 248);
-                comp.stroke_rounded_rect_r(r.x, r.y, r.w, r.h, 8, pal.card_border, 190);
-                comp.fill_rounded_rect_r(r.x + 2, r.y + 2, r.w - 4, 24, 6, pal.sidebar_bg, 235);
-            }
+            comp.fill_rounded_rect_r(r.x, r.y, r.w, r.h, 8, page_bg, 248);
+            comp.stroke_rounded_rect_r(r.x, r.y, r.w, r.h, 8, pal.card_border, 195);
+            comp.fill_rounded_rect_r(r.x + 2, r.y + 2, r.w - 4, 24, 6, pal.sidebar_bg, 238);
             comp.draw_ui_clipped(r.x + 12, r.y + 5, r.x + r.w - 12, page_title, pal.text_secondary);
 
             let mut cy = r.y + 36;
@@ -1524,22 +1663,14 @@ impl<'a> Ui<'a> {
                     }
                     DocBlockKind::Bullet => {
                         let col = b.fg_rgb.unwrap_or(page_fg);
-                        if metro {
-                            comp.fill_rect_alpha(r.x + 21, cy + 6, 5, 5, pal.accent, 255);
-                        } else {
-                            comp.fill_circle_aa(r.x + 24, cy + 8, 3, pal.accent, 230);
-                        }
+                        comp.fill_circle_aa(r.x + 24, cy + 8, 3, pal.accent, 235);
                         comp.draw_ui_clipped(r.x + 34, cy, r.x + r.w - 16, b.text, col);
                         cy += 21;
                     }
                     DocBlockKind::Code | DocBlockKind::JsConsole => {
                         let bg = b.bg_rgb.unwrap_or(0x0B1528);
                         let fg = b.fg_rgb.unwrap_or(0x38BDF8);
-                        if metro {
-                            comp.fill_rect_alpha(r.x + 14, cy - 2, r.w - 28, 22, bg, 245);
-                        } else {
-                            comp.fill_rounded_rect_r(r.x + 14, cy - 2, r.w - 28, 22, 5, bg, 235);
-                        }
+                        comp.fill_rounded_rect_r(r.x + 14, cy - 2, r.w - 28, 22, 5, bg, 238);
                         comp.draw_mono(r.x + 22, cy + 2, r.x + r.w - 20, b.text, fg);
                         cy += 26;
                     }
@@ -1556,11 +1687,7 @@ impl<'a> Ui<'a> {
                     }
                     DocBlockKind::Paragraph => {
                         if let Some(bg) = b.bg_rgb {
-                            if metro {
-                                comp.fill_rect_alpha(r.x + 14, cy - 2, r.w - 28, 22, bg, 185);
-                            } else {
-                                comp.fill_rounded_rect_r(r.x + 14, cy - 2, r.w - 28, 22, 5, bg, 180);
-                            }
+                            comp.fill_rounded_rect_r(r.x + 14, cy - 2, r.w - 28, 22, 5, bg, 182);
                         }
                         let col = b.fg_rgb.unwrap_or(page_fg);
                         comp.draw_ui_clipped(r.x + 16, cy, r.x + r.w - 16, b.text, col);
@@ -1609,11 +1736,7 @@ impl<'a> Ui<'a> {
             for b in 0..8i32 {
                 let bh = 10 + ((sdk_sin64(frame * 2 + (b as u32) * 9) + 100) * 20) / 100;
                 let bar_c = if b % 2 == 0 { vibe.3 } else { vibe.2 };
-                if metro {
-                    comp.fill_rect_alpha(eq_x0 + b * 12, r.y + r.h - 14 - bh, 8, bh, bar_c, 225);
-                } else {
-                    comp.fill_rounded_rect_r(eq_x0 + b * 12, r.y + r.h - 14 - bh, 8, bh, 3, bar_c, 215);
-                }
+                comp.fill_rounded_rect_r(eq_x0 + b * 12, r.y + r.h - 14 - bh, 8, bh, 3, bar_c, 220);
             }
 
             if !metro {
@@ -1627,9 +1750,9 @@ impl<'a> Ui<'a> {
 
             let bob = if metro { 0 } else { (sdk_sin64(frame * 2) * 3) / 100 };
             if metro {
-                comp.fill_rect_alpha(r.x + 14, r.y + 15, 46, 46, app_colors.0, 235);
+                comp.fill_rounded_rect_r(r.x + 14, r.y + 15, 46, 46, 10, app_colors.0, 235);
                 comp.draw_icon_28(icon, r.x + 23, r.y + 24, 0xFFFFFF);
-                comp.fill_rect_alpha(r.x + 72, r.y + 10, 140, 19, vibe.2, 235);
+                comp.fill_rounded_rect_r(r.x + 72, r.y + 10, 140, 19, 6, vibe.2, 230);
             } else {
                 comp.fill_rounded_rect_r(r.x + 14, r.y + 15 + bob, 46, 46, 12, 0x050A14, 150);
                 comp.stroke_rounded_rect_r(r.x + 14, r.y + 15 + bob, 46, 46, 12, app_colors.1, 235);
@@ -1642,12 +1765,8 @@ impl<'a> Ui<'a> {
             comp.draw_ui_clipped(r.x + 72, r.y + 32, r.x + r.w - 130, title, 0xFFFFFF);
             comp.draw_font_text(&font_mono_14(), r.x + 72, r.y + 54, r.x + r.w - 126, subtitle_mono, 0xE2E8F0);
 
-            if metro {
-                comp.stroke_rect_alpha(r.x, r.y, r.w, r.h, vibe.3, 235);
-            } else {
-                comp.fill_rect_alpha(r.x + 2, r.y + 1, r.w - 4, 2, 0xFFFFFF, 95);
-                comp.stroke_rounded_rect_r(r.x, r.y, r.w, r.h, 8, vibe.3, 210);
-            }
+            comp.fill_rect_alpha(r.x + 8, r.y + 1, (r.w - 16).max(0), 1, 0xFFFFFF, if metro { 58 } else { 95 });
+            comp.stroke_rounded_rect_r(r.x, r.y, r.w, r.h, 8, vibe.3, 215);
             comp.set_clip(prev_clip);
         }
         self.y += r.h + self.style.spacing_sm;
@@ -1679,14 +1798,8 @@ impl<'a> Ui<'a> {
             comp.draw_radial_glow(gx, gy, 58, accent, if metro { 65 } else { 95 });
 
             let stage = Rect::new(r.x + 12, r.y + 28, (r.w - 24).max(40), (r.h - 62).max(24));
-            let s_rad = if metro { 0 } else { 6 };
-            if metro {
-                comp.fill_rect_alpha(stage.x, stage.y, stage.w, stage.h, 0x050A14, 150);
-                comp.stroke_rect_alpha(stage.x, stage.y, stage.w, stage.h, accent, 170);
-            } else {
-                comp.fill_rounded_rect_r(stage.x, stage.y, stage.w, stage.h, s_rad, 0x050A14, 130);
-                comp.stroke_rounded_rect_r(stage.x, stage.y, stage.w, stage.h, s_rad, accent, 150);
-            }
+            comp.fill_rounded_rect_r(stage.x, stage.y, stage.w, stage.h, 6, 0x050A14, 138);
+            comp.stroke_rounded_rect_r(stage.x, stage.y, stage.w, stage.h, 6, accent, 160);
 
             match style_kind {
                 0 => {
@@ -1789,13 +1902,8 @@ impl<'a> Ui<'a> {
             }
 
             let pw_px = font_ui_15().measure_str(badge_text) + 14;
-            if metro {
-                comp.fill_rect_alpha(r.x + r.w - pw_px - 8, r.y + 5, pw_px, 19, 0x050A14, 210);
-                comp.stroke_rect_alpha(r.x + r.w - pw_px - 8, r.y + 5, pw_px, 19, accent, 225);
-            } else {
-                comp.fill_rounded_rect_r(r.x + r.w - pw_px - 8, r.y + 5, pw_px, 19, 5, 0x050A14, 185);
-                comp.stroke_rounded_rect_r(r.x + r.w - pw_px - 8, r.y + 5, pw_px, 19, 5, accent, 210);
-            }
+            comp.fill_rounded_rect_r(r.x + r.w - pw_px - 8, r.y + 5, pw_px, 19, 6, 0x050A14, 190);
+            comp.stroke_rounded_rect_r(r.x + r.w - pw_px - 8, r.y + 5, pw_px, 19, 6, accent, 215);
             comp.draw_ui(r.x + r.w - pw_px - 1, r.y + 6, badge_text, 0xFFFFFF);
             comp.draw_ui_clipped(r.x + 12, r.y + 6, r.x + r.w - pw_px - 14, title, 0xFFFFFF);
 
@@ -1813,11 +1921,7 @@ impl<'a> Ui<'a> {
                 }
             }
 
-            if metro {
-                comp.stroke_rect_alpha(r.x, r.y, r.w, r.h, accent, 235);
-            } else {
-                comp.stroke_rounded_rect_r(r.x, r.y, r.w, r.h, 8, accent, 215);
-            }
+            comp.stroke_rounded_rect_r(r.x, r.y, r.w, r.h, 8, accent, 215);
             comp.set_clip(prev_clip);
         }
         self.y += r.h + self.style.spacing_sm;

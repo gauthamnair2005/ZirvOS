@@ -1040,6 +1040,12 @@ fn dispatch(
             }
         }
 
+        Syscall::PowerInfo => {
+            let info = drivers::power::query_power_info();
+            unsafe { write_user_struct(a0, info)? };
+            Ok(0)
+        }
+
         Syscall::GpuOp => {
             let op = zirvos_abi::GpuOp::from_u64(a0).ok_or(Status::InvalidArg)?;
             match op {

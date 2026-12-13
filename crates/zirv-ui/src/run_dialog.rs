@@ -223,10 +223,8 @@ impl RunDialog {
         comp.fill_rounded_rect_r(r.x0 - 6, r.y0 + 6, r.width() + 12, r.height() + 10, 15, 0x000000, 82);
         let border = if pal.is_light { 0x334155 } else { pal.divider };
         if comp.is_metro() {
-            comp.fill_rect_alpha(r.x0 - 4, r.y0 + 4, r.width() + 8, r.height() + 6, 0x040812, 72);
-            comp.fill_rect_alpha(r.x0, r.y0, r.width(), r.height(), pal.menu_tint, 255);
-            comp.fill_rect_alpha(r.x0, r.y0, r.width(), 3, pal.accent, 255);
-            comp.stroke_rect_alpha(r.x0, r.y0, r.width(), r.height(), pal.accent, 230);
+            comp.draw_acrylic_panel(r.x0, r.y0, r.width(), r.height(), 10, pal.menu_tint, pal.accent, 255);
+            comp.fill_rounded_rect_r(r.x0 + 10, r.y0 + 1, r.width() - 20, 3, 2, pal.accent, 255);
         } else {
             comp.draw_glass_panel_opacity(r.x0, r.y0, r.width(), r.height(), pal.menu_tint, 0, true, border, 255);
             comp.fill_rounded_rect_r(

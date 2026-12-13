@@ -292,13 +292,12 @@ impl LoginOverlay {
         let d_px = font_ui_15().measure_str(ds);
         comp.draw_ui((sw - d_px) / 2, 62, ds, 0xCBD5E1);
 
-        // Centered Sign-In Card (adapts cleanly between Modern Metro and Crystal Glass)
+        // Centered Sign-In Card (smooth rounded Acrylic in Modern Metro, Crystal Glass in Glass)
         let cr = Self::card_rect(sw, sh);
         if comp.is_metro() {
-            comp.fill_rect_alpha(cr.x0 - 4, cr.y0 + 4, CARD_W + 8, CARD_H + 6, 0x000000, 92);
-            comp.fill_rect_alpha(cr.x0, cr.y0, CARD_W, CARD_H, pal.menu_tint, 255);
-            comp.fill_rect_alpha(cr.x0, cr.y0, CARD_W, 3, pal.accent, 255);
-            comp.stroke_rect_alpha(cr.x0, cr.y0, CARD_W, CARD_H, pal.card_border, 255);
+            comp.fill_rounded_rect_r(cr.x0 - 8, cr.y0 + 8, CARD_W + 16, CARD_H + 14, 16, 0x000000, 90);
+            comp.draw_acrylic_panel(cr.x0, cr.y0, CARD_W, CARD_H, 12, pal.menu_tint, pal.card_border, 255);
+            comp.fill_rounded_rect_r(cr.x0 + 12, cr.y0 + 1, CARD_W - 24, 3, 2, pal.accent, 255);
         } else {
             comp.fill_rounded_rect_r(cr.x0 - 8, cr.y0 + 8, CARD_W + 16, CARD_H + 14, 18, 0x000000, 96);
             comp.draw_glass_panel_opacity(cr.x0, cr.y0, CARD_W, CARD_H, pal.menu_tint, 0, true, 0x94A3B8, 255);

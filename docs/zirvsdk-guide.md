@@ -3,7 +3,7 @@
 **ZirvOS `v1.2 Beta`** features a centralized, file-governed graphical design engine (**ZirvFlux**) paired with **ZirvSDK** (`crates/zirv-sdk`), a pure-Rust `#![no_std]` declarative content-only UI framework with **0 external crates**.
 
 Applications supply **only content, data, and logic** — containing zero raw pixel drawing, zero theme conditionals, and zero `zirv_flux` compositor imports. **ZirvOS centrally draws and decorates every window, shell surface, and app widget**, automatically adapting all apps live between:
-- **Modern Metro (Default):** Crisp geometric architecture (`0px` precision edges, high-contrast matte surfaces, bold flat Live Tiles, sharp flush underline tabs, 4px vertical rail bars, rectangular Metro switches, and edge-to-edge frameless windows).
+- **Modern Metro (Default — Mica & Acrylic):** Smooth anti-aliased rounded corners (`r = 8..12px`), frosted Mica windows and translucent Acrylic shell surfaces (taskbar, Start Menu, audio flyout, toasts, dialogs), smooth interactive click+drag sliders (sound & brightness), scrollable Wi-Fi/Bluetooth lists with proportional scrollbars, and native resolution-preserving UI scaling (`100%`, `115%`, `125%`, `140%`).
 - **Crystal Glass (Separate Theme):** Translucent O(1) frosted glass titlebars, outer bezels, taskbar, Start Menu, smooth rounded corners, circular 3D Start Orb, capsule option chips, sculpted buttons, and luminance-adaptive title glow.
 
 When ZirvOS introduces a new visual style or updates `/etc/ui/theme.conf`, every application adapts automatically without changing a single line of app code.
@@ -20,7 +20,8 @@ Press **`Alt + R`** (or click **Settings → Personalize → Reload Theme**) to 
 
 | Key | Default | Description |
 | :--- | :---: | :--- |
-| `ui.style` | `metro` | Active visual design theme (`metro` for Modern Metro, `glass` for Crystal Glass) |
+| `ui.style` | `metro` | Active visual design theme (`metro` for Modern Metro Mica/Acrylic, `glass` for Crystal Glass) |
+| `ui.scale` | `100` | Resolution-preserving native UI scaling percentage (`100`, `115`, `125`, `140`) |
 | `ui.theme` | `light` | Default appearance mode (`light` or `dark`) |
 | `ui.accent` | `navy` | Default accent preset (`navy`, `slate`, `forest`, `teal`, `amber`, `burgundy`, or `0..5`) |
 | `ui.wallpaper` | `crystal` | Default wallpaper preset (`crystal`, `forest`, `river`, `meadow`, `alpine`, `aurora`, `sunset`, `amethyst`, `obsidian`, or `0..8`) |

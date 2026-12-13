@@ -9,9 +9,9 @@ use zirv_sdk::{
 use zirv_shell::{cstr_trim, sys, BufWriter};
 use zirvos_abi::{
     AudioInfo, BtDeviceRecord, BtInfo, CpuCaps, DeviceRecord, DiskRecord,
-    DisplayMode, GpuInfo, KeyCode, KeyEvent, NetInfo, SessionInfo, SysInfo, WifiApRecord,
-    WifiInfo, BT_DEV_A2DP_ACTIVE, BT_DEV_AUDIO_SHARED, BT_DEV_AUDIO_SINK, BT_DEV_BLE,
-    BT_DEV_CONNECTED, BT_DEV_PAIRED,
+    DisplayMode, GpuAccelFlags, GpuInfo, KeyCode, KeyEvent, NetInfo, PowerInfo, SessionInfo,
+    SysInfo, WifiApRecord, WifiInfo, BT_DEV_A2DP_ACTIVE, BT_DEV_AUDIO_SHARED, BT_DEV_AUDIO_SINK,
+    BT_DEV_BLE, BT_DEV_CONNECTED, BT_DEV_PAIRED,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -19,18 +19,20 @@ pub enum SettingsTab {
     Personalize = 0,
     Display = 1,
     Sound = 2,
-    Wifi = 3,
-    Bluetooth = 4,
-    Network = 5,
-    Devices = 6,
-    Users = 7,
-    About = 8,
+    Power = 3,
+    Wifi = 4,
+    Bluetooth = 5,
+    Network = 6,
+    Devices = 7,
+    Users = 8,
+    About = 9,
 }
 
-pub const SETTINGS_NAV: [(IconId, &str); 9] = [
+pub const SETTINGS_NAV: [(IconId, &str); 10] = [
     (IconId::Launcher, "Personalize"),
     (IconId::Display, "Display"),
     (IconId::SysMon, "Sound"),
+    (IconId::Power, "Power & Saver"),
     (IconId::Network, "Wi-Fi"),
     (IconId::Hardware, "Bluetooth"),
     (IconId::Network, "Network"),
@@ -39,25 +41,27 @@ pub const SETTINGS_NAV: [(IconId, &str); 9] = [
     (IconId::Clock, "About"),
 ];
 
-pub const SOUND_PRESETS: [u8; 4] = [25, 50, 75, 100];
+pub const UI_SCALE_OPTS: [u16; 4] = [100, 115, 125, 140];
 pub const HZ_OPTS: [u32; 4] = [60, 75, 120, 144];
-pub const BRIGHT_OPTS: [u32; 4] = [40, 60, 80, 100];
 pub const PTR_SPEED_OPTS: [u16; 5] = [50, 75, 100, 150, 200];
+pub const SAVER_DELAY_OPTS: [u32; 4] = [0, 60, 180, 300];
+pub const BLANK_DELAY_OPTS: [u32; 4] = [0, 120, 300, 600];
 
 // Stable WidgetId ranges for Settings
-pub const ID_NAV_BASE: usize = 0;          // 0..=8
+pub const ID_NAV_BASE: usize = 0;          // 0..=9
 pub const ID_DARK_MODE: usize = 10;
 pub const ID_LIGHT_MODE: usize = 11;
 pub const ID_STYLE_METRO: usize = 12;
 pub const ID_STYLE_GLASS: usize = 13;
 pub const ID_ACCENT_BASE: usize = 20;      // 20..=25
-pub const ID_GLASS_TOGGLE: usize = 30;
 pub const ID_RELOAD_THEME: usize = 31;
+pub const ID_SCALE_BASE: usize = 32;       // 32..=35 (100%, 115%, 125%, 140%)
 pub const ID_MODE_BASE: usize = 40;        // 40..=47
 pub const ID_HZ_BASE: usize = 50;          // 50..=53
-pub const ID_BRIGHT_BASE: usize = 60;      // 60..=63
+pub const ID_BRIGHT_SLIDER: usize = 64;    // interactive brightness slider (10..=100%)
 pub const ID_VSYNC_TOGGLE: usize = 70;
-pub const ID_SOUND_BASE: usize = 80;       // 80..=87
+pub const ID_SOUND_BASE: usize = 80;       // 82 = Mute/Unmute, 83 = Test Sound
+pub const ID_VOL_SLIDER: usize = 88;       // interactive volume slider (0..=100%)
 pub const ID_NET_BASE: usize = 90;         // 90..=92 (92 = SNTP Sync)
 pub const ID_WALLPAPER_BASE: usize = 100;  // 100..=108
 pub const ID_FONT_BASE: usize = 120;       // 120..=123
@@ -69,7 +73,7 @@ pub const ID_OPEN_INSTALLER: usize = 152;
 pub const ID_OPEN_UPDATER: usize = 153;
 pub const ID_OPEN_STORE: usize = 154;
 
-// Interactive Wi-Fi & Bluetooth Widget IDs
+// Interactive Wi-Fi & Bluetooth Widget IDs + Scrollbars
 pub const ID_WIFI_POWER: usize = 160;
 pub const ID_WIFI_SCAN: usize = 161;
 pub const ID_WIFI_DISCONNECT: usize = 162;
@@ -78,6 +82,9 @@ pub const ID_WIFI_FIELD_PASS: usize = 164;
 pub const ID_WIFI_TOGGLE_PASS: usize = 165;
 pub const ID_WIFI_CONNECT: usize = 166;
 pub const ID_WIFI_AP_BASE: usize = 170;    // 170..=185
+pub const ID_WIFI_SCROLL_UP: usize = 186;
+pub const ID_WIFI_SCROLL_DN: usize = 187;
+pub const ID_WIFI_SCROLL_TRACK: usize = 188;
 
 pub const ID_BT_POWER: usize = 190;
 pub const ID_BT_SCAN: usize = 191;
@@ -87,13 +94,28 @@ pub const ID_BT_DISCONNECT: usize = 194;
 pub const ID_BT_AUDIO_CONNECT: usize = 195;
 pub const ID_BT_AUDIO_SHARE: usize = 196;
 pub const ID_BT_DEV_BASE: usize = 200;     // 200..=215
+pub const ID_BT_SCROLL_UP: usize = 216;
+pub const ID_BT_SCROLL_DN: usize = 217;
+pub const ID_BT_SCROLL_TRACK: usize = 218;
+
 pub const ID_SOUND_SINK_BASE: usize = 220; // 220..=223 (Local, BT, Share, Both)
 pub const ID_ANDROID_TETHER: usize = 226;
+
+// Power, Screensaver & Screen Blank Widget IDs
+pub const ID_SAVER_MODE_BASE: usize = 230;  // 230..=234 (Off, Starfield, Aurora, Clock, Matrix)
+pub const ID_SAVER_DELAY_BASE: usize = 236; // 236..=239
+pub const ID_BLANK_DELAY_BASE: usize = 240; // 240..=243
+pub const ID_SAVER_PREVIEW: usize = 244;
+pub const ID_BLANK_NOW: usize = 245;
+
+pub const WIFI_VISIBLE_ROWS: usize = 4;
+pub const BT_VISIBLE_ROWS: usize = 4;
 
 /// Stateful controller for Settings -> **Wi-Fi** & **Bluetooth** interactive pages.
 pub struct WirelessUiState {
     pub aps: [WifiApRecord; 16],
     pub ap_count: usize,
+    pub wifi_scroll: usize,
     pub selected_ap: Option<usize>,
     pub ssid_buf: [u8; 32],
     pub ssid_len: usize,
@@ -107,6 +129,7 @@ pub struct WirelessUiState {
 
     pub bt_devs: [BtDeviceRecord; 16],
     pub bt_count: usize,
+    pub bt_scroll: usize,
     pub selected_bt: Option<usize>,
     pub bt_msg: [u8; 96],
     pub bt_msg_len: usize,
@@ -124,6 +147,7 @@ impl WirelessUiState {
                 _pad: [0; 3],
             }; 16],
             ap_count: 0,
+            wifi_scroll: 0,
             selected_ap: None,
             ssid_buf: [0; 32],
             ssid_len: 0,
@@ -141,10 +165,43 @@ impl WirelessUiState {
                 name: [0; 32],
             }; 16],
             bt_count: 0,
+            bt_scroll: 0,
             selected_bt: None,
             bt_msg: [0; 96],
             bt_msg_len: 0,
         }
+    }
+
+    pub fn scroll_wifi(&mut self, delta: i32) {
+        let max_off = self.ap_count.saturating_sub(WIFI_VISIBLE_ROWS);
+        let cur = self.wifi_scroll as i32 + delta;
+        self.wifi_scroll = cur.clamp(0, max_off as i32) as usize;
+    }
+
+    pub fn jump_wifi(&mut self, rel_y: i32, track_h: i32) {
+        let max_off = self.ap_count.saturating_sub(WIFI_VISIBLE_ROWS);
+        if max_off == 0 || track_h <= 1 {
+            self.wifi_scroll = 0;
+            return;
+        }
+        let frac = rel_y.clamp(0, track_h - 1) as usize;
+        self.wifi_scroll = (frac * (max_off + 1) / (track_h as usize)).min(max_off);
+    }
+
+    pub fn scroll_bt(&mut self, delta: i32) {
+        let max_off = self.bt_count.saturating_sub(BT_VISIBLE_ROWS);
+        let cur = self.bt_scroll as i32 + delta;
+        self.bt_scroll = cur.clamp(0, max_off as i32) as usize;
+    }
+
+    pub fn jump_bt(&mut self, rel_y: i32, track_h: i32) {
+        let max_off = self.bt_count.saturating_sub(BT_VISIBLE_ROWS);
+        if max_off == 0 || track_h <= 1 {
+            self.bt_scroll = 0;
+            return;
+        }
+        let frac = rel_y.clamp(0, track_h - 1) as usize;
+        self.bt_scroll = (frac * (max_off + 1) / (track_h as usize)).min(max_off);
     }
 
     #[inline]
@@ -251,6 +308,7 @@ impl WirelessUiState {
         match sys::wifi_scan(&mut self.aps) {
             Ok(n) => {
                 self.ap_count = n;
+                self.wifi_scroll = 0;
                 if let Ok(w) = sys::wifi_status() {
                     *tel_wifi = w;
                 }
@@ -373,6 +431,7 @@ impl WirelessUiState {
         match sys::bt_scan(&mut self.bt_devs) {
             Ok(n) => {
                 self.bt_count = n;
+                self.bt_scroll = 0;
                 if let Ok(b) = sys::bt_status() {
                     *tel_bt = b;
                 }
@@ -634,6 +693,9 @@ pub struct SettingsViewData<'a> {
     pub font_style: FontStyle,
     pub cursor_theme: CursorTheme,
     pub pointer_speed_pct: u16,
+    pub saver_mode: u8,
+    pub saver_delay_sec: u32,
+    pub blank_delay_sec: u32,
     pub style: UiStyleSpec,
     pub sys: &'a SysInfo,
     pub gpu: &'a GpuInfo,
@@ -642,6 +704,7 @@ pub struct SettingsViewData<'a> {
     pub net: &'a NetInfo,
     pub wifi: &'a WifiInfo,
     pub bt: &'a BtInfo,
+    pub power: &'a PowerInfo,
     pub session: &'a SessionInfo,
     pub net_ui: &'a NetUiApp,
     pub wireless: &'a WirelessUiState,
@@ -664,10 +727,19 @@ pub fn hit_test_settings(
     Ui::hit_test(&data.style, rect, px, py, |ui| view_settings(data, ui))
 }
 
+pub fn find_settings_rect(
+    data: &SettingsViewData,
+    rect: Rect,
+    target: WidgetId,
+) -> Option<Rect> {
+    Ui::find_rect(&data.style, rect, target, |ui| view_settings(data, ui))
+}
+
 pub fn view_settings(data: &SettingsViewData, ui: &mut Ui) {
     let h = ui.remaining_height().max(340);
+    let nav_w = ui.style().scaled(174).clamp(174, 228);
     ui.split_fixed_left(
-        172,
+        nav_w,
         h,
         |left| {
             left.sidebar_nav(&SETTINGS_NAV, data.tab as usize, ID_NAV_BASE);
@@ -676,6 +748,7 @@ pub fn view_settings(data: &SettingsViewData, ui: &mut Ui) {
             SettingsTab::Personalize => view_personalize(data, right),
             SettingsTab::Display => view_display(data, right),
             SettingsTab::Sound => view_sound(data, right),
+            SettingsTab::Power => view_power(data, right),
             SettingsTab::Wifi => view_wifi(data, right),
             SettingsTab::Bluetooth => view_bluetooth(data, right),
             SettingsTab::Network => view_network(data, right),
@@ -689,16 +762,15 @@ pub fn view_settings(data: &SettingsViewData, ui: &mut Ui) {
 fn view_personalize(data: &SettingsViewData, ui: &mut Ui) {
     ui.page_header(
         "Personalize",
-        "Visual style, theme mode, wallpaper, accent, font, and cursor.",
+        "Style, theme, scaling, wallpaper, accent, font, and cursor.",
     );
 
     let is_dark = data.theme_mode == ThemeMode::Dark;
     let is_metro = data.style.visual_style == VisualStyle::ModernMetro;
-    let hw_ok = data.gpu.transparency_supported != 0;
-    let glass_on = !is_metro && hw_ok && data.gpu.transparency_enabled != 0;
+    let row_h = (ui.style().eff_button_h() + 2).clamp(34, 42);
     ui.split_h(
         56,
-        34,
+        row_h,
         |l| {
             l.chip_grid(
                 &[
@@ -720,27 +792,27 @@ fn view_personalize(data: &SettingsViewData, ui: &mut Ui) {
             );
         },
     );
+
+    let cur_scale = data.style.ui_scale_pct;
     ui.split_h(
-        68,
-        36,
+        76,
+        row_h,
         |l| {
-            l.toggle_button(
-                WidgetId(ID_GLASS_TOGGLE),
-                if !hw_ok {
-                    "Crystal Glass Blur (Unavailable)"
-                } else if is_metro {
-                    "Enable Crystal Glass Theme"
-                } else {
-                    "Crystal Glass Transparency"
-                },
-                glass_on,
-                l.width(),
+            l.chip_grid(
+                &[
+                    (WidgetId(ID_SCALE_BASE), "100%", cur_scale == 100),
+                    (WidgetId(ID_SCALE_BASE + 1), "115%", cur_scale == 115),
+                    (WidgetId(ID_SCALE_BASE + 2), "125%", cur_scale == 125),
+                    (WidgetId(ID_SCALE_BASE + 3), "140%", cur_scale == 140),
+                ],
+                4,
+                Tone::Positive,
             );
         },
         |r| {
             r.button_row_h(
-                32,
-                &[(WidgetId(ID_RELOAD_THEME), "Reload Theme", ButtonKind::Secondary, false)],
+                (row_h - 4).max(30),
+                &[(WidgetId(ID_RELOAD_THEME), "Reload", ButtonKind::Secondary, false)],
             );
         },
     );
@@ -751,7 +823,7 @@ fn view_personalize(data: &SettingsViewData, ui: &mut Ui) {
     ui.section_title("Accent Color", Tone::Secondary);
     ui.accent_swatch_grid(ID_ACCENT_BASE, data.accent_idx, 3);
 
-    ui.section_title("Font Selection", Tone::Secondary);
+    ui.section_title("Font & Cursor Style", Tone::Secondary);
     let font_chips = [
         (WidgetId(ID_FONT_BASE), "Inter Sans", data.font_style == FontStyle::UiSans),
         (WidgetId(ID_FONT_BASE + 1), "Mono Code", data.font_style == FontStyle::MonoCode),
@@ -760,7 +832,6 @@ fn view_personalize(data: &SettingsViewData, ui: &mut Ui) {
     ];
     ui.chip_grid(&font_chips, 4, Tone::Accent);
 
-    ui.section_title("Cursor Style", Tone::Secondary);
     let cur_chips = [
         (WidgetId(ID_CURSOR_BASE), "Crystal", data.cursor_theme == CursorTheme::CrystalLight),
         (WidgetId(ID_CURSOR_BASE + 1), "Obsidian", data.cursor_theme == CursorTheme::ObsidianDark),
@@ -775,12 +846,12 @@ fn view_display(data: &SettingsViewData, ui: &mut Ui) {
     let c = data.caps;
     let mon = cstr_trim(&c.monitor_name);
     let mon_name = if mon.is_empty() { "Built-in Display" } else { mon };
-    let mut sub = [0u8; 88];
+    let mut sub = [0u8; 96];
     let mut sw = BufWriter::new(&mut sub);
     let _ = write!(
         sw,
-        "{}  |  {} x {} @ {} Hz  |  Brightness {}%",
-        mon_name, g.width, g.height, g.refresh_hz, g.brightness_pct
+        "{}  |  {} x {} @ {} Hz  |  Scale {}%",
+        mon_name, g.width, g.height, g.refresh_hz, data.style.ui_scale_pct
     );
     ui.page_header("Display", core::str::from_utf8(sw.as_bytes()).unwrap_or(""));
 
@@ -803,37 +874,65 @@ fn view_display(data: &SettingsViewData, ui: &mut Ui) {
     if cnt > 0 {
         ui.chip_grid(&chips[..cnt], 3, Tone::Accent);
     }
-    ui.space_sm();
 
-    ui.section_title("Refresh Rate", Tone::Secondary);
-    let hz_chips = [
-        (WidgetId(ID_HZ_BASE), "60 Hz", g.refresh_hz == 60),
-        (WidgetId(ID_HZ_BASE + 1), "75 Hz", g.refresh_hz == 75),
-        (WidgetId(ID_HZ_BASE + 2), "120 Hz", g.refresh_hz == 120),
-        (WidgetId(ID_HZ_BASE + 3), "144 Hz", g.refresh_hz == 144),
-    ];
-    ui.chip_grid(&hz_chips, 4, Tone::Accent);
-    ui.space_sm();
-
-    ui.section_title("Screen Brightness", Tone::Secondary);
-    let br_chips = [
-        (WidgetId(ID_BRIGHT_BASE), "40%", g.brightness_pct == 40),
-        (WidgetId(ID_BRIGHT_BASE + 1), "60%", g.brightness_pct == 60),
-        (WidgetId(ID_BRIGHT_BASE + 2), "80%", g.brightness_pct == 80),
-        (WidgetId(ID_BRIGHT_BASE + 3), "100%", g.brightness_pct == 100),
-    ];
-    ui.chip_grid(&br_chips, 4, Tone::Positive);
-    ui.space_sm();
-
-    let vs_on = g.vsync_enabled != 0;
-    ui.toggle_button(
-        WidgetId(ID_VSYNC_TOGGLE),
-        if vs_on { "Smooth Motion: On" } else { "Smooth Motion: Off" },
-        vs_on,
-        228,
+    ui.section_title("Refresh Rate & UI Scaling", Tone::Secondary);
+    ui.split_h(
+        50,
+        34,
+        |l| {
+            let hz_chips = [
+                (WidgetId(ID_HZ_BASE), "60 Hz", g.refresh_hz == 60),
+                (WidgetId(ID_HZ_BASE + 1), "75 Hz", g.refresh_hz == 75),
+                (WidgetId(ID_HZ_BASE + 2), "120 Hz", g.refresh_hz == 120),
+                (WidgetId(ID_HZ_BASE + 3), "144 Hz", g.refresh_hz == 144),
+            ];
+            l.chip_grid(&hz_chips, 4, Tone::Accent);
+        },
+        |r| {
+            let sc = data.style.ui_scale_pct;
+            let sc_chips = [
+                (WidgetId(ID_SCALE_BASE), "100%", sc == 100),
+                (WidgetId(ID_SCALE_BASE + 1), "115%", sc == 115),
+                (WidgetId(ID_SCALE_BASE + 2), "125%", sc == 125),
+                (WidgetId(ID_SCALE_BASE + 3), "140%", sc == 140),
+            ];
+            r.chip_grid(&sc_chips, 4, Tone::Positive);
+        },
     );
 
-    ui.card(94, |card| {
+    let mut br_b = [0u8; 16];
+    let mut br_w = BufWriter::new(&mut br_b);
+    let _ = write!(br_w, "{}%", g.brightness_pct);
+    ui.slider(
+        WidgetId(ID_BRIGHT_SLIDER),
+        "Screen Brightness",
+        core::str::from_utf8(br_w.as_bytes()).unwrap_or("100%"),
+        (g.brightness_pct as u32).clamp(10, 100),
+        Tone::Positive,
+    );
+
+    let vs_on = g.vsync_enabled != 0;
+    ui.split_h(
+        58,
+        38,
+        |l| {
+            l.toggle_button(
+                WidgetId(ID_VSYNC_TOGGLE),
+                if vs_on { "Smooth Motion (VSync)" } else { "Smooth Motion" },
+                vs_on,
+                l.width(),
+            );
+        },
+        |r| {
+            r.button_row_h(
+                36,
+                &[(WidgetId(ID_BLANK_NOW), "Blank Screen Now", ButtonKind::Secondary, false)],
+            );
+        },
+    );
+
+    ui.card_fill(|card| {
+        card.section_title("Display & Graphics Hardware", Tone::Accent);
         let max_hz = c.edid_max_hz.max(g.refresh_hz as u16);
         let mut eb = [0u8; 80];
         let mut ew = BufWriter::new(&mut eb);
@@ -847,14 +946,39 @@ fn view_display(data: &SettingsViewData, ui: &mut Ui) {
             let _ = write!(ew, "{} (up to {} Hz)", mon_name, max_hz);
         }
         card.key_value("Monitor:", core::str::from_utf8(ew.as_bytes()).unwrap_or(mon_name), Tone::Accent);
-        card.key_value("Color Quality:", "32-bit True Color", Tone::Neutral);
+
+        let gpu_name = cstr_trim(&g.adapter_name);
         card.key_value(
-            "Visual Effects:",
-            if g.transparency_supported != 0 {
-                "Crystal Glass  |  Smooth Animations"
-            } else {
-                "Standard Display Mode"
-            },
+            "Graphics:",
+            if gpu_name.is_empty() { "Standard Display Adapter" } else { gpu_name },
+            Tone::Neutral,
+        );
+
+        let mut fb = [0u8; 88];
+        let mut fw = BufWriter::new(&mut fb);
+        let f = g.accel_flags;
+        let has_edp = (f & GpuAccelFlags::INTEL_EDP_VBLANK) != 0;
+        let has_pwm = (f & GpuAccelFlags::HW_PWM_BACKLIGHT) != 0;
+        let has_dgpu = (f & GpuAccelFlags::DISCRETE_GPU) != 0;
+        let has_blt = (f & GpuAccelFlags::INTEL_HW_BLITTER) != 0;
+        if has_edp || has_pwm || has_blt {
+            let _ = write!(
+                fw,
+                "Hardware Accelerated ({}{}{})",
+                if has_edp { "eDP VBlank" } else { "Display Pipe" },
+                if has_pwm { " + PWM Backlight" } else { "" },
+                if has_blt { " + Engine" } else { "" },
+            );
+        } else if has_dgpu {
+            let _ = write!(fw, "Discrete GPU Detected  |  Mica & Acrylic Compositor");
+        } else if g.transparency_supported != 0 {
+            let _ = write!(fw, "Mica / Acrylic  |  Smooth Animations");
+        } else {
+            let _ = write!(fw, "Standard Display Mode");
+        }
+        card.key_value(
+            "Rendering:",
+            core::str::from_utf8(fw.as_bytes()).unwrap_or("Standard"),
             Tone::Positive,
         );
     });
@@ -865,7 +989,7 @@ fn view_sound(data: &SettingsViewData, ui: &mut Ui) {
     let present = a.present != 0;
     let muted = a.muted != 0;
 
-    ui.page_header("Sound", "Adjust volume and choose where sound plays.");
+    ui.page_header("Sound", "Slide to adjust volume and choose where sound plays.");
 
     ui.status_banner(
         if present { "Built-in Audio" } else { "No audio output found" },
@@ -874,7 +998,7 @@ fn view_sound(data: &SettingsViewData, ui: &mut Ui) {
         } else if muted {
             "Sound is currently muted."
         } else {
-            "Audio is ready. You can also use your keyboard volume keys anytime."
+            "Audio is ready. Drag the slider below or use your keyboard volume keys."
         },
         if present && !muted { Tone::Positive } else { Tone::Muted },
     );
@@ -886,29 +1010,18 @@ fn view_sound(data: &SettingsViewData, ui: &mut Ui) {
     } else {
         let _ = write!(vw, "{}%", a.volume_pct);
     }
-    ui.progress(
+    ui.slider(
+        WidgetId(ID_VOL_SLIDER),
         "Master Volume",
-        core::str::from_utf8(vw.as_bytes()).unwrap_or(""),
-        (a.volume_pct as u32).max(1),
+        core::str::from_utf8(vw.as_bytes()).unwrap_or("75%"),
+        if muted { 0 } else { a.volume_pct as u32 },
         if muted { Tone::Muted } else { Tone::Accent },
     );
 
     ui.button_row(&[
-        (WidgetId(ID_SOUND_BASE), "Volume -", ButtonKind::Secondary, false),
-        (WidgetId(ID_SOUND_BASE + 1), "Volume +", ButtonKind::Secondary, false),
-        (WidgetId(ID_SOUND_BASE + 2), if muted { "Unmute" } else { "Mute" }, ButtonKind::Secondary, muted),
-        (WidgetId(ID_SOUND_BASE + 3), "Test Sound", ButtonKind::Primary, false),
+        (WidgetId(ID_SOUND_BASE + 2), if muted { "Unmute Audio" } else { "Mute Audio" }, ButtonKind::Secondary, muted),
+        (WidgetId(ID_SOUND_BASE + 3), "Play Test Chime", ButtonKind::Primary, false),
     ]);
-
-    ui.section_title("Quick Levels", Tone::Secondary);
-    let q_chips = [
-        (WidgetId(ID_SOUND_BASE + 4), "25%", !muted && a.volume_pct == 25),
-        (WidgetId(ID_SOUND_BASE + 5), "50%", !muted && a.volume_pct == 50),
-        (WidgetId(ID_SOUND_BASE + 6), "75%", !muted && a.volume_pct == 75),
-        (WidgetId(ID_SOUND_BASE + 7), "100%", !muted && a.volume_pct == 100),
-    ];
-    ui.chip_grid(&q_chips, 4, Tone::Accent);
-    ui.space_sm();
 
     let (sink_mode, bt_sinks, bt_share) = sys::audio_get_sink().unwrap_or((0, 0, false));
     ui.section_title("Play Sound Through", Tone::Secondary);
@@ -941,6 +1054,155 @@ fn view_sound(data: &SettingsViewData, ui: &mut Ui) {
         c.text(
             "Pair wireless earphones or speakers in the Bluetooth tab to stream sound.",
             Tone::Muted,
+        );
+    });
+}
+
+fn view_power(data: &SettingsViewData, ui: &mut Ui) {
+    let p = data.power;
+    let is_laptop = p.form_factor == 2 || p.battery_present != 0;
+    let chassis = cstr_trim(&p.chassis_label);
+    let chassis_str = if chassis.is_empty() {
+        if is_laptop { "Laptop PC" } else { "Desktop PC" }
+    } else {
+        chassis
+    };
+
+    ui.page_header(
+        "Power, Battery & Screensaver",
+        "ACPI power status, battery health, screen blanking, and animated screensavers.",
+    );
+
+    // Primary Power / Battery Status Banner (vivid Danger banner on low battery!)
+    if p.critical_low != 0 {
+        let mut tb = [0u8; 72];
+        let mut tw = BufWriter::new(&mut tb);
+        let _ = write!(tw, "Low Battery Warning | {}% Remaining!", p.percent);
+        ui.status_banner(
+            core::str::from_utf8(tw.as_bytes()).unwrap_or("Low Battery Warning!"),
+            "Plug in your AC power adapter soon to avoid sudden shutdown.",
+            Tone::Danger,
+        );
+    } else if is_laptop && p.battery_present != 0 {
+        let mut tb = [0u8; 72];
+        let mut tw = BufWriter::new(&mut tb);
+        let state = if p.charging != 0 {
+            "Charging"
+        } else if p.ac_online != 0 {
+            "Plugged In"
+        } else {
+            "On Battery"
+        };
+        let _ = write!(tw, "{}  |  {}% ({})", chassis_str, p.percent, state);
+        let mut db = [0u8; 88];
+        let mut dw = BufWriter::new(&mut db);
+        if p.estimated_mins > 0 {
+            let _ = write!(
+                dw,
+                "Estimated {}h {}m  |  ACPI {}.0 Power Management Active",
+                p.estimated_mins / 60,
+                p.estimated_mins % 60,
+                p.acpi_rev.max(1)
+            );
+        } else {
+            let _ = write!(dw, "ACPI {}.0 Embedded Controller battery telemetry active.", p.acpi_rev.max(1));
+        }
+        ui.status_banner(
+            core::str::from_utf8(tw.as_bytes()).unwrap_or("Laptop Battery"),
+            core::str::from_utf8(dw.as_bytes()).unwrap_or(""),
+            if p.charging != 0 || p.percent >= 35 { Tone::Positive } else { Tone::Caution },
+        );
+    } else {
+        let mut tb = [0u8; 64];
+        let mut tw = BufWriter::new(&mut tb);
+        let _ = write!(tw, "{}  |  AC Mains Power", chassis_str);
+        let mut db = [0u8; 88];
+        let mut dw = BufWriter::new(&mut db);
+        let _ = write!(
+            dw,
+            "ACPI {}.0 Active  |  Hardware S5 Shutdown: {}",
+            p.acpi_rev.max(1),
+            if p.s5_ready != 0 { "Ready" } else { "Fallback" }
+        );
+        ui.status_banner(
+            core::str::from_utf8(tw.as_bytes()).unwrap_or("Desktop PC | AC Power"),
+            core::str::from_utf8(dw.as_bytes()).unwrap_or(""),
+            Tone::Positive,
+        );
+    }
+
+    // Battery Meter & ACPI Details Card
+    ui.card(116, |c| {
+        if is_laptop && p.battery_present != 0 {
+            let mut pb = [0u8; 16];
+            let mut pw = BufWriter::new(&mut pb);
+            let _ = write!(pw, "{}%", p.percent);
+            let bar_tone = if p.critical_low != 0 {
+                Tone::Danger
+            } else if p.charging != 0 || p.percent >= 35 {
+                Tone::Positive
+            } else {
+                Tone::Caution
+            };
+            c.progress("Battery Charge Level", core::str::from_utf8(pw.as_bytes()).unwrap_or(""), p.percent as u32, bar_tone);
+            let mut mb = [0u8; 72];
+            let mut mw = BufWriter::new(&mut mb);
+            if p.voltage_mv > 0 {
+                let _ = write!(mw, "{}.{} V  |  Rate {} mW", p.voltage_mv / 1000, (p.voltage_mv % 1000) / 100, p.rate_mw);
+            } else {
+                let _ = write!(mw, "{}", cstr_trim(&p.battery_model));
+            }
+            c.key_value("Battery Details:", core::str::from_utf8(mw.as_bytes()).unwrap_or("ACPI Battery"), Tone::Secondary);
+        } else {
+            c.section_title("Computer & ACPI Power Profile", Tone::Accent);
+            c.key_value("Form Factor:", chassis_str, Tone::Neutral);
+            c.key_value("Power Source:", "External AC Power (No Internal Battery)", Tone::Positive);
+            c.key_value(
+                "ACPI Control:",
+                if p.s5_ready != 0 { "FADT S5 Soft-Off + Sleep Ready" } else { "Standard Firmware Power" },
+                Tone::Secondary,
+            );
+        }
+    });
+
+    // Screensaver & Screen Blank Controls
+    ui.card_fill(|c| {
+        c.section_title("Animated Screensaver", Tone::Accent);
+        let saver_modes = [
+            (WidgetId(ID_SAVER_MODE_BASE), "Off", data.saver_mode == 0),
+            (WidgetId(ID_SAVER_MODE_BASE + 1), "Starfield", data.saver_mode == 1),
+            (WidgetId(ID_SAVER_MODE_BASE + 2), "Aurora", data.saver_mode == 2),
+            (WidgetId(ID_SAVER_MODE_BASE + 3), "Clock", data.saver_mode == 3),
+            (WidgetId(ID_SAVER_MODE_BASE + 4), "Matrix", data.saver_mode == 4),
+        ];
+        c.chip_grid(&saver_modes, 5, Tone::Accent);
+
+        c.section_title("Screensaver Wait", Tone::Secondary);
+        let sd = data.saver_delay_sec;
+        let sd_chips = [
+            (WidgetId(ID_SAVER_DELAY_BASE), "Off", sd == 0),
+            (WidgetId(ID_SAVER_DELAY_BASE + 1), "1 min", sd == 60),
+            (WidgetId(ID_SAVER_DELAY_BASE + 2), "3 min", sd == 180),
+            (WidgetId(ID_SAVER_DELAY_BASE + 3), "5 min", sd == 300),
+        ];
+        c.chip_grid(&sd_chips, 4, Tone::Accent);
+
+        c.section_title("Blank Screen After", Tone::Secondary);
+        let bd = data.blank_delay_sec;
+        let bd_chips = [
+            (WidgetId(ID_BLANK_DELAY_BASE), "Never", bd == 0),
+            (WidgetId(ID_BLANK_DELAY_BASE + 1), "2 min", bd == 120),
+            (WidgetId(ID_BLANK_DELAY_BASE + 2), "5 min", bd == 300),
+            (WidgetId(ID_BLANK_DELAY_BASE + 3), "10 min", bd == 600),
+        ];
+        c.chip_grid(&bd_chips, 4, Tone::Positive);
+
+        c.button_row_h(
+            32,
+            &[
+                (WidgetId(ID_SAVER_PREVIEW), "Preview Screensaver", ButtonKind::Primary, false),
+                (WidgetId(ID_BLANK_NOW), "Blank Screen Now", ButtonKind::Secondary, false),
+            ],
         );
     });
 }
@@ -1012,29 +1274,44 @@ fn view_wifi(data: &SettingsViewData, ui: &mut Ui) {
         },
     );
 
-    ui.card(148, |c| {
-        c.section_title("Available Networks", Tone::Accent);
-        let show = ws.ap_count.min(3);
-        for i in 0..show {
-            let ap = &ws.aps[i];
-            let ap_name = cstr_trim(&ap.ssid);
-            let is_cur = connected && ap_name == cstr_trim(&w.ssid);
-            let sec = if ap.security == 0 { "Open" } else { "Secured" };
-            let mut rb = [0u8; 32];
-            let mut rw = BufWriter::new(&mut rb);
-            if is_cur {
-                let _ = write!(rw, "Connected  {}%", ap.signal_pct);
-            } else {
-                let _ = write!(rw, "{}  {}%", sec, ap.signal_pct);
-            }
-            c.list_row(
-                WidgetId(ID_WIFI_AP_BASE + i),
-                ap_name,
-                core::str::from_utf8(rw.as_bytes()).unwrap_or(""),
-                ws.selected_ap == Some(i) || is_cur,
-            );
+    ui.card(172, |c| {
+        let mut ahdr = [0u8; 56];
+        let mut ahw = BufWriter::new(&mut ahdr);
+        if ws.ap_count > 0 {
+            let _ = write!(ahw, "Available Networks ({} found)", ws.ap_count);
+        } else {
+            let _ = write!(ahw, "Available Networks");
         }
-        if show == 0 {
+        c.section_title(core::str::from_utf8(ahw.as_bytes()).unwrap_or("Available Networks"), Tone::Accent);
+        if ws.ap_count > 0 {
+            c.scroll_list(
+                WIFI_VISIBLE_ROWS,
+                ws.ap_count,
+                ws.wifi_scroll,
+                WidgetId(ID_WIFI_SCROLL_UP),
+                WidgetId(ID_WIFI_SCROLL_DN),
+                WidgetId(ID_WIFI_SCROLL_TRACK),
+                |list, i| {
+                    let ap = &ws.aps[i];
+                    let ap_name = cstr_trim(&ap.ssid);
+                    let is_cur = connected && ap_name == cstr_trim(&w.ssid);
+                    let sec = if ap.security == 0 { "Open" } else { "Secured" };
+                    let mut rb = [0u8; 32];
+                    let mut rw = BufWriter::new(&mut rb);
+                    if is_cur {
+                        let _ = write!(rw, "Connected  {}%", ap.signal_pct);
+                    } else {
+                        let _ = write!(rw, "{}  {}%", sec, ap.signal_pct);
+                    }
+                    list.list_row(
+                        WidgetId(ID_WIFI_AP_BASE + i),
+                        ap_name,
+                        core::str::from_utf8(rw.as_bytes()).unwrap_or(""),
+                        ws.selected_ap == Some(i) || is_cur,
+                    );
+                },
+            );
+        } else {
             c.text(
                 if present {
                     "No networks listed yet. Click 'Scan Networks' to search nearby."
@@ -1162,55 +1439,65 @@ fn view_bluetooth(data: &SettingsViewData, ui: &mut Ui) {
         },
     );
 
-    ui.card(172, |c| {
+    ui.card(182, |c| {
         let mut shdr = [0u8; 64];
         let mut shw = BufWriter::new(&mut shdr);
         if a2dp_sinks > 0 {
-            let _ = write!(shw, "Nearby Devices ({} wireless audio active)", a2dp_sinks);
+            let _ = write!(shw, "Nearby Devices ({} found, {} audio active)", ws.bt_count, a2dp_sinks);
+        } else if ws.bt_count > 0 {
+            let _ = write!(shw, "Nearby Devices ({} found)", ws.bt_count);
         } else {
             let _ = write!(shw, "Nearby Devices");
         }
         c.section_title(core::str::from_utf8(shw.as_bytes()).unwrap_or("Nearby Devices"), Tone::Accent);
-        let show = ws.bt_count.min(4);
-        for i in 0..show {
-            let d = &ws.bt_devs[i];
-            let nm = cstr_trim(&d.name);
-            let cls = if (d.connected & BT_DEV_AUDIO_SINK) != 0 {
-                "Audio"
-            } else {
-                bt_device_class_label(d.class_of_dev, d.connected)
-            };
-            let mut lb = [0u8; 64];
-            let mut lw = BufWriter::new(&mut lb);
-            if nm.is_empty() {
-                let _ = write!(lw, "Bluetooth {}", cls);
-            } else {
-                let _ = write!(lw, "{}  ({})", nm, cls);
-            }
+        if ws.bt_count > 0 {
+            c.scroll_list(
+                BT_VISIBLE_ROWS,
+                ws.bt_count,
+                ws.bt_scroll,
+                WidgetId(ID_BT_SCROLL_UP),
+                WidgetId(ID_BT_SCROLL_DN),
+                WidgetId(ID_BT_SCROLL_TRACK),
+                |list, i| {
+                    let d = &ws.bt_devs[i];
+                    let nm = cstr_trim(&d.name);
+                    let cls = if (d.connected & BT_DEV_AUDIO_SINK) != 0 {
+                        "Audio"
+                    } else {
+                        bt_device_class_label(d.class_of_dev, d.connected)
+                    };
+                    let mut lb = [0u8; 64];
+                    let mut lw = BufWriter::new(&mut lb);
+                    if nm.is_empty() {
+                        let _ = write!(lw, "Bluetooth {}", cls);
+                    } else {
+                        let _ = write!(lw, "{}  ({})", nm, cls);
+                    }
 
-            let state = if (d.connected & BT_DEV_AUDIO_SHARED) != 0 {
-                "Shared Audio"
-            } else if (d.connected & BT_DEV_A2DP_ACTIVE) != 0 {
-                "Audio Active"
-            } else if (d.connected & BT_DEV_CONNECTED) != 0 {
-                "Connected"
-            } else if (d.connected & BT_DEV_PAIRED) != 0 {
-                "Paired"
-            } else {
-                "Available"
-            };
-            let mut rb = [0u8; 32];
-            let mut rw = BufWriter::new(&mut rb);
-            let _ = write!(rw, "{}  |  {}", state, bt_signal_label(d.rssi));
+                    let state = if (d.connected & BT_DEV_AUDIO_SHARED) != 0 {
+                        "Shared Audio"
+                    } else if (d.connected & BT_DEV_A2DP_ACTIVE) != 0 {
+                        "Audio Active"
+                    } else if (d.connected & BT_DEV_CONNECTED) != 0 {
+                        "Connected"
+                    } else if (d.connected & BT_DEV_PAIRED) != 0 {
+                        "Paired"
+                    } else {
+                        "Available"
+                    };
+                    let mut rb = [0u8; 32];
+                    let mut rw = BufWriter::new(&mut rb);
+                    let _ = write!(rw, "{}  |  {}", state, bt_signal_label(d.rssi));
 
-            c.list_row(
-                WidgetId(ID_BT_DEV_BASE + i),
-                core::str::from_utf8(lw.as_bytes()).unwrap_or("Bluetooth Device"),
-                core::str::from_utf8(rw.as_bytes()).unwrap_or(""),
-                ws.selected_bt == Some(i) || (d.connected & BT_DEV_CONNECTED) != 0,
+                    list.list_row(
+                        WidgetId(ID_BT_DEV_BASE + i),
+                        core::str::from_utf8(lw.as_bytes()).unwrap_or("Bluetooth Device"),
+                        core::str::from_utf8(rw.as_bytes()).unwrap_or(""),
+                        ws.selected_bt == Some(i) || (d.connected & BT_DEV_CONNECTED) != 0,
+                    );
+                },
             );
-        }
-        if show == 0 {
+        } else {
             c.text(
                 if powered {
                     "No devices found yet. Put your device in pairing mode and click Scan."
@@ -1470,9 +1757,27 @@ fn view_about(data: &SettingsViewData, ui: &mut Ui) {
         let _ = write!(w2, "{}.{} GB", total_gb_t / 10, total_gb_t % 10);
         c.key_value("Memory:", core::str::from_utf8(w2.as_bytes()).unwrap_or("-"), Tone::Neutral);
 
+        let chassis = cstr_trim(&data.power.chassis_label);
+        c.key_value(
+            "Computer Type:",
+            if chassis.is_empty() {
+                if data.power.form_factor == 2 { "Laptop PC" } else { "Desktop PC" }
+            } else {
+                chassis
+            },
+            Tone::Accent,
+        );
+
+        let gpu_name = cstr_trim(&data.gpu.adapter_name);
+        c.key_value(
+            "Graphics:",
+            if gpu_name.is_empty() { "Standard Display Adapter" } else { gpu_name },
+            Tone::Neutral,
+        );
+
         let mut b3 = [0u8; 48];
         let mut w3 = BufWriter::new(&mut b3);
-        let _ = write!(w3, "{} x {} ({} Hz)", data.gpu.width, data.gpu.height, data.gpu.refresh_hz);
+        let _ = write!(w3, "{} x {} ({} Hz, {}% scale)", data.gpu.width, data.gpu.height, data.gpu.refresh_hz, data.style.ui_scale_pct);
         c.key_value("Display:", core::str::from_utf8(w3.as_bytes()).unwrap_or("-"), Tone::Neutral);
 
         let mut b4 = [0u8; 48];

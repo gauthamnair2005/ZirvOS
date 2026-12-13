@@ -329,7 +329,7 @@ impl FluxCompositor {
             return;
         }
 
-        // Modern Metro theme: crisp architectural square Start Tile (no glossy 3D glass sphere)
+        // Modern Metro Mica/Acrylic theme: smooth anti-aliased rounded Start tile (r = 9)
         if self.is_metro() {
             let pal = self.palette();
             let tw = 40;
@@ -337,15 +337,17 @@ impl FluxCompositor {
             let tx = cx - tw / 2;
             let ty = cy - th / 2;
             if active {
-                self.fill_rect_alpha(tx, ty, tw, th, accent, 255);
+                self.fill_rounded_rect_r(tx, ty, tw, th, 9, accent, 248);
+                self.fill_rect_alpha(tx + 9, ty + 1, tw - 18, 1, 0xFFFFFF, 115);
                 self.draw_zirvos_mark(cx - 11, cy - 11, 22, 0xFFFFFF, false);
             } else if hovered {
-                self.fill_rect_alpha(tx, ty, tw, th, accent, if pal.is_light { 34 } else { 58 });
-                self.stroke_rect_alpha(tx, ty, tw, th, accent, 210);
+                self.fill_rounded_rect_r(tx, ty, tw, th, 9, accent, if pal.is_light { 38 } else { 64 });
+                self.stroke_rounded_rect_r(tx, ty, tw, th, 9, accent, 215);
                 self.draw_zirvos_mark(cx - 11, cy - 11, 22, accent, false);
             } else {
-                let tile_bg = if pal.is_light { 0xE2E6EE } else { 0x1A1F29 };
-                self.fill_rect_alpha(tx, ty, tw, th, tile_bg, 255);
+                let tile_bg = if pal.is_light { 0xFFFFFF } else { 0x1E2534 };
+                self.fill_rounded_rect_r(tx, ty, tw, th, 9, tile_bg, if pal.is_light { 195 } else { 180 });
+                self.stroke_rounded_rect_r(tx, ty, tw, th, 9, pal.divider, 170);
                 self.draw_zirvos_mark(cx - 11, cy - 11, 22, accent, false);
             }
             return;

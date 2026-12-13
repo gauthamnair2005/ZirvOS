@@ -135,32 +135,81 @@ fn identify_gpu(dev: &DeviceNode, has_vbe: bool, virgl_3d: bool, virtio_2d: bool
             (name, "intel-igpu-uma", 4)
         }
         (0x1002, did) => {
-            let name = match did {
-                0x15BF | 0x15C8 | 0x150E | 0x1900 => "AMD Radeon RDNA3 iGPU",
-                0x1681 | 0x164E | 0x164D => "AMD Radeon RDNA2 iGPU",
-                0x15D8 | 0x1636 | 0x1638 | 0x164C => "AMD Radeon Vega iGPU",
-                _ => "AMD Radeon Graphics",
+            let (name, is_dgpu) = match did {
+                0x744C | 0x7480 | 0x747E => ("AMD Radeon RX 7000 dGPU", true),
+                0x73BF | 0x73DF | 0x73EF | 0x73FF => ("AMD Radeon RX 6000 dGPU", true),
+                0x731F | 0x7340 => ("AMD Radeon RX 5000 dGPU", true),
+                0x15BF | 0x15C8 | 0x150E | 0x1900 => ("AMD Radeon RDNA3 iGPU", false),
+                0x1681 | 0x164E | 0x164D => ("AMD Radeon RDNA2 iGPU", false),
+                0x15D8 | 0x1636 | 0x1638 | 0x164C => ("AMD Radeon Vega iGPU", false),
+                _ => ("AMD Radeon Graphics", false),
             };
-            (name, "amd-igpu-uma", 5)
+            (name, if is_dgpu { "amd-dgpu-wc" } else { "amd-igpu-uma" }, 5)
         }
-        (0x10DE, _) => ("NVIDIA Display Adapter", "nv-gop-fb", 6),
+        (0x10DE, did) => {
+            let name = match did {
+                0x2684..=0x28FF => "NVIDIA GeForce RTX 40 Series",
+                0x2200..=0x25FF => "NVIDIA GeForce RTX 30 Series",
+                0x1E00..=0x21FF => "NVIDIA GeForce RTX/GTX 20/16",
+                0x1B00..=0x1DFF => "NVIDIA GeForce GTX 10 Series",
+                _ => "NVIDIA Discrete GPU",
+            };
+            (name, "nvidia-dgpu-wc", 6)
+        }
         _ => ("UEFI GOP Display Adapter", "gop-fbcon+bb", 0),
     }
 }
 
-/// Probe PCI display adapters, VirtIO-GPU 2D/VirGL 3D, PAT Write-Combining VRAM, and iGPU UMA profile.
+/// Probe PCI display adapters (iGPU + discrete dGPU), VirtIO-GPU 2D/VirGL 3D, PAT Write-Combining VRAM, and UMA profile.
 pub fn init(fb: &FramebufferInfo, double_buffered: bool) -> GpuInfo {
     let devices = drivers::snapshot_devices();
-    let gpu_dev = devices.iter().find(|d| d.class_code == 0x03);
+    let all_gpus: Vec<&DeviceNode> = devices.iter().filter(|d| d.class_code == 0x03).collect();
+    // Primary scanout GPU: prefer Intel/AMD iGPU or VirtIO/first VGA class 0x03/0x00, while tracking secondary dGPUs
+    let gpu_dev = all_gpus
+        .iter()
+        .copied()
+        .find(|d| d.subclass == 0x00)
+        .or_else(|| all_gpus.first().copied());
+    let has_discrete_gpu = all_gpus.iter().any(|d| {
+        d.vendor_id == 0x10DE
+            || (d.vendor_id == 0x1002 && (d.device_id >= 0x7300 || d.subclass == 0x02))
+            || (d.vendor_id == 0x8086 && (0x5690..=0x56C1).contains(&d.device_id))
+    });
+    for g in &all_gpus {
+        let is_primary = gpu_dev.is_some_and(|p| p.bus == g.bus && p.slot == g.slot && p.func == g.func);
+        if !is_primary {
+            pci::ensure_d0(g.bus, g.slot, g.func);
+            pci::enable_bus_master(g.bus, g.slot, g.func);
+            let (sec_name, _, _) = identify_gpu(g, false, false, false);
+            crate::kprintln!(
+                "[gpu]  Secondary GPU detected: {} ({:04x}:{:04x} @ {:02x}:{:02x}.{})",
+                sec_name,
+                g.vendor_id,
+                g.device_id,
+                g.bus,
+                g.slot,
+                g.func
+            );
+        }
+    }
 
     // 1. Bring up VirtIO-GPU 1.0 modern PCI (2D DMA scanout + VirGL 3D host GPU passthrough) if attached
     let vgpu = virtio_gpu::init(fb.width, fb.height);
     let has_vbe = !vgpu.scanout_bound && fb.phys_base != 0 && probe_vbe_dispi();
 
-    // 1B. Bring up native Intel 10th-Gen+ iGPU driver (UHD 610 GT1 / UHD 620 / Iris Xe / Arc)
-    let igpu_intel = gpu_dev
-        .filter(|d| d.vendor_id == 0x8086)
+    // 1B. Bring up native Intel 10th-Gen+ iGPU/dGPU driver (UHD 610 GT1 / UHD 620 / Iris Xe / Arc)
+    let igpu_intel = all_gpus
+        .iter()
+        .copied()
+        .find(|d| d.vendor_id == 0x8086)
         .map(intel_gpu::init);
+    // Ensure AMD/NVIDIA GPUs also have PCI D0 + Bus Master enabled
+    if let Some(d) = gpu_dev {
+        if d.vendor_id == 0x1002 || d.vendor_id == 0x10DE {
+            pci::ensure_d0(d.bus, d.slot, d.func);
+            pci::enable_bus_master(d.bus, d.slot, d.func);
+        }
+    }
 
     let (adapter_name, driver_name, gpu_class, vid, did) = if let Some(d) = gpu_dev {
         let (an, dn, gc) = identify_gpu(d, has_vbe, vgpu.virgl_3d, vgpu.active);
@@ -232,6 +281,20 @@ pub fn init(fb: &FramebufferInfo, double_buffered: bool) -> GpuInfo {
     }
     if has_vbe {
         accel_flags |= GpuAccelFlags::HW_MODESET;
+    }
+    if has_discrete_gpu {
+        accel_flags |= GpuAccelFlags::DISCRETE_GPU;
+    }
+    if let Some(ref ig) = igpu_intel {
+        if ig.edp_vblank {
+            accel_flags |= GpuAccelFlags::INTEL_EDP_VBLANK;
+        }
+        if ig.hw_blitter_ready {
+            accel_flags |= GpuAccelFlags::INTEL_HW_BLITTER;
+        }
+        if ig.hw_pwm {
+            accel_flags |= GpuAccelFlags::HW_PWM_BACKLIGHT;
+        }
     }
 
     // Enable full Crystal Glass transparency on every double-buffered GPU / Intel & AMD UMA iGPU
@@ -370,15 +433,21 @@ pub fn query_caps() -> GpuCaps {
     let backend = if vgpu.virgl_3d {
         "VirtIO-VirGL 3D HW"
     } else if vgpu.active {
-        "VirtIO-GPU 2D + SSE2"
+        "VirtIO-GPU 2D + SIMD"
     } else if st.info.gpu_class == 4 {
-        "Intel iGPU UMA + SSE2"
+        if (st.info.accel_flags & GpuAccelFlags::INTEL_HW_BLITTER) != 0 {
+            "Intel UHD HW + PAT-WC"
+        } else {
+            "Intel iGPU UMA + PAT-WC"
+        }
     } else if st.info.gpu_class == 5 {
-        "AMD iGPU UMA + SSE2"
+        "AMD Radeon PAT-WC"
+    } else if st.info.gpu_class == 6 {
+        "NVIDIA dGPU PAT-WC"
     } else if st.info.pat_wc_enabled != 0 {
-        "Zirv3D SSE2 + PAT-WC"
+        "Zirv3D SIMD + PAT-WC"
     } else {
-        "Zirv3D SSE2 Pipeline"
+        "Zirv3D SIMD Pipeline"
     };
     GpuCaps {
         api_version: st.info.api_version,
@@ -479,9 +548,24 @@ pub fn set_mode(
     } else if transp_cmd == 2 && st.info.transparency_supported != 0 {
         st.info.transparency_enabled = 1;
     }
+    let blank_cmd = (vsync_flag >> 16) & 0xFF;
+    if blank_cmd == 2 {
+        // Hardware screen blank: cut Intel eDP PWM backlight to 0 AND blank software scanout
+        let _ = intel_gpu::set_screen_blank(true);
+        console::set_brightness(0);
+    } else if blank_cmd == 1 {
+        // Wake screen immediately and restore exact brightness level
+        let restored = st.info.brightness_pct.clamp(10, 100);
+        if intel_gpu::set_screen_blank(false) {
+            let _ = intel_gpu::set_backlight_pct(restored);
+            console::set_brightness(100);
+        } else {
+            console::set_brightness(restored);
+        }
+    }
 
     if brightness_pct > 0 {
-        let clamped = brightness_pct.clamp(20, 100) as u8;
+        let clamped = brightness_pct.clamp(10, 100) as u8;
         st.info.brightness_pct = clamped;
         // Drive real Intel eDP hardware backlight PWM when present (keeping fast MOVNTI blits at 100%),
         // else fall back to software framebuffer brightness scaling.

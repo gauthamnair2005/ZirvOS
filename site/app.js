@@ -68,33 +68,33 @@
     const SHOTS = [
       {
         src: "screenshots/desktop.png",
-        title: "Modern Metro Desktop & Start Menu",
-        desc: "Crisp Modern Metro taskbar & Live Tiles (with one-click Crystal Glass theme), instant search across 17 built-in apps, light & dark modes, and 9 scenic wallpapers.",
+        title: "Modern Metro Mica & Acrylic Desktop",
+        desc: "Smooth rounded Mica & Acrylic taskbar and Start Menu (plus one-click Crystal Glass theme), instant search across 17 built-in apps, light & dark modes, and 9 scenic wallpapers.",
       },
       {
-        src: "screenshots/app-store.png",
-        title: "Interactive ZirvOS App Store",
-        desc: "Animated spotlight banner, customizable color vibes, screenshot previews, and one-click app & update management.",
+        src: "screenshots/settings-personalize.png",
+        title: "Personalize & Native UI Scaling",
+        desc: "Scale text and controls smoothly from 100% to 140% without changing your display resolution, pick scenic wallpapers, accents, fonts, and cursor styles live.",
       },
       {
-        src: "screenshots/zirv-office.png",
-        title: "Built-In ZirvOffice Suite",
-        desc: "Create documents in ZirvWrite, crunch formulas in ZirvSheets, and design presentations in ZirvSlides.",
+        src: "screenshots/games-hub.png",
+        title: "ZirvOS Games Hub",
+        desc: "Browse 8 built-in 3D Action, Arcade, and Puzzle games with category filters, live best scores, quick-launch hotkeys, and a sleek floating in-game HUD.",
       },
       {
-        src: "screenshots/zirv-web.png",
-        title: "ZirvWeb Browser",
-        desc: "Clean, fast built-in web browser with secure HTTPS browsing and built-in quick bookmarks.",
+        src: "screenshots/settings-power.png",
+        title: "Power, Battery & Screen Saver",
+        desc: "Automatic laptop & desktop detection, live battery percentage with pulsing red low-battery warning light, hardware screen blanking, and custom idle timers.",
       },
       {
-        src: "screenshots/settings-wifi.png",
-        title: "Easy Wi-Fi & Bluetooth Settings",
-        desc: "Connect to Wi-Fi networks, pair Bluetooth accessories, and tune display refresh rate and pointer speed in clicks.",
+        src: "screenshots/screensaver.png",
+        title: "Animated Aurora Screensaver",
+        desc: "Choose from Aurora Ribbons, Starfield, Crystal Clock, or Matrix screensavers with instant wake on mouse move or keypress.",
       },
       {
-        src: "screenshots/settings-about.png",
-        title: "System Overview & About",
-        desc: "See your computer summary, storage, network status, and ZirvOS {{FULL}} release details at a glance.",
+        src: "screenshots/crystal-glass.png",
+        title: "Crystal Glass Theme",
+        desc: "Switch between Modern Metro and the separate translucent Crystal Glass theme with a single click — every built-in app adapts automatically.",
       },
     ];
 

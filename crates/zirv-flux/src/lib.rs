@@ -238,6 +238,31 @@ impl FluxCompositor {
     }
 
     #[inline]
+    pub fn has_translucency(&self) -> bool {
+        self.transparent_theme
+    }
+
+    #[inline]
+    pub fn ui_scale_pct(&self) -> u16 {
+        self.style.ui_scale_pct.clamp(100, 140)
+    }
+
+    pub fn set_ui_scale_pct(&mut self, pct: u16) -> bool {
+        let clamped = match pct {
+            0..=107 => 100,
+            108..=120 => 115,
+            121..=132 => 125,
+            _ => 140,
+        };
+        if self.style.ui_scale_pct != clamped {
+            self.style.ui_scale_pct = clamped;
+            true
+        } else {
+            false
+        }
+    }
+
+    #[inline]
     pub fn cursor_theme(&self) -> CursorTheme {
         self.cursor_theme
     }
@@ -1372,6 +1397,148 @@ impl FluxCompositor {
         }
     }
 
+    /// Render a smooth anti-aliased **Mica** translucent surface (subtle desktop wallpaper tinting
+    /// blended into a calm matte base with soft rounded corners and subtle luminous top edge).
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_mica_panel(
+        &mut self,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        radius: i32,
+        tint_rgb: u32,
+        border_rgb: u32,
+        opacity: u32,
+    ) {
+        if opacity == 0 || w <= 0 || h <= 0 {
+            return;
+        }
+        let r = DirtyRect::new(x, y, w, h).intersect(self.clip);
+        if r.is_empty() {
+            return;
+        }
+        let rad = radius.clamp(0, (w.min(h) / 2).max(0));
+        let is_light = self.theme_mode == ThemeMode::Light;
+        if !self.transparent_theme {
+            self.fill_rounded_rect_r(x, y, w, h, rad, tint_rgb, opacity);
+            self.stroke_rounded_rect_r(x, y, w, h, rad, border_rgb, opacity);
+            return;
+        }
+
+        // Calm Mica balance: ~81% clean surface + ~19% live pre-blurred wallpaper ambiance
+        let base_a = if is_light { 206u32 } else { 200u32 };
+        let eff_op = opacity;
+        for py in r.y0..r.y1 {
+            let row_off = (py * self.width) as usize;
+            let ly = py - y;
+            let in_corner_band = rad > 0 && (ly < rad || ly >= h - rad);
+            for px in r.x0..r.x1 {
+                let cov = if in_corner_band {
+                    let lx = px - x;
+                    if lx < rad || lx >= w - rad {
+                        Self::rrect_cov(lx, ly, w, h, rad)
+                    } else {
+                        255
+                    }
+                } else {
+                    255
+                };
+                if cov == 0 {
+                    continue;
+                }
+                let idx = row_off + px as usize;
+                let under = unsafe { *self.scene.ptr.add(idx) };
+                let blur = self.sample_frosted(px, py);
+                let mica = blend_rgb_fast(blur, tint_rgb, base_a);
+                let a = (eff_op * cov) >> 8;
+                let out = if a >= 255 { mica } else { blend_rgb_fast(under, mica, a) };
+                unsafe { *self.scene.ptr.add(idx) = out };
+            }
+        }
+        if w > 6 && h > 4 {
+            let top_a = ((if is_light { 165u32 } else { 52u32 }) * opacity) >> 8;
+            self.fill_rect_alpha(x + rad.max(2), y + 1, (w - rad.max(2) * 2).max(0), 1, 0xFFFFFF, top_a);
+        }
+        self.stroke_rounded_rect_r(x, y, w, h, rad, border_rgb, (215 * opacity) >> 8);
+    }
+
+    /// Render a smooth anti-aliased **Acrylic** translucent surface (rich frosted backdrop +
+    /// delicate micro-noise luminosity texture + luminous inner rim) for Taskbar, Start Menu, & Flyouts.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_acrylic_panel(
+        &mut self,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        radius: i32,
+        tint_rgb: u32,
+        border_rgb: u32,
+        opacity: u32,
+    ) {
+        if opacity == 0 || w <= 0 || h <= 0 {
+            return;
+        }
+        let r = DirtyRect::new(x, y, w, h).intersect(self.clip);
+        if r.is_empty() {
+            return;
+        }
+        let rad = radius.clamp(0, (w.min(h) / 2).max(0));
+        let is_light = self.theme_mode == ThemeMode::Light;
+        if !self.transparent_theme {
+            self.fill_rounded_rect_r(x, y, w, h, rad, tint_rgb, opacity);
+            self.stroke_rounded_rect_r(x, y, w, h, rad, border_rgb, opacity);
+            return;
+        }
+
+        // Rich Acrylic depth: ~66% calm tint + ~34% live blurred backdrop + delicate micro-grain
+        let tint_a = if is_light { 166u32 } else { 174u32 };
+        let eff_op = opacity;
+        for py in r.y0..r.y1 {
+            let row_off = (py * self.width) as usize;
+            let ly = py - y;
+            let in_corner_band = rad > 0 && (ly < rad || ly >= h - rad);
+            for px in r.x0..r.x1 {
+                let cov = if in_corner_band {
+                    let lx = px - x;
+                    if lx < rad || lx >= w - rad {
+                        Self::rrect_cov(lx, ly, w, h, rad)
+                    } else {
+                        255
+                    }
+                } else {
+                    255
+                };
+                if cov == 0 {
+                    continue;
+                }
+                let idx = row_off + px as usize;
+                let under = unsafe { *self.scene.ptr.add(idx) };
+                let blur = self.sample_frosted(px, py);
+                // Blend live underlying scene lightly into frosted blur for authentic layered Acrylic
+                let frosted = blend_rgb_fast(under, blur, 212);
+                let mut acrylic = blend_rgb_fast(frosted, tint_rgb, tint_a);
+                // Subtle deterministic micro-grain (1-bit luminosity shimmer, never noisy)
+                let grain = (((px.wrapping_mul(37)) ^ (py.wrapping_mul(17))) & 7) as u32;
+                if grain == 0 {
+                    acrylic = blend_rgb_fast(acrylic, 0xFFFFFF, if is_light { 12 } else { 8 });
+                } else if grain == 5 {
+                    acrylic = blend_rgb_fast(acrylic, 0x040812, if is_light { 7 } else { 10 });
+                }
+                let a = (eff_op * cov) >> 8;
+                let out = if a >= 255 { acrylic } else { blend_rgb_fast(under, acrylic, a) };
+                unsafe { *self.scene.ptr.add(idx) = out };
+            }
+        }
+        if w > 6 && h > 4 {
+            let rim_side = ((if is_light { 140u32 } else { 44u32 }) * opacity) >> 8;
+            let inner_r = (rad - 1).max(0);
+            self.stroke_rounded_rect_r(x + 1, y + 1, w - 2, h - 2, inner_r, 0xFFFFFF, rim_side);
+        }
+        self.stroke_rounded_rect_r(x, y, w, h, rad, border_rgb, (195 * opacity) >> 8);
+    }
+
     /// Render a pure transparent **Crystal Glass panel** (`ZirvGlass`) with smooth anti-aliased
     /// rounded corners (`radius`), O(1) frosted backdrop refraction, minor crisp white shine
     /// streaks, and a physical double-bevel crystal rim (zero milky white wash when `tint_alpha == 0`).
@@ -1392,11 +1559,15 @@ impl FluxCompositor {
         if opacity == 0 || w <= 0 || h <= 0 {
             return;
         }
+        if self.is_metro() {
+            self.draw_acrylic_panel(x, y, w, h, radius, tint_rgb, border_rgb, opacity);
+            return;
+        }
         let r = DirtyRect::new(x, y, w, h).intersect(self.clip);
         if r.is_empty() {
             return;
         }
-        let rad = if self.is_metro() { 0 } else { radius.clamp(0, (w.min(h) / 2).max(0)) };
+        let rad = radius.clamp(0, (w.min(h) / 2).max(0));
 
         if !self.is_transparent() {
             if rad == 0 {
@@ -1586,72 +1757,83 @@ impl FluxCompositor {
         }
         let pal = self.palette();
 
-        // Modern Metro theme: flat architectural edge-to-edge window with sharp 1px accent frame
-        // and flush minimalist caption controls (zero glass bezel or candy gloss).
+        // Modern Metro Mica/Acrylic theme: smooth anti-aliased rounded Mica window (r = 10)
+        // with soft floating elevation shadow, gentle frosted wallpaper tint, and flush modern captions.
         if self.is_metro() {
+            let win_r = if maximized { 0 } else { 10 };
             if !maximized {
-                let s1 = ((if pal.is_light { if focused { 24u32 } else { 12u32 } } else if focused { 48 } else { 24 }) * opacity) >> 8;
-                let s2 = ((if pal.is_light { if focused { 42u32 } else { 22u32 } } else if focused { 76 } else { 38 }) * opacity) >> 8;
-                self.fill_rect_alpha(x - 4, y + 4, w + 8, h + 6, 0x050810, s1);
-                self.fill_rect_alpha(x - 1, y + 2, w + 2, h + 2, 0x000000, s2);
+                let s1 = ((if pal.is_light { if focused { 18u32 } else { 10u32 } } else if focused { 36 } else { 20 }) * opacity) >> 8;
+                let s2 = ((if pal.is_light { if focused { 30u32 } else { 16u32 } } else if focused { 58 } else { 32 }) * opacity) >> 8;
+                let s3 = ((if pal.is_light { if focused { 44u32 } else { 24u32 } } else if focused { 84 } else { 44 }) * opacity) >> 8;
+                self.fill_rounded_rect_r(x - 8, y + 6, w + 16, h + 12, 16, 0x050A14, s1);
+                self.fill_rounded_rect_r(x - 4, y + 4, w + 8, h + 7, 13, 0x050A14, s2);
+                self.fill_rounded_rect_r(x - 1, y + 2, w + 2, h + 3, 11, 0x000000, s3);
             }
 
             let outer_border = if focused {
-                accent
+                blend_rgb_fast(pal.card_border, accent, if pal.is_light { 165 } else { 190 })
             } else if pal.is_light {
                 0xC4CBD6
             } else {
                 0x2B313F
             };
-            let tb_bg = if focused { pal.frame_focused } else { pal.frame_unfocused };
 
-            // Solid matte architectural window body + titlebar
-            self.fill_rect_alpha(x, y, w, titlebar_h, tb_bg, opacity);
-            self.fill_rect_alpha(
-                x,
-                y + titlebar_h,
-                w,
-                (h - titlebar_h).max(0),
-                pal.well_bg,
-                opacity,
+            // Full Mica translucent rounded window surface (calm ~81% surface + ~19% live blurred wallpaper)
+            self.draw_mica_panel(x, y, w, h, win_r, pal.well_bg, outer_border, opacity);
+
+            // Subtle translucent titlebar wash at top (rounded top edges clipped softly inside frame)
+            let tb_wash = if focused {
+                if pal.is_light { 0xFFFFFF } else { 0x1E2534 }
+            } else if pal.is_light {
+                0xE6E9EF
+            } else {
+                0x131720
+            };
+            self.fill_rounded_rect_r(
+                x + 1,
+                y + 1,
+                (w - 2).max(0),
+                titlebar_h - 1,
+                if win_r > 1 { win_r - 1 } else { 0 },
+                tb_wash,
+                ((if focused { 118u32 } else { 78u32 }) * opacity) >> 8,
             );
-
-            // Titlebar separator hairline
-            self.fill_rect_alpha(x + 1, y + titlebar_h - 1, (w - 2).max(0), 1, pal.divider, opacity);
-
-            // Signature Modern Metro 2px top accent bar on focused window
-            if focused {
-                self.fill_rect_alpha(x, y, w, 2, accent, opacity);
-            }
-            if hovered_title && !focused {
-                self.fill_rect_alpha(x, y, w, 2, accent, (140 * opacity) >> 8);
-            }
+            // Flatten bottom strip of titlebar wash so it meets the hairline cleanly
+            self.fill_rect_alpha(
+                x + 1,
+                y + titlebar_h - 8,
+                (w - 2).max(0),
+                7,
+                tb_wash,
+                ((if focused { 118u32 } else { 78u32 }) * opacity) >> 8,
+            );
+            self.fill_rect_alpha(x + 1, y + titlebar_h - 1, (w - 2).max(0), 1, pal.divider, (185 * opacity) >> 8);
 
             // Crisp icon + typography in titlebar
             self.draw_icon_18(icon, x + 12, y + 8, if focused { accent } else { pal.text_muted });
             let title_col = if focused { pal.text_primary } else { pal.text_muted };
             self.draw_ui_clipped(x + 36, y + 8, x + w - 124, title, title_col);
 
-            // Flush flat Modern Metro caption controls (exact same hit-boxes as Crystal Glass)
+            // Smooth rounded-pill Modern caption buttons (exact same hit rectangles as Crystal Glass)
             let pill_x = x + w - 114;
-            let btn_y = y + 2;
-            let bh = (titlebar_h - 3).max(22);
+            let btn_y = y + 4;
+            let bh = (titlebar_h - 8).max(22);
             let min_w = 31;
             let max_w = 31;
-            let close_w = 51.min((x + w - 1) - (pill_x + min_w + max_w + 2)).max(42);
-            let hov_neutral = if pal.is_light { 0xDFE4EC } else { 0x262C38 };
+            let close_w = 42;
+            let hov_neutral = if pal.is_light { 0x0F172A } else { 0xFFFFFF };
             let cap_fg = if focused { pal.text_primary } else { pal.text_muted };
 
             // Minimize
             if hovered_min {
-                self.fill_rect_alpha(pill_x, btn_y, min_w, bh, hov_neutral, opacity);
+                self.fill_rounded_rect_r(pill_x, btn_y, min_w, bh, 6, hov_neutral, ((if pal.is_light { 24u32 } else { 32u32 }) * opacity) >> 8);
             }
             self.draw_icon_12(IconId::Minimize, pill_x + 9, btn_y + (bh - 12) / 2, cap_fg);
 
             // Maximize / Restore
             let max_x = pill_x + min_w + 1;
             if hovered_max {
-                self.fill_rect_alpha(max_x, btn_y, max_w, bh, hov_neutral, opacity);
+                self.fill_rounded_rect_r(max_x, btn_y, max_w, bh, 6, hov_neutral, ((if pal.is_light { 24u32 } else { 32u32 }) * opacity) >> 8);
             }
             let gx = max_x + 10;
             let gy = btn_y + (bh - 10) / 2;
@@ -1666,10 +1848,10 @@ impl FluxCompositor {
                 self.stroke_rect_alpha(gx, gy, 10, 9, cap_fg, opacity);
             }
 
-            // Close (iconic flat Metro crimson on hover)
+            // Close (smooth rounded vivid crimson on hover)
             let close_x = max_x + max_w + 1;
             if hovered_close {
-                self.fill_rect_alpha(close_x, btn_y, close_w, bh, 0xE81123, opacity);
+                self.fill_rounded_rect_r(close_x, btn_y, close_w, bh, 6, 0xE81123, (238 * opacity) >> 8);
             }
             self.draw_icon_12(
                 IconId::Close,
@@ -1678,18 +1860,18 @@ impl FluxCompositor {
                 if hovered_close { 0xFFFFFF } else { cap_fg },
             );
 
-            // Crisp 1px architectural outer border
-            self.stroke_rect_alpha(x, y, w, h, outer_border, opacity);
+            // Re-stroke crisp AA outer rounded border cleanly
+            self.stroke_rounded_rect_r(x, y, w, h, win_r, outer_border, (220 * opacity) >> 8);
 
-            // Minimal bottom-right Metro corner resize dots
+            // Subtle smooth bottom-right resize grip dots
             if !maximized && w > 80 && h > 60 {
-                let rx = x + w - 6;
-                let ry = y + h - 6;
-                let gc = if pal.is_light { 0x9CA3AF } else { 0x4B5563 };
-                let ga = (175 * opacity) >> 8;
-                self.fill_rect_alpha(rx, ry, 2, 2, gc, ga);
-                self.fill_rect_alpha(rx - 4, ry, 2, 2, gc, ga);
-                self.fill_rect_alpha(rx, ry - 4, 2, 2, gc, ga);
+                let rx = x + w - 8;
+                let ry = y + h - 8;
+                let gc = if pal.is_light { 0x94A3B8 } else { 0x64748B };
+                let ga = (155 * opacity) >> 8;
+                self.fill_circle_aa(rx, ry, 1, gc, ga);
+                self.fill_circle_aa(rx - 4, ry, 1, gc, ga);
+                self.fill_circle_aa(rx, ry - 4, 1, gc, ga);
             }
             return;
         }
@@ -2028,17 +2210,29 @@ impl FluxCompositor {
         );
     }
 
-    /// Render a section card inside an application window (adapts automatically to Modern Metro vs Crystal Glass).
+    /// Render a section card inside an application window (adapts automatically to Modern Metro Mica vs Crystal Glass).
     pub fn draw_glass_card(&mut self, x: i32, y: i32, w: i32, h: i32, tint_rgb: u32, border_rgb: u32) {
         if !self.clip.intersects(x, y, w, h) {
             return;
         }
+        let is_light = self.theme_mode == ThemeMode::Light;
         if self.is_metro() {
-            self.fill_rect_alpha(x, y, w, h, tint_rgb, 255);
-            self.stroke_rect_alpha(x, y, w, h, border_rgb, 255);
+            let rad = 8;
+            if w > 8 && h > 8 {
+                self.fill_rounded_rect_r(x + 1, y + 2, w - 2, h, rad, 0x050A14, if is_light { 14 } else { 42 });
+            }
+            let a = if self.transparent_theme {
+                if is_light { 216u32 } else { 212u32 }
+            } else {
+                255
+            };
+            self.fill_rounded_rect_r(x, y, w, h, rad, tint_rgb, a);
+            if h >= 10 && w >= 16 {
+                self.fill_rect_alpha(x + rad, y + 1, (w - rad * 2).max(0), 1, 0xFFFFFF, if is_light { 170 } else { 34 });
+            }
+            self.stroke_rounded_rect_r(x, y, w, h, rad, border_rgb, if is_light { 190 } else { 195 });
             return;
         }
-        let is_light = self.theme_mode == ThemeMode::Light;
         let rad = 9;
         // Subtle 1px ambient elevation drop shadow below card
         if w > 8 && h > 8 {
@@ -2097,22 +2291,28 @@ impl FluxCompositor {
         let is_light = self.theme_mode == ThemeMode::Light;
         if self.is_metro() {
             if active {
-                self.fill_rect_alpha(x, y, w, h - 3, accent_rgb, if is_light { 18 } else { 32 });
-                self.fill_rect_alpha(x, y + h - 3, w, 3, accent_rgb, 255);
+                self.fill_rounded_rect_r(x, y + 1, w, h - 4, 6, accent_rgb, if is_light { 20 } else { 36 });
+                let ind_w = (w - 10).max(16).min(w);
+                let ind_x = x + (w - ind_w) / 2;
+                self.fill_rounded_rect_r(ind_x, y + h - 3, ind_w, 3, 2, accent_rgb, 255);
             } else if hovered {
-                self.fill_rect_alpha(
+                self.fill_rounded_rect_r(
                     x,
-                    y,
+                    y + 1,
                     w,
-                    h - 2,
+                    h - 3,
+                    6,
                     if is_light { 0x0F172A } else { 0xFFFFFF },
                     if is_light { 14 } else { 18 },
                 );
-                self.fill_rect_alpha(
-                    x,
+                let ind_w = (w - 18).max(12).min(w);
+                let ind_x = x + (w - ind_w) / 2;
+                self.fill_rounded_rect_r(
+                    ind_x,
                     y + h - 2,
-                    w,
+                    ind_w,
                     2,
+                    1,
                     if is_light { 0x64748B } else { 0x94A3B8 },
                     140,
                 );
@@ -2179,14 +2379,16 @@ impl FluxCompositor {
         let is_light = self.theme_mode == ThemeMode::Light;
         if self.is_metro() {
             if active {
-                self.fill_rect_alpha(x, y, w, h, accent_rgb, if is_light { 26 } else { 46 });
-                self.fill_rect_alpha(x, y, 4, h, accent_rgb, 255);
+                self.fill_rounded_rect_r(x, y, w, h, 7, accent_rgb, if is_light { 26 } else { 48 });
+                let ph = (h - 10).max(12);
+                self.fill_rounded_rect_r(x + 2, y + (h - ph) / 2, 3, ph, 2, accent_rgb, 255);
             } else if hovered {
-                self.fill_rect_alpha(
+                self.fill_rounded_rect_r(
                     x,
                     y,
                     w,
                     h,
+                    7,
                     if is_light { 0x0F172A } else { 0xFFFFFF },
                     if is_light { 14 } else { 18 },
                 );
@@ -2240,66 +2442,81 @@ impl FluxCompositor {
         }
         let is_light = self.theme_mode == ThemeMode::Light;
         if self.is_metro() {
+            let rad = 6;
             match style {
                 0 => {
-                    // Solid flat Modern Metro Primary / Positive CTA block
+                    // Primary / Positive CTA: smooth AA rounded button with clean elevation edge
+                    self.fill_rounded_rect_r(x, y + 1, w, h, rad, 0x050A14, if is_light { 34 } else { 72 });
                     let fill = if hovered {
                         blend_rgb_fast(accent_rgb, 0xFFFFFF, 22)
                     } else {
                         accent_rgb
                     };
-                    self.fill_rect_alpha(x, y, w, h, fill, 255);
-                    if hovered {
-                        let rim = blend_rgb_fast(accent_rgb, 0x000000, 48);
-                        self.stroke_rect_alpha(x, y, w, h, rim, 255);
+                    self.fill_rounded_rect_r(x, y, w, h, rad, fill, 250);
+                    if h >= 10 && w >= 14 {
+                        self.fill_rect_alpha(x + rad, y + 1, (w - rad * 2).max(0), 1, 0xFFFFFF, 88);
                     }
+                    let rim = blend_rgb_fast(accent_rgb, 0x050A14, 42);
+                    self.stroke_rounded_rect_r(x, y, w, h, rad, rim, 215);
                 }
                 2 => {
-                    // Flat subtle Metro button
+                    // Subtle / Ghost modern rounded button
                     let fill = if hovered {
-                        if is_light { 0xE2E6EE } else { 0x262C38 }
+                        if is_light { 0xFFFFFF } else { 0x262E3D }
                     } else if is_light {
-                        0xF8F9FB
+                        0xFFFFFF
                     } else {
-                        0x181C24
+                        0x1A202C
                     };
-                    self.fill_rect_alpha(x, y, w, h, fill, 255);
+                    let a = if hovered { 215 } else if is_light { 130 } else { 125 };
+                    self.fill_rounded_rect_r(x, y, w, h, rad, fill, a);
                     let border = if hovered {
                         accent_rgb
                     } else if is_light {
-                        0xCBD2DC
+                        0xCBD5E1
                     } else {
-                        0x303645
+                        0x334155
                     };
-                    self.stroke_rect_alpha(x, y, w, h, border, 255);
+                    self.stroke_rounded_rect_r(x, y, w, h, rad, border, if hovered { 215 } else { 165 });
                 }
                 3 => {
-                    // Flat Metro Danger button
+                    // Danger modern rounded button
                     if hovered {
-                        self.fill_rect_alpha(x, y, w, h, accent_rgb, 255);
+                        self.fill_rounded_rect_r(x, y + 1, w, h, rad, 0x050A14, 42);
+                        self.fill_rounded_rect_r(x, y, w, h, rad, accent_rgb, 245);
+                        self.stroke_rounded_rect_r(x, y, w, h, rad, blend_rgb_fast(accent_rgb, 0x000000, 48), 220);
                     } else {
-                        self.fill_rect_alpha(x, y, w, h, accent_rgb, if is_light { 22 } else { 40 });
-                        self.stroke_rect_alpha(x, y, w, h, accent_rgb, 255);
+                        self.fill_rounded_rect_r(x, y, w, h, rad, accent_rgb, if is_light { 24 } else { 44 });
+                        self.stroke_rounded_rect_r(x, y, w, h, rad, accent_rgb, 200);
                     }
                 }
                 _ => {
-                    // Crisp architectural Secondary Metro button (clean flat surface + bold hover frame)
+                    // Elevated Secondary Mica/Fluent rounded button
+                    self.fill_rounded_rect_r(x, y + 1, w, h, rad, 0x050A14, if is_light { 24 } else { 64 });
                     let fill = if hovered {
-                        if is_light { 0xDCE1EA } else { 0x2B3240 }
+                        if is_light { 0xFFFFFF } else { 0x2B3344 }
                     } else if is_light {
-                        0xE8EBF1
+                        0xFFFFFF
                     } else {
                         base_rgb
                     };
-                    self.fill_rect_alpha(x, y, w, h, fill, 255);
+                    let a = if self.transparent_theme {
+                        if hovered { 238 } else if is_light { 218 } else { 212 }
+                    } else {
+                        255
+                    };
+                    self.fill_rounded_rect_r(x, y, w, h, rad, fill, a);
+                    if h >= 10 && w >= 14 {
+                        self.fill_rect_alpha(x + rad, y + 1, (w - rad * 2).max(0), 1, 0xFFFFFF, if is_light { 195 } else { 42 });
+                    }
                     let border = if hovered {
                         accent_rgb
                     } else if is_light {
-                        0x9CA3AF
+                        0xB8C2D0
                     } else {
-                        0x3E4658
+                        0x3E485B
                     };
-                    self.stroke_rect_alpha(x, y, w, h, border, 255);
+                    self.stroke_rounded_rect_r(x, y, w, h, rad, border, if hovered { 225 } else { 190 });
                 }
             }
             return;
@@ -2419,37 +2636,33 @@ impl FluxCompositor {
         }
         let is_light = self.theme_mode == ThemeMode::Light;
         if self.is_metro() {
+            let rad = h / 2;
             let track_fill = if enabled {
                 if hovered { blend_rgb_fast(accent_rgb, 0xFFFFFF, 22) } else { accent_rgb }
-            } else if is_light {
-                0xFFFFFF
-            } else {
-                0x14171F
-            };
-            let track_border = if enabled {
-                accent_rgb
             } else if hovered {
-                if is_light { 0x334155 } else { 0x94A3B8 }
+                if is_light { 0xB8C4D4 } else { 0x3D4658 }
             } else if is_light {
-                0x64748B
-            } else {
-                0x64748B
-            };
-            self.fill_rect_alpha(x, y, w, h, track_fill, 255);
-            self.stroke_rect_alpha(x, y, w, h, track_border, 255);
-            self.stroke_rect_alpha(x + 1, y + 1, w - 2, h - 2, track_border, if enabled { 0 } else { 255 });
-            let thumb_w = (h - 8).max(8);
-            let thumb_h = (h - 8).max(8);
-            let tx = if enabled { x + w - thumb_w - 4 } else { x + 4 };
-            let ty = y + (h - thumb_h) / 2;
-            let thumb_col = if enabled {
-                0xFFFFFF
-            } else if is_light {
-                0x334155
-            } else {
                 0xCBD5E1
+            } else {
+                0x2B3242
             };
-            self.fill_rect_alpha(tx, ty, thumb_w, thumb_h, thumb_col, 255);
+            let track_a = if enabled { 248 } else if self.transparent_theme { 205 } else { 255 };
+            self.fill_rounded_rect_r(x, y, w, h, rad, track_fill, track_a);
+            let track_border = if enabled {
+                blend_rgb_fast(accent_rgb, 0x050A14, 34)
+            } else if hovered {
+                accent_rgb
+            } else if is_light {
+                0x94A3B8
+            } else {
+                0x475569
+            };
+            self.stroke_rounded_rect_r(x, y, w, h, rad, track_border, 210);
+            let thumb_r = (h / 2 - 3).max(5);
+            let cx = if enabled { x + w - rad } else { x + rad };
+            let cy = y + h / 2;
+            self.fill_circle_aa(cx, cy + 1, thumb_r, 0x050A14, 52);
+            self.fill_circle_aa(cx, cy, thumb_r, 0xFFFFFF, 255);
             return;
         }
         let rad = h / 2;
@@ -2498,28 +2711,35 @@ impl FluxCompositor {
         }
         let is_light = self.theme_mode == ThemeMode::Light;
         if self.is_metro() {
+            let rad = 7;
             if selected {
-                self.fill_rect_alpha(x, y, w, h, accent_rgb, if is_light { 24 } else { 48 });
-                self.stroke_rect_alpha(x, y, w, h, accent_rgb, 255);
-                // Signature Modern Metro 4px left vertical accent block
-                self.fill_rect_alpha(x, y, 4, h, accent_rgb, 255);
+                self.fill_rounded_rect_r(x, y, w, h, rad, accent_rgb, if is_light { 26 } else { 52 });
+                self.stroke_rounded_rect_r(x, y, w, h, rad, accent_rgb, 240);
+                // Smooth rounded left accent bar inside selector
+                let bar_h = (h - 10).max(8);
+                self.fill_rounded_rect_r(x + 3, y + (h - bar_h) / 2, 3, bar_h, 2, accent_rgb, 255);
             } else {
                 let fill = if hovered {
-                    if is_light { 0xE6E9EF } else { 0x242A36 }
+                    if is_light { 0xFFFFFF } else { 0x262E3F }
                 } else if is_light {
                     0xFFFFFF
                 } else {
-                    0x181C24
+                    0x191F2C
                 };
-                self.fill_rect_alpha(x, y, w, h, fill, 255);
+                let a = if self.transparent_theme {
+                    if hovered { 228 } else if is_light { 188 } else { 182 }
+                } else {
+                    255
+                };
+                self.fill_rounded_rect_r(x, y, w, h, rad, fill, a);
                 let border = if hovered {
                     accent_rgb
                 } else if is_light {
-                    0xCBD2DC
+                    0xCBD5E1
                 } else {
-                    0x303645
+                    0x334155
                 };
-                self.stroke_rect_alpha(x, y, w, h, border, 255);
+                self.stroke_rounded_rect_r(x, y, w, h, rad, border, if hovered { 215 } else { 175 });
             }
             return;
         }
@@ -2567,20 +2787,22 @@ impl FluxCompositor {
         }
         let is_light = self.theme_mode == ThemeMode::Light;
         if self.is_metro() {
-            let fill = if is_light { 0xFFFFFF } else { 0x101319 };
-            self.fill_rect_alpha(x, y, w, h, fill, 255);
+            let rad = 6;
+            let fill = if is_light { 0xFFFFFF } else { 0x101521 };
+            let a = if self.transparent_theme { if is_light { 236 } else { 228 } } else { 255 };
+            self.fill_rounded_rect_r(x, y, w, h, rad, fill, a);
             if focused {
-                self.stroke_rect_alpha(x, y, w, h, accent_rgb, 255);
-                self.fill_rect_alpha(x, y + h - 2, w, 2, accent_rgb, 255);
+                self.stroke_rounded_rect_r(x, y, w, h, rad, accent_rgb, 245);
+                self.fill_rounded_rect_r(x + 4, y + h - 2, (w - 8).max(4), 2, 1, accent_rgb, 255);
             } else {
                 let rim = if hovered {
-                    if is_light { 0x64748B } else { 0x64748B }
+                    0x64748B
                 } else if is_light {
-                    0xB8C0CC
+                    0xB8C2D0
                 } else {
-                    0x363D4D
+                    0x384152
                 };
-                self.stroke_rect_alpha(x, y, w, h, rim, 255);
+                self.stroke_rounded_rect_r(x, y, w, h, rad, rim, 210);
             }
             return;
         }
@@ -2618,17 +2840,13 @@ impl FluxCompositor {
             return;
         }
         let pal = self.palette();
-        let rad = if self.is_metro() { 0 } else { 6 };
-        if self.is_transparent() {
+        let rad = 6;
+        if self.transparent_theme {
             let bg = if pal.is_light { 0xE2E8F0 } else { 0x0B1220 };
-            self.fill_rounded_rect_r(x, y, w, h, rad, bg, if pal.is_light { 145 } else { 178 });
+            self.fill_rounded_rect_r(x, y, w, h, rad, bg, if pal.is_light { 155 } else { 182 });
         } else {
             let bg = if pal.is_light { 0xF3F4F6 } else { 0x0E1015 };
-            if rad == 0 {
-                self.fill_rect_alpha(x, y, w, h, bg, 255);
-            } else {
-                self.fill_rounded_rect_r(x, y, w, h, rad, bg, 255);
-            }
+            self.fill_rounded_rect_r(x, y, w, h, rad, bg, 255);
         }
         for q in 1..4 {
             let gy = y + (h * q) / 4;
@@ -2856,13 +3074,20 @@ impl FluxCompositor {
         self.stroke_rounded_rect_r(x, y, w, h, rad, border, if active || hovered { 215 } else { 145 });
     }
 
-    /// Render the bottom desktop taskbar — adapts automatically between crisp flat architectural
+    /// Render the bottom desktop taskbar — adapts automatically between frosted Acrylic
     /// Modern Metro bar and translucent specular Crystal Glass taskbar.
     pub fn draw_glass_taskbar(&mut self, y: i32, h: i32) {
         let pal = self.palette();
         if self.is_metro() {
-            self.fill_rect_alpha(0, y, self.width, h, pal.taskbar_tint, 255);
-            self.fill_rect_alpha(0, y, self.width, 1, pal.divider, 255);
+            self.draw_acrylic_panel(0, y, self.width, h, 0, pal.taskbar_tint, pal.divider, 255);
+            self.fill_rect_alpha(
+                0,
+                y + 1,
+                self.width,
+                1,
+                0xFFFFFF,
+                if pal.is_light { 130 } else { 36 },
+            );
             return;
         }
         let outer = if pal.is_light { 0x1E293B } else { 0x060A14 };
@@ -2878,20 +3103,20 @@ impl FluxCompositor {
         }
     }
 
-    /// Render a progress bar — adapts automatically between crisp sharp Modern Metro bar
-    /// and translucent rounded Crystal Glass progress meter.
+    /// Render a smooth AA rounded progress bar — adapts automatically to Modern Metro Mica
+    /// and translucent Crystal Glass themes.
     pub fn draw_progress_bar(&mut self, x: i32, y: i32, w: i32, h: i32, pct: u32, fill_rgb: u32) {
         let pal = self.palette();
+        let rad = (h / 2).clamp(2, 6);
         if self.is_metro() {
-            let track = if pal.is_light { 0xDCE1EA } else { 0x222733 };
-            self.fill_rect_alpha(x, y, w, h, track, 255);
+            let track = if pal.is_light { 0xD8E0EC } else { 0x252C3D };
+            self.fill_rounded_rect_r(x, y, w, h, rad, track, if self.transparent_theme { 205 } else { 255 });
             let fw = ((w as u64) * (pct.min(100) as u64) / 100) as i32;
             if fw > 0 {
-                self.fill_rect_alpha(x, y, fw, h, fill_rgb, 255);
+                self.fill_rounded_rect_r(x, y, fw.max(rad * 2).min(w), h, rad, fill_rgb, 248);
             }
             return;
         }
-        let rad = (h / 2).clamp(2, 5);
         if self.is_transparent() {
             self.fill_rounded_rect_r(x, y, w, h, rad, 0x050A14, if pal.is_light { 46 } else { 105 });
             self.fill_rect_alpha(x + rad, y + 1, (w - rad * 2).max(0), 1, 0xFFFFFF, 48);
@@ -2908,6 +3133,144 @@ impl FluxCompositor {
                 self.fill_rect_alpha(x + rad, y + 1, (fw - rad * 2).max(1), (h / 2 - 1).max(1), 0xFFFFFF, 62);
             }
         }
+    }
+
+    /// Render a smooth, tactile, anti-aliased horizontal slider (`pct` in `0..=100`) with
+    /// elevated circular thumb, soft shadow, and vibrant accent fill — works seamlessly in both
+    /// Modern Metro Mica and Crystal Glass themes.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_slider(
+        &mut self,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        pct: u32,
+        accent_rgb: u32,
+        hovered: bool,
+    ) {
+        if w < 24 || h < 12 || !self.clip.intersects(x - 10, y - 4, w + 20, h + 8) {
+            return;
+        }
+        let pal = self.palette();
+        let pct_c = pct.min(100);
+        let track_h = 6i32;
+        let track_r = 3i32;
+        let track_y = y + (h - track_h) / 2;
+        let pad_x = 8i32;
+        let usable_w = (w - pad_x * 2).max(8);
+        let tx0 = x + pad_x;
+
+        // Track background
+        let track_bg = if pal.is_light { 0xCBD5E1 } else { 0x2B3447 };
+        self.fill_rounded_rect_r(
+            tx0,
+            track_y,
+            usable_w,
+            track_h,
+            track_r,
+            track_bg,
+            if self.transparent_theme { 205 } else { 255 },
+        );
+        self.stroke_rounded_rect_r(
+            tx0,
+            track_y,
+            usable_w,
+            track_h,
+            track_r,
+            if pal.is_light { 0x94A3B8 } else { 0x475569 },
+            140,
+        );
+
+        // Filled active track
+        let thumb_cx = tx0 + ((usable_w as u64 * pct_c as u64) / 100) as i32;
+        let fill_w = (thumb_cx - tx0).max(0);
+        if fill_w > 0 {
+            let fill_col = if hovered {
+                blend_rgb_fast(accent_rgb, 0xFFFFFF, 20)
+            } else {
+                accent_rgb
+            };
+            self.fill_rounded_rect_r(
+                tx0,
+                track_y,
+                fill_w.max(track_r * 2).min(usable_w),
+                track_h,
+                track_r,
+                fill_col,
+                250,
+            );
+        }
+
+        // Elevated AA circular thumb
+        let cy = y + h / 2;
+        let thumb_r = if hovered { 9 } else { 8 };
+        if hovered {
+            self.fill_circle_aa(thumb_cx, cy, thumb_r + 4, accent_rgb, 46);
+        }
+        self.fill_circle_aa(thumb_cx, cy + 1, thumb_r, 0x050A14, 68);
+        self.fill_circle_aa(
+            thumb_cx,
+            cy,
+            thumb_r,
+            if pal.is_light { 0xFFFFFF } else { 0xF1F5F9 },
+            255,
+        );
+        let inner_r = if hovered { 5 } else { 4 };
+        self.fill_circle_aa(thumb_cx, cy, inner_r, accent_rgb, 255);
+    }
+
+    /// Render a sleek, proportional anti-aliased vertical scrollbar whenever `total > visible`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_scrollbar(
+        &mut self,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        offset: usize,
+        visible: usize,
+        total: usize,
+        accent_rgb: u32,
+        hovered: bool,
+    ) {
+        if w < 6 || h < 24 || total <= visible || visible == 0 || !self.clip.intersects(x, y, w, h) {
+            return;
+        }
+        let pal = self.palette();
+        let rad = (w / 2).clamp(2, 6);
+        // Subtle pill track
+        let track_col = if pal.is_light { 0xCBD5E1 } else { 0x1E2636 };
+        self.fill_rounded_rect_r(
+            x,
+            y,
+            w,
+            h,
+            rad,
+            track_col,
+            if hovered { 125 } else { 78 },
+        );
+
+        let pad = 2i32;
+        let inner_h = (h - pad * 2).max(16);
+        let thumb_h = (((inner_h as u64) * (visible as u64)) / (total as u64)) as i32;
+        let thumb_h = thumb_h.clamp(22, inner_h);
+        let max_off = total.saturating_sub(visible).max(1);
+        let clamped_off = offset.min(max_off);
+        let travel = (inner_h - thumb_h).max(0);
+        let thumb_y = y + pad + (((travel as u64) * (clamped_off as u64)) / (max_off as u64)) as i32;
+
+        let thumb_col = if hovered {
+            accent_rgb
+        } else if pal.is_light {
+            0x64748B
+        } else {
+            0x94A3B8
+        };
+        let thumb_a = if hovered { 235 } else { 178 };
+        let tw = (w - 2).max(4);
+        let tr = (tw / 2).clamp(2, 5);
+        self.fill_rounded_rect_r(x + 1, thumb_y, tw, thumb_h, tr, thumb_col, thumb_a);
     }
 
     // =========================================================================
@@ -3023,6 +3386,7 @@ impl FluxCompositor {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn draw_font_text_styled(
         &mut self,
         atlas: &FontAtlas<'_>,
@@ -3032,48 +3396,62 @@ impl FluxCompositor {
         text: &str,
         rgb: u32,
         compact: bool,
-        large: bool,
+        scale_pct: u16,
     ) {
-        if !large && !compact {
+        let scale_num = (scale_pct.clamp(100, 155)) as i32;
+        let scale_den = 100i32;
+        if scale_num == 100 && !compact {
             self.draw_font_text(atlas, x, y, max_x, text, rgb);
             return;
         }
-        let scale_num = if large { 5i32 } else { 4i32 };
-        let scale_den = 4i32;
-        let out_ch = (atlas.cell_h as i32 * scale_num) / scale_den;
-        let out_cw = (atlas.cell_w as i32 * scale_num) / scale_den;
+        let out_ch = (atlas.cell_h as i32 * scale_num + scale_den / 2) / scale_den;
+        let out_cw = (atlas.cell_w as i32 * scale_num + scale_den / 2) / scale_den;
         if y + out_ch <= self.clip.y0 || y >= self.clip.y1 || x >= self.clip.x1 || text.is_empty() {
             return;
         }
 
-        // Preserve transparent glass adaptive contrast
+        // Preserve transparent Mica/Glass adaptive contrast + subtle shadow on dark translucent surfaces
         let mut eff_rgb = rgb;
+        let mut drop_shadow = false;
         if self.transparent_theme {
             let tw = (atlas.measure_str(text) * scale_num / scale_den).min(max_x - x).max(1);
             let bg_luma = self.sample_scene_luma(x, y, tw, out_ch);
             let fg_luma = Self::rgb_luma(rgb);
+            let r = (rgb >> 16) & 0xFF;
+            let g = (rgb >> 8) & 0xFF;
+            let b = rgb & 0xFF;
+            let sat = r.max(g).max(b) - r.min(g).min(b);
             if fg_luma.abs_diff(bg_luma) < 120 {
-                eff_rgb = if bg_luma < 146 { 0xF8FAFC } else { 0x09111F };
+                if bg_luma < 146 {
+                    eff_rgb = if sat < 34 { 0xF8FAFC } else { blend_rgb_fast(rgb, 0xFFFFFF, 140) };
+                    drop_shadow = true;
+                } else {
+                    eff_rgb = if sat < 34 { 0x09111F } else { blend_rgb_fast(rgb, 0x09111F, 125) };
+                }
+            } else if fg_luma >= 195 && (42..=178).contains(&bg_luma) {
+                drop_shadow = true;
             }
         }
 
         let cw = atlas.cell_w;
         let ch = atlas.cell_h;
+        let y_shift = if scale_num > 100 { -((out_ch - ch as i32) / 2) } else { 0 };
         let mut cx = x;
         for b in text.bytes() {
             let raw_adv = atlas.advance(b);
-            let adv = if compact {
+            let adv = if compact && scale_num == 100 {
                 (raw_adv - if raw_adv > 6 { 1 } else { 0 }).max(3)
             } else {
-                (raw_adv * scale_num + scale_den / 2) / scale_den
+                let a = (raw_adv * scale_num + scale_den / 2) / scale_den;
+                if compact { (a - if a > 6 { 1 } else { 0 }).max(3) } else { a }
             };
             if cx + adv > max_x {
                 break;
             }
             if cx + out_cw > self.clip.x0 && cx < self.clip.x1 {
                 if let Some(alpha_map) = atlas.glyph_alpha(b) {
-                    if !large {
-                        // SharpCompact: gamma-sharpened anti-aliased rendering
+                    if scale_num == 100 {
+                        // SharpCompact at 100%: gamma-sharpened anti-aliased rendering
                         for gy in 0..ch {
                             let py = y + gy as i32;
                             if py < self.clip.y0 || py >= self.clip.y1 {
@@ -3094,9 +3472,9 @@ impl FluxCompositor {
                             }
                         }
                     } else {
-                        // LargeReadable: smooth 4-tap bilinear upscaled anti-aliased glyph
+                        // Smooth 4-tap bilinear upscaled anti-aliased glyph (115%..150% UI scaling)
                         for dy in 0..out_ch {
-                            let py = y + dy - 1;
+                            let py = y + dy + y_shift;
                             if py < self.clip.y0 || py >= self.clip.y1 {
                                 continue;
                             }
@@ -3120,8 +3498,15 @@ impl FluxCompositor {
                                 let a11 = alpha_map[sy1 * cw + sx1] as u32;
                                 let top = a00 + (((a10 as i32 - a00 as i32) * fx as i32) >> 8) as u32;
                                 let bot = a01 + (((a11 as i32 - a01 as i32) * fx as i32) >> 8) as u32;
-                                let a = (top + (((bot as i32 - top as i32) * fy as i32) >> 8) as u32).min(255);
-                                if a > 4 {
+                                let raw_a = (top + (((bot as i32 - top as i32) * fy as i32) >> 8) as u32).min(255);
+                                // Subtle AA contrast lift eliminates bilinear haze while staying silky smooth
+                                let a = if raw_a > 12 { (raw_a + (raw_a >> 4)).min(255) } else { 0 };
+                                if a > 0 {
+                                    if drop_shadow && px + 1 < self.clip.x1 && py + 1 < self.clip.y1 {
+                                        let sbg = self.scene.get_pixel_unchecked(px + 1, py + 1);
+                                        let sa = (a * 120) >> 8;
+                                        self.scene.put_pixel_unchecked(px + 1, py + 1, blend_rgb_fast(sbg, 0x040812, sa));
+                                    }
                                     let bg = self.scene.get_pixel_unchecked(px, py);
                                     self.scene.put_pixel_unchecked(px, py, blend_rgb_fast(bg, eff_rgb, a));
                                 }
@@ -3134,28 +3519,69 @@ impl FluxCompositor {
         }
     }
 
+    #[inline]
+    pub fn effective_ui_scale_pct(&self) -> u16 {
+        let base = self.style.ui_scale_pct.clamp(100, 140);
+        match self.font_style {
+            FontStyle::LargeReadable => (base + 15).min(150),
+            _ => base,
+        }
+    }
+
+    /// Measure UI text width in pixels honoring both active `FontStyle` and `ui_scale_pct`.
+    pub fn measure_ui(&self, text: &str) -> i32 {
+        let scale = self.effective_ui_scale_pct() as i32;
+        let base = match self.font_style {
+            FontStyle::MonoCode => font_mono_14().measure_str(text),
+            FontStyle::SharpCompact => {
+                let f = font_ui_15();
+                let mut w = 0i32;
+                for b in text.bytes() {
+                    let a = f.advance(b);
+                    w += (a - if a > 6 { 1 } else { 0 }).max(3);
+                }
+                w
+            }
+            _ => font_ui_15().measure_str(text),
+        };
+        (base * scale + 50) / 100
+    }
+
+    /// Effective UI text line height in pixels honoring `ui_scale_pct`.
+    pub fn ui_line_h(&self) -> i32 {
+        (16 * self.effective_ui_scale_pct() as i32 + 50) / 100
+    }
+
     pub fn draw_ui(&mut self, x: i32, y: i32, text: &str, rgb: u32) {
         self.draw_ui_clipped(x, y, self.width, text, rgb);
     }
 
+    /// Draw native 100%-scale crisp UI text (for fixed-geometry taskbar tray & icon labels
+    /// that must remain strictly aligned even at 125%-140% global UI scaling).
+    pub fn draw_ui_fixed(&mut self, x: i32, y: i32, max_x: i32, text: &str, rgb: u32) {
+        let f = font_ui_15();
+        self.draw_font_text(&f, x, y, max_x.min(self.width), text, rgb);
+    }
+
     pub fn draw_ui_clipped(&mut self, x: i32, y: i32, max_x: i32, text: &str, rgb: u32) {
         let lim = max_x.min(self.width);
+        let scale = self.effective_ui_scale_pct();
         match self.font_style {
             FontStyle::UiSans => {
                 let f = font_ui_15();
-                self.draw_font_text(&f, x, y, lim, text, rgb);
+                self.draw_font_text_styled(&f, x, y, lim, text, rgb, false, scale);
             }
             FontStyle::MonoCode => {
                 let f = font_mono_14();
-                self.draw_font_text(&f, x, y + 1, lim, text, rgb);
+                self.draw_font_text_styled(&f, x, y + 1, lim, text, rgb, false, scale);
             }
             FontStyle::SharpCompact => {
                 let f = font_ui_15();
-                self.draw_font_text_styled(&f, x, y, lim, text, rgb, true, false);
+                self.draw_font_text_styled(&f, x, y, lim, text, rgb, true, scale);
             }
             FontStyle::LargeReadable => {
                 let f = font_ui_15();
-                self.draw_font_text_styled(&f, x, y, lim, text, rgb, false, true);
+                self.draw_font_text_styled(&f, x, y, lim, text, rgb, false, scale);
             }
         }
     }
