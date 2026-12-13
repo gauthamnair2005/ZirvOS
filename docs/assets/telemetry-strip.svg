@@ -56,8 +56,8 @@
 
   <!-- Proportional Binary Footprint Bar -->
   <g clip-path="url(#barClip)">
-    <rect x="40.0" y="136" width="511.9" height="14" fill="#1D4ED8"/>
-    <rect x="551.9" y="136" width="409.9" height="14" fill="#334155"/>
+    <rect x="40.0" y="136" width="511.8" height="14" fill="#1D4ED8"/>
+    <rect x="551.8" y="136" width="409.9" height="14" fill="#334155"/>
     <rect x="961.8" y="136" width="104.0" height="14" fill="#047857"/>
     <rect x="1065.7" y="136" width="10.3" height="14" fill="#0F766E"/>
     <rect x="1076.0" y="136" width="8.0" height="14" fill="#B45309"/>
@@ -66,10 +66,10 @@
   <!-- Legend -->
   <g transform="translate(40, 174)">
     <rect x="0" y="-9" width="10" height="10" rx="2" fill="#1D4ED8"/>
-    <text x="16" y="0" class="leg">ZIRVUI.ELF 1,467.1 KiB</text>
+    <text x="16" y="0" class="leg">ZIRVUI.ELF 1467.2 KiB</text>
 
     <rect x="216" y="-9" width="10" height="10" rx="2" fill="#334155"/>
-    <text x="232" y="0" class="leg">ZIRVIUM.ELF 1,174.9 KiB</text>
+    <text x="232" y="0" class="leg">ZIRVIUM.ELF 1175.0 KiB</text>
 
     <rect x="444" y="-9" width="10" height="10" rx="2" fill="#047857"/>
     <text x="460" y="0" class="leg">ZIRVSHELL.ELF 298.0 KiB</text>
