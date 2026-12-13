@@ -528,6 +528,17 @@ impl ToastPopup {
         self.active && self.progress > 0
     }
 
+    /// True ONLY during the brief slide-in (`0..170ms`) and fade-out (`2050..2270ms`)
+    /// motion phases — false during the static hold so cursor & FPS stay 100% full speed!
+    #[inline]
+    fn is_animating(&self, now: u64) -> bool {
+        if !self.active {
+            return false;
+        }
+        let elapsed = now.saturating_sub(self.start_ns);
+        elapsed < 170_000_000 || elapsed >= 2_050_000_000
+    }
+
     fn tick(&mut self, now: u64) -> bool {
         if !self.active {
             return false;
@@ -549,7 +560,7 @@ impl ToastPopup {
             self.active = false;
             return true;
         }
-        self.progress != prev || elapsed < IN_NS || elapsed >= HOLD_END_NS
+        self.progress != prev
     }
 }
 
@@ -2002,7 +2013,7 @@ impl Desktop {
             AppEffect::Toast(msg, tone) => {
                 let col = self.tone_color(tone);
                 self.show_toast(msg, col);
-                self.toast_rect(sw, sh).expand(26)
+                self.toast_dirty_rect(sw, sh)
             }
         }
     }
@@ -2054,14 +2065,23 @@ impl Desktop {
     }
 
     fn toast_rect(&self, sw: i32, sh: i32) -> DirtyRect {
-        DirtyRect::new(sw - TOAST_W - 14, sh - TASKBAR_H - TOAST_H - 12, TOAST_W, TOAST_H)
+        DirtyRect::new(sw - TOAST_W - 14, sh - TASKBAR_H - TOAST_H - 14, TOAST_W, TOAST_H)
     }
 
-    fn has_active_animations(&self) -> bool {
+    /// Tight damage rectangle for toast slide-in/out strictly clamped above the Taskbar
+    /// so toast animations NEVER force full-width taskbar recompositing!
+    fn toast_dirty_rect(&self, sw: i32, sh: i32) -> DirtyRect {
+        let tr = self.toast_rect(sw, sh);
+        let y0 = (tr.y0 - 8).max(0);
+        let y1 = (sh - TASKBAR_H).max(y0);
+        DirtyRect::new((tr.x0 - 10).max(0), y0, tr.width() + 20, y1 - y0)
+    }
+
+    fn has_active_animations(&self, now: u64) -> bool {
         self.start_anim.active
             || self.audio_anim.active
             || self.ctx_anim.active
-            || self.toast.active
+            || self.toast.is_animating(now)
             || self.win_anim.iter().any(|a| a.is_active())
     }
 
@@ -2077,7 +2097,7 @@ impl Desktop {
             d = d.union(self.ctx_menu.rect().expand(12));
         }
         if self.toast.tick(now) {
-            d = d.union(self.toast_rect(sw, sh).expand(26));
+            d = d.union(self.toast_dirty_rect(sw, sh));
         }
         for i in 0..NUM_APPS {
             if self.win_anim[i].tick(now) {
@@ -4528,13 +4548,18 @@ impl Desktop {
             || self.start_anim.is_visible()
             || self.audio_anim.is_visible()
             || self.ctx_anim.is_visible()
-            || self.toast.is_visible()
-            || self.has_active_animations()
+            || self.win_anim.iter().any(|a| a.is_active())
             || self.z_order[NUM_APPS - 1] != 7
         {
             return false;
         }
         let win = &self.windows[7];
+        if self.toast.is_visible() {
+            let td = self.toast_dirty_rect(comp.width, comp.height);
+            if td.intersects(win.x, win.y, win.w, win.h) {
+                return false;
+            }
+        }
         let bx = win.x + 14;
         let by = win.y + TITLEBAR_H + 10;
         let bw = win.w - 28;
@@ -5569,9 +5594,9 @@ impl Desktop {
             return;
         }
         let base = self.toast_rect(sw, sh);
-        let y_off = (((255 - p) * 20) / 255) as i32;
+        let y_off = (((255 - p) * 10) / 255) as i32;
         let tr = DirtyRect::new(base.x0, base.y0 + y_off, base.width(), base.height());
-        if !clip.intersects(tr.x0 - 8, tr.y0 - 8, tr.width() + 16, tr.height() + 16) {
+        if !clip.intersects(tr.x0 - 8, tr.y0 - 8, tr.width() + 16, tr.height() + 14) {
             return;
         }
         let sa = ((if pal.is_light { 30u32 } else { 76u32 }) * p) >> 8;
@@ -5914,6 +5939,7 @@ pub extern "sysv64" fn _start(_arg: u64) -> ! {
 
     loop {
         let mut active_input = false;
+        let mut cursor_moved = false;
 
         if let Ok(ms) = sys::input_read_mouse() {
             let mouse_changed = ms.x != desktop.mouse.x
@@ -5932,12 +5958,7 @@ pub extern "sysv64" fn _start(_arg: u64) -> ! {
                     MouseAction::None => {}
                     MouseAction::CursorOnly => {
                         active_input = true;
-                        if damage.is_empty() && !desktop.has_active_animations() && !screensaver().is_engaged() {
-                            if let Some(ref mut c) = comp {
-                                c.set_cursor_shape(desktop.cursor_shape());
-                                c.move_cursor_fast(desktop.mouse.x, desktop.mouse.y);
-                            }
-                        }
+                        cursor_moved = true;
                     }
                     MouseAction::Damage(d) => {
                         active_input = true;
@@ -6113,7 +6134,7 @@ pub extern "sysv64" fn _start(_arg: u64) -> ! {
                     }
                     _ => {}
                 }
-                damage = damage.union(tb_rect).union(desktop.toast_rect(sw, sh).expand(26));
+                damage = damage.union(tb_rect).union(desktop.toast_dirty_rect(sw, sh));
                 continue;
             }
 
@@ -6643,7 +6664,7 @@ pub extern "sysv64" fn _start(_arg: u64) -> ! {
                 let (changed, toast) = wireless_ui().handle_key(ev, &mut tel.wifi, &mut tel.net);
                 if let Some((msg, tone)) = toast {
                     desktop.show_toast(msg, desktop.tone_color(tone));
-                    damage = damage.union(desktop.toast_rect(sw, sh).expand(26));
+                    damage = damage.union(desktop.toast_dirty_rect(sw, sh));
                 }
                 if changed {
                     damage = damage.union(desktop.windows[3].bounds_with_shadow());
@@ -6752,8 +6773,8 @@ pub extern "sysv64" fn _start(_arg: u64) -> ! {
             if c.set_cursor_theme(desktop.cursor_theme) {
                 damage = DirtyRect::full(sw, sh);
             }
-            if c.set_cursor_shape(desktop.cursor_shape()) && damage.is_empty() && !desktop.has_active_animations() {
-                c.move_cursor_fast(desktop.mouse.x, desktop.mouse.y);
+            if c.set_cursor_shape(desktop.cursor_shape()) {
+                cursor_moved = true;
             }
             if c.sync_gpu_state(&tel.gpu) {
                 damage = DirtyRect::full(sw, sh);
@@ -6842,6 +6863,7 @@ pub extern "sysv64" fn _start(_arg: u64) -> ! {
 
         if !damage.is_empty() {
             if let Some(ref mut c) = comp {
+                c.set_cursor_shape(desktop.cursor_shape());
                 desktop.render_region(c, damage, term, notes, calc, net_ui, clock, games, taskmgr, tel);
             }
             damage = DirtyRect::EMPTY;
@@ -6862,6 +6884,11 @@ pub extern "sysv64" fn _start(_arg: u64) -> ! {
                     );
                 }
             }
+        } else if cursor_moved && !screensaver().is_engaged() {
+            if let Some(ref mut c) = comp {
+                c.set_cursor_shape(desktop.cursor_shape());
+                c.move_cursor_fast(desktop.mouse.x, desktop.mouse.y);
+            }
         }
 
         if game_playing {
@@ -6870,9 +6897,9 @@ pub extern "sysv64" fn _start(_arg: u64) -> ! {
             sys::thread_sleep(28_000_000);
         } else if screensaver().blanked {
             sys::thread_sleep(90_000_000);
-        } else if desktop.has_active_animations() {
-            sys::thread_sleep(10_000_000);
         } else if active_input || desktop.drag != DragState::None {
+            sys::thread_sleep(4_000_000);
+        } else if desktop.has_active_animations(now) {
             sys::thread_sleep(8_000_000);
         } else {
             let hz = (tel.gpu.refresh_hz as u64).clamp(60, 144);

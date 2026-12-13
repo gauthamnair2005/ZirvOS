@@ -801,10 +801,41 @@ impl FluxCompositor {
             );
             self.full_blits += 1;
         } else {
-            let main_blit = d.union(new_rect).clamp(self.width, self.height);
-            self.blit_rect(main_blit);
-            if !old_rect.is_empty() && !main_blit.intersects(old_rect.x0, old_rect.y0, old_rect.width(), old_rect.height()) {
-                self.blit_rect(old_rect);
+            // Only merge damage + cursor into a single VRAM blit when they are nearby;
+            // otherwise issue two tiny separate blits so a bottom-right toast + top-left cursor
+            // NEVER explodes into a full-screen 6 MiB VRAM copy + VSync stall!
+            let merged = d.union(new_rect).clamp(self.width, self.height);
+            let d_area = (d.width() as i64) * (d.height() as i64);
+            let c_area = (new_rect.width() as i64) * (new_rect.height() as i64);
+            let m_area = (merged.width() as i64) * (merged.height() as i64);
+            if !new_rect.is_empty() && m_area <= (d_area + c_area) * 2 + 4096 {
+                self.blit_rect(merged);
+                if !old_rect.is_empty()
+                    && !merged.intersects(old_rect.x0, old_rect.y0, old_rect.width(), old_rect.height())
+                {
+                    self.blit_rect(old_rect);
+                }
+            } else {
+                self.blit_rect(d);
+                let cur_merged = if !old_rect.is_empty() {
+                    old_rect.union(new_rect).clamp(self.width, self.height)
+                } else {
+                    new_rect
+                };
+                if !cur_merged.is_empty() && cur_merged.width() * cur_merged.height() <= 64 * 64 {
+                    self.blit_rect(cur_merged);
+                } else {
+                    if !old_rect.is_empty()
+                        && !d.intersects(old_rect.x0, old_rect.y0, old_rect.width(), old_rect.height())
+                    {
+                        self.blit_rect(old_rect);
+                    }
+                    if !new_rect.is_empty()
+                        && !d.intersects(new_rect.x0, new_rect.y0, new_rect.width(), new_rect.height())
+                    {
+                        self.blit_rect(new_rect);
+                    }
+                }
             }
             self.partial_blits += 1;
         }
