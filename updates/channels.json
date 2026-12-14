@@ -1,49 +1,49 @@
 {
-    "schema":  1,
-    "repo":  "gauthamnair2005/ZirvOS",
-    "updated_utc":  "2026-12-14T05:46:09Z",
-    "channels":  {
-                     "stable":  {
-                                    "version":  "v1.5-beta",
-                                    "build_seq":  1,
-                                    "commit":  "6c7fc90",
-                                    "min_from":  "v1.0-beta",
-                                    "live_ram_ok":  true,
-                                    "requires_reboot":  false,
-                                    "rootfs_merkle":  "4bcc3130aedd292392141d33612d496cf4f57aed27ba1156ff0a6b3edbac02f4",
-                                    "zupd_path":  "/gauthamnair2005/ZirvOS/main/updates/releases/v1.5-beta/delta-overlay.zupd",
-                                    "zupd_sha256":  "039675c88a8b65c346eb6da40140b7a433958126525ac56b0f616d3a860f32c4",
-                                    "zupd_bytes":  498,
-                                    "full_zupd_url":  "https://github.com/gauthamnair2005/ZirvOS/releases/download/v1.5-beta/zirvos-update.zupd",
-                                    "notes":  "ZirvOS v1.5 Beta unified release baseline."
-                                },
-                     "beta":  {
-                                  "version":  "v1.5-beta",
-                                  "build_seq":  1,
-                                  "commit":  "6c7fc90",
-                                  "min_from":  "v1.0-beta",
-                                  "live_ram_ok":  true,
-                                  "requires_reboot":  false,
-                                  "rootfs_merkle":  "4bcc3130aedd292392141d33612d496cf4f57aed27ba1156ff0a6b3edbac02f4",
-                                  "zupd_path":  "/gauthamnair2005/ZirvOS/main/updates/releases/v1.5-beta/delta-overlay.zupd",
-                                  "zupd_sha256":  "039675c88a8b65c346eb6da40140b7a433958126525ac56b0f616d3a860f32c4",
-                                  "zupd_bytes":  498,
-                                  "full_zupd_url":  "https://github.com/gauthamnair2005/ZirvOS/releases/download/v1.5-beta/zirvos-update.zupd",
-                                  "notes":  "ZirvOS v1.5 Beta: bootable UEFI ESP installer, persistent ZirvFS v2.0 \u0026 Git OTA."
-                              },
-                     "nightly":  {
-                                     "version":  "v1.5-beta",
-                                     "build_seq":  1,
-                                     "commit":  "6c7fc90",
-                                     "min_from":  "v1.0-beta",
-                                     "live_ram_ok":  true,
-                                     "requires_reboot":  false,
-                                     "rootfs_merkle":  "4bcc3130aedd292392141d33612d496cf4f57aed27ba1156ff0a6b3edbac02f4",
-                                     "zupd_path":  "/gauthamnair2005/ZirvOS/main/updates/releases/v1.5-beta/delta-overlay.zupd",
-                                     "zupd_sha256":  "039675c88a8b65c346eb6da40140b7a433958126525ac56b0f616d3a860f32c4",
-                                     "zupd_bytes":  498,
-                                     "full_zupd_url":  "https://github.com/gauthamnair2005/ZirvOS/releases/download/v1.5-beta/zirvos-update.zupd",
-                                     "notes":  "Latest main branch development overlay build."
-                                 }
-                 }
+  "schema": 1,
+  "repo": "gauthamnair2005/ZirvOS",
+  "updated_utc": "2026-12-14T05:51:13Z",
+  "channels": {
+    "stable": {
+      "version": "v1.5-beta",
+      "build_seq": 1,
+      "commit": "bc36476",
+      "min_from": "v1.0-beta",
+      "live_ram_ok": true,
+      "requires_reboot": false,
+      "rootfs_merkle": "ace5cb9a1e81a4c0fc221ccd07c429f4c3d2bc069043d7f78ff1b2dd465db551",
+      "zupd_path": "/gauthamnair2005/ZirvOS/main/updates/releases/v1.5-beta/delta-overlay.zupd",
+      "zupd_sha256": "75d7192573f1690e4a657fcf501addf9298277a07c6d8abd68d0a43cfb62f760",
+      "zupd_bytes": 498,
+      "full_zupd_url": "https://github.com/gauthamnair2005/ZirvOS/releases/download/v1.5-beta/zirvos-update.zupd",
+      "notes": "ZirvOS v1.5 Beta unified release baseline."
+    },
+    "beta": {
+      "version": "v1.5-beta",
+      "build_seq": 1,
+      "commit": "bc36476",
+      "min_from": "v1.0-beta",
+      "live_ram_ok": true,
+      "requires_reboot": false,
+      "rootfs_merkle": "ace5cb9a1e81a4c0fc221ccd07c429f4c3d2bc069043d7f78ff1b2dd465db551",
+      "zupd_path": "/gauthamnair2005/ZirvOS/main/updates/releases/v1.5-beta/delta-overlay.zupd",
+      "zupd_sha256": "75d7192573f1690e4a657fcf501addf9298277a07c6d8abd68d0a43cfb62f760",
+      "zupd_bytes": 498,
+      "full_zupd_url": "https://github.com/gauthamnair2005/ZirvOS/releases/download/v1.5-beta/zirvos-update.zupd",
+      "notes": "ZirvOS v1.5 Beta: bootable UEFI ESP installer, persistent ZirvFS v2.0 & Git OTA."
+    },
+    "nightly": {
+      "version": "v1.5-beta",
+      "build_seq": 1,
+      "commit": "bc36476",
+      "min_from": "v1.0-beta",
+      "live_ram_ok": true,
+      "requires_reboot": false,
+      "rootfs_merkle": "ace5cb9a1e81a4c0fc221ccd07c429f4c3d2bc069043d7f78ff1b2dd465db551",
+      "zupd_path": "/gauthamnair2005/ZirvOS/main/updates/releases/v1.5-beta/delta-overlay.zupd",
+      "zupd_sha256": "75d7192573f1690e4a657fcf501addf9298277a07c6d8abd68d0a43cfb62f760",
+      "zupd_bytes": 498,
+      "full_zupd_url": "https://github.com/gauthamnair2005/ZirvOS/releases/download/v1.5-beta/zirvos-update.zupd",
+      "notes": "Latest main branch development overlay build."
+    }
+  }
 }
