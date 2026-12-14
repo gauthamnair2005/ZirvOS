@@ -320,6 +320,7 @@ pub fn query_power_info() -> PowerInfo {
 
 /// Perform a clean hardware reboot via PCI Reset Control (`0xCF9`) and 8042 pulse (`0x64`).
 pub fn reboot() -> ! {
+    let _ = crate::zirvfs::sync();
     crate::drivers::splash::show_power_screen(true);
     crate::kprintln!("\n[power] Zirvium rebooting platform...");
     disable_interrupts();
@@ -336,6 +337,7 @@ pub fn reboot() -> ! {
 
 /// Perform a clean shutdown via real ACPI FADT PM1a_CNT S5 (with QEMU/Bochs/VirtualBox fallbacks).
 pub fn shutdown() -> ! {
+    let _ = crate::zirvfs::sync();
     let (pm1a, pm1b, typa, typb, s5_ok) = {
         let st = POWER.lock();
         (

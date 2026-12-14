@@ -1471,6 +1471,7 @@ struct Desktop {
     kbd_widget: [Option<WidgetId>; NUM_APPS],
     last_title_click_ns: u64,
     last_title_click_win: usize,
+    is_installed: bool,
     mouse: MouseState,
 }
 
@@ -1758,9 +1759,18 @@ impl Desktop {
         let tm_w = 620.min(sw - 120);
         let tm_h = 480.min(sh - TASKBAR_H - 48);
 
+        let mut inst_probe = [0u8; 8];
+        let is_installed = sys::fs_read("/mnt/zirvos/zirvos-installed.txt", &mut inst_probe).is_ok();
+
         let mut icon_grid = [(0i32, 0i32); NUM_APPS];
-        for (s, cell) in icon_grid.iter_mut().enumerate() {
-            *cell = Self::default_cell(s);
+        let mut vis_idx = 0usize;
+        for s in 0..NUM_APPS {
+            if is_installed && DESKTOP_APPS[s].0 == 16 {
+                icon_grid[s] = (99, 99);
+            } else {
+                icon_grid[s] = Self::default_cell(vis_idx);
+                vis_idx += 1;
+            }
         }
         let mut taskbar_order = [0usize; NUM_APPS];
         for (i, o) in taskbar_order.iter_mut().enumerate() {
@@ -1819,6 +1829,7 @@ impl Desktop {
             kbd_widget: [None; NUM_APPS],
             last_title_click_ns: 0,
             last_title_click_win: usize::MAX,
+            is_installed,
             mouse: MouseState {
                 x: sw / 2,
                 y: sh / 2,
@@ -2061,6 +2072,7 @@ impl Desktop {
             disk_count: tel.disk_count,
             devices: &tel.devices,
             device_count: tel.device_count,
+            is_installed: self.is_installed,
         }
     }
 
@@ -2276,6 +2288,9 @@ impl Desktop {
 
     #[inline]
     fn icon_visible(&self, slot: usize, sh: i32) -> bool {
+        if self.is_installed && DESKTOP_APPS[slot].0 == 16 {
+            return false;
+        }
         let (_, iy) = self.desktop_tile_pos(slot);
         iy + ICON_H < sh - TASKBAR_H
     }
@@ -2315,8 +2330,14 @@ impl Desktop {
     }
 
     fn reset_icons(&mut self) {
+        let mut vis = 0usize;
         for s in 0..NUM_APPS {
-            self.icon_grid[s] = Self::default_cell(s);
+            if self.is_installed && DESKTOP_APPS[s].0 == 16 {
+                self.icon_grid[s] = (99, 99);
+            } else {
+                self.icon_grid[s] = Self::default_cell(vis);
+                vis += 1;
+            }
         }
     }
 
@@ -2333,8 +2354,14 @@ impl Desktop {
             }
         }
         let (_, rows) = Self::icon_grid_dims(sw, sh);
-        for (k, &s) in order.iter().enumerate() {
-            self.icon_grid[s] = ((k as i32) / rows, (k as i32) % rows);
+        let mut k = 0i32;
+        for &s in &order {
+            if self.is_installed && DESKTOP_APPS[s].0 == 16 {
+                self.icon_grid[s] = (99, 99);
+            } else {
+                self.icon_grid[s] = (k / rows, k % rows);
+                k += 1;
+            }
         }
     }
 
@@ -2367,6 +2394,11 @@ impl Desktop {
             self.style.ui_scale_pct.clamp(100, 140) as u8,
         ];
         let _ = sys::store_write(APPEARANCE_KEY, &b);
+        if self.is_installed {
+            let _ = sys::fs_mkdir("/mnt/zirvos/etc");
+            let _ = sys::fs_write("/mnt/zirvos/etc/ui.prefs", &b);
+            let _ = sys::fs_sync();
+        }
     }
 
     fn load_persisted(&mut self) {
@@ -2415,24 +2447,31 @@ impl Desktop {
         }
 
         let mut ap = [0u8; 7];
-        if let Ok(n) = sys::store_read(APPEARANCE_KEY, &mut ap) {
-            if n >= 3 {
+        let ap_len = if self.is_installed {
+            sys::fs_read("/mnt/zirvos/etc/ui.prefs", &mut ap)
+                .or_else(|_| sys::store_read(APPEARANCE_KEY, &mut ap))
+                .unwrap_or(0)
+        } else {
+            sys::store_read(APPEARANCE_KEY, &mut ap).unwrap_or(0)
+        };
+        if ap_len > 0 {
+            if ap_len >= 3 {
                 self.theme_mode = if ap[0] == 0 { ThemeMode::Dark } else { ThemeMode::Light };
                 self.accent_idx = (ap[1] as usize) % ACCENT_PRESETS.len();
                 self.wallpaper_idx = (ap[2] as usize) % WALLPAPER_PRESETS.len();
             }
-            if n >= 5 {
+            if ap_len >= 5 {
                 self.font_style = FontStyle::from_index(ap[3] as usize);
                 self.cursor_theme = CursorTheme::from_index(ap[4] as usize);
             }
-            if n >= 6 {
+            if ap_len >= 6 {
                 self.style.visual_style = if ap[5] == 1 {
                     VisualStyle::CrystalGlass
                 } else {
                     VisualStyle::ModernMetro
                 };
             }
-            if n >= 7 && ap[6] >= 100 && ap[6] <= 140 {
+            if ap_len >= 7 && ap[6] >= 100 && ap[6] <= 140 {
                 self.style.ui_scale_pct = ap[6] as u16;
             }
         }
@@ -2484,6 +2523,9 @@ impl Desktop {
         let mut n = 0usize;
         let q = self.start_search_str().trim();
         for (slot, app) in DESKTOP_APPS.iter().enumerate() {
+            if self.is_installed && app.0 == 16 {
+                continue;
+            }
             let cat_ok = !q.is_empty() || self.start_cat == 0 || app.4 as usize + 1 == self.start_cat;
             let q_ok = q.is_empty() || Self::contains_ci(app.2, q) || Self::contains_ci(app.3, q);
             if cat_ok && q_ok {
@@ -5887,6 +5929,8 @@ pub extern "sysv64" fn _start(_arg: u64) -> ! {
     browser_app().init_home();
     office_app().init_defaults();
     installer_app().refresh();
+    store_app().load_installed_db();
+    updater_app().load_local_version();
     login_overlay().refresh_users();
     zirv_3d::set_cpu_caps_flags(tel.caps.features);
 
@@ -5916,6 +5960,12 @@ pub extern "sysv64" fn _start(_arg: u64) -> ! {
         sys::write_str("  UI Governance: Built-In ");
         sys::write_str(desktop.style.visual_style.name());
         sys::write_str(" Profile\n");
+    }
+    if desktop.is_installed {
+        sys::write_str("  System Mode  : Installed System (/mnt/zirvos persistent ZirvFS v2.0)\n");
+        desktop.toast.show(sys::clock_monotonic(), "Installed ZirvOS active (/mnt/zirvos)", 0x059669);
+    } else {
+        sys::write_str("  System Mode  : LiveCD Session (Install OS available on desktop)\n");
     }
     sys::write_str("==================================================================\n");
     sys::write_str("zirv> ");

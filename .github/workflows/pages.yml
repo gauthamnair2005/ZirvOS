@@ -7,6 +7,7 @@ on:
     paths:
       - 'site/**'
       - 'docs/**'
+      - 'updates/**'
       - 'SECURITY.md'
       - 'scripts/build_site.py'
       - '.github/workflows/pages.yml'

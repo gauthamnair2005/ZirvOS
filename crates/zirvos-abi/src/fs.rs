@@ -143,6 +143,8 @@ pub enum FsOp {
     SetFileFlags = 36,
     /// Format a block device or GPT partition as **ZirvFS v2.0** with optional AEAD encryption (`a1 = *const FormatZirvFsExRequest`) -> `rdx = txg`.
     FormatZirvFsEx = 37,
+    /// Format a GPT EFI System Partition (FAT32/FAT16 + VFAT LFN) and install ZirvOS UEFI boot files (`a1 = disk_idx`, `a2 = part_idx`, `a3 = flags`) -> `rdx = bytes_written`.
+    InstallEsp = 38,
 }
 
 impl FsOp {
@@ -186,6 +188,7 @@ impl FsOp {
             35 => Some(Self::LockVolume),
             36 => Some(Self::SetFileFlags),
             37 => Some(Self::FormatZirvFsEx),
+            38 => Some(Self::InstallEsp),
             _ => None,
         }
     }

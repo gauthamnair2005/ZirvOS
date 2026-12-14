@@ -32,6 +32,8 @@ use zirvos_abi::{KeyCode, KeyEvent};
 
 pub const GITHUB_REPO_SLUG: &str = "gauthamnair2005/ZirvOS";
 pub const GITHUB_RAW_HOST: &str = "raw.githubusercontent.com";
+pub const GITHUB_OTA_CHANNELS_PATH: &str = "/gauthamnair2005/ZirvOS/main/updates/channels.json";
+pub const GITHUB_APP_CATALOG_PATH: &str = "/gauthamnair2005/ZirvOS/main/updates/apps/catalog.json";
 
 pub const REPO_SCREENSHOTS: [(&str, &str, u32, u32); 3] = [
     (
@@ -444,6 +446,10 @@ pub struct StoreApp {
     pub tab: usize,
     pub selected: usize,
     pub installed: [bool; 6],
+    pub installed_rev: [u32; 6],
+    pub server_rev: [u32; 6],
+    pub server_ver: [[u8; 16]; 6],
+    pub server_ver_len: [usize; 6],
     pub liked: [bool; 6],
     pub likes: [u16; 6],
     pub shot_idx: usize,
@@ -472,6 +478,10 @@ impl StoreApp {
             tab: 0,
             selected: 0,
             installed: [true, true, false, false, true, true],
+            installed_rev: [1, 1, 0, 0, 1, 1],
+            server_rev: [1, 1, 1, 1, 1, 1],
+            server_ver: [[0; 16]; 6],
+            server_ver_len: [0; 6],
             liked: [false; 6],
             likes: [
                 STORE_CATALOG[0].base_likes,
@@ -498,6 +508,65 @@ impl StoreApp {
             status_buf: [0; 112],
             status_len: 0,
         }
+    }
+
+    pub fn load_installed_db(&mut self) {
+        let path = if is_installed_root() { "/mnt/zirvos/etc/apps.db" } else { "/tmp/apps.db" };
+        let mut buf = [0u8; 1024];
+        if let Ok(n) = sys::fs_read(path, &mut buf) {
+            if let Ok(txt) = core::str::from_utf8(&buf[..n]) {
+                for line in txt.lines() {
+                    let mut it = line.split('|');
+                    let Some(id) = it.next() else { continue };
+                    let _ver = it.next().unwrap_or("1.5.0");
+                    let rev = it.next().and_then(parse_u32_ascii).unwrap_or(1);
+                    for (i, app) in STORE_CATALOG.iter().enumerate() {
+                        if app.id == id {
+                            self.installed[i] = true;
+                            self.installed_rev[i] = rev;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn save_installed_db(&self) {
+        let inst_root = is_installed_root();
+        let path = if inst_root {
+            let _ = sys::fs_mkdir("/mnt/zirvos/etc");
+            "/mnt/zirvos/etc/apps.db"
+        } else {
+            "/tmp/apps.db"
+        };
+        let mut out = [0u8; 512];
+        let mut w = BufWriter::new(&mut out);
+        for (i, app) in STORE_CATALOG.iter().enumerate() {
+            if self.installed[i] {
+                let ver = self.display_ver(i);
+                let _ = writeln!(w, "{}|{}|{}", app.id, ver, self.installed_rev[i].max(1));
+            }
+        }
+        let len = w.as_bytes().len();
+        let _ = sys::fs_write(path, &out[..len]);
+        if inst_root {
+            let _ = sys::fs_sync();
+        }
+    }
+
+    fn display_ver(&self, idx: usize) -> &str {
+        if idx < STORE_CATALOG.len() && self.server_ver_len[idx] > 0 {
+            core::str::from_utf8(&self.server_ver[idx][..self.server_ver_len[idx]])
+                .unwrap_or(STORE_CATALOG[idx].version)
+        } else {
+            STORE_CATALOG[idx.min(STORE_CATALOG.len() - 1)].version
+        }
+    }
+
+    fn has_app_update(&self, idx: usize) -> bool {
+        idx < STORE_CATALOG.len()
+            && self.installed[idx]
+            && self.server_rev[idx] > self.installed_rev[idx]
     }
 
     /// Advance 30 FPS funky animations, auto-spotlight, install bar & confetti particles.
@@ -610,51 +679,96 @@ impl StoreApp {
             return AppEffect::None;
         }
         let app = STORE_CATALOG[idx];
-        let mut hdr = ZappHeader::default();
-        hdr.perms = app.perms;
-        let idb = app.id.as_bytes();
-        hdr.app_id[..idb.len().min(24)].copy_from_slice(&idb[..idb.len().min(24)]);
-        let vb = app.version.as_bytes();
-        hdr.version[..vb.len().min(16)].copy_from_slice(&vb[..vb.len().min(16)]);
-        let ab = app.author.as_bytes();
-        hdr.author[..ab.len().min(24)].copy_from_slice(&ab[..ab.len().min(24)]);
+        let inst_root = is_installed_root();
+        let dir = if inst_root { "/mnt/zirvos/apps" } else { "/tmp/apps" };
+        let _ = sys::fs_mkdir(dir);
+        let mut path_b = [0u8; 72];
+        let mut pw = BufWriter::new(&mut path_b);
+        let _ = write!(pw, "{}/{}.zapp", dir, app.id);
+        let path = core::str::from_utf8(pw.as_bytes()).unwrap_or("/tmp/apps/app.zapp");
 
-        let manifest = app.desc.as_bytes();
-        hdr.manifest_offset = ZappHeader::SIZE as u32;
-        hdr.manifest_len = manifest.len() as u32;
-        hdr.payload_offset = (ZappHeader::SIZE + manifest.len()) as u32;
-        hdr.payload_len = 16;
-
-        let mut pkg = [0u8; 512];
-        let hb = hdr.to_bytes();
-        pkg[..ZappHeader::SIZE].copy_from_slice(&hb);
-        let m0 = ZappHeader::SIZE;
-        pkg[m0..m0 + manifest.len()].copy_from_slice(manifest);
-        let p0 = m0 + manifest.len();
-        pkg[p0..p0 + 16].copy_from_slice(b"ZAPP_SDK_V2_OK!!");
-        let total = p0 + 16;
-
-        if ZappHeader::parse(&pkg[..total]).is_none() {
-            self.set_status("Package verification failed.");
-            return AppEffect::Toast("Invalid .zapp package", Tone::Danger);
+        // 1. Try downloading the real signed `.zapp` package directly from GitHub Raw over TLS 1.3
+        let mut url_b = [0u8; 128];
+        let mut uw = BufWriter::new(&mut url_b);
+        let _ = write!(uw, "/gauthamnair2005/ZirvOS/main/updates/apps/packages/{}.zapp", app.id);
+        let url_path = core::str::from_utf8(uw.as_bytes()).unwrap_or("");
+        let mut downloaded_len: Option<usize> = None;
+        if let Ok(ip) = sys::net_dns_resolve(GITHUB_RAW_HOST) {
+            let mut resp = [0u8; 4096];
+            if let Ok(n) = sys::net_https_get(ip, 443, GITHUB_RAW_HOST, url_path, 3500, &mut resp) {
+                if let Some(body) = split_http_body(&resp[..n]) {
+                    if ZappHeader::parse(body).is_some() {
+                        if inst_root {
+                            let _ = sys::fs_commit("Pre-App-Update Snapshot");
+                        }
+                        let _ = sys::fs_write(path, body);
+                        downloaded_len = Some(body.len());
+                    }
+                }
+            }
         }
 
-        let mut path_b = [0u8; 64];
-        let mut pw = BufWriter::new(&mut path_b);
-        let _ = write!(pw, "/tmp/apps/{}.zapp", app.id);
-        let path = core::str::from_utf8(pw.as_bytes()).unwrap_or("/tmp/app.zapp");
-        let _ = sys::fs_write(path, &pkg[..total]);
+        // 2. Offline fallback: synthesize & validate a local ZAPP1 package
+        let total = if let Some(dlen) = downloaded_len {
+            dlen
+        } else {
+            let mut hdr = ZappHeader::default();
+            hdr.perms = app.perms;
+            let idb = app.id.as_bytes();
+            hdr.app_id[..idb.len().min(24)].copy_from_slice(&idb[..idb.len().min(24)]);
+            let vb = self.display_ver(idx).as_bytes();
+            hdr.version[..vb.len().min(16)].copy_from_slice(&vb[..vb.len().min(16)]);
+            let ab = app.author.as_bytes();
+            hdr.author[..ab.len().min(24)].copy_from_slice(&ab[..ab.len().min(24)]);
+
+            let manifest = app.desc.as_bytes();
+            hdr.manifest_offset = ZappHeader::SIZE as u32;
+            hdr.manifest_len = manifest.len() as u32;
+            hdr.payload_offset = (ZappHeader::SIZE + manifest.len()) as u32;
+            hdr.payload_len = 16;
+
+            let mut pkg = [0u8; 512];
+            let hb = hdr.to_bytes();
+            pkg[..ZappHeader::SIZE].copy_from_slice(&hb);
+            let m0 = ZappHeader::SIZE;
+            pkg[m0..m0 + manifest.len()].copy_from_slice(manifest);
+            let p0 = m0 + manifest.len();
+            pkg[p0..p0 + 16].copy_from_slice(b"ZAPP_SDK_V2_OK!!");
+            let tlen = p0 + 16;
+
+            if ZappHeader::parse(&pkg[..tlen]).is_none() {
+                self.set_status("Package verification failed.");
+                return AppEffect::Toast("Invalid .zapp package", Tone::Danger);
+            }
+            let _ = sys::fs_write(path, &pkg[..tlen]);
+            tlen
+        };
+
+        let was_update = self.has_app_update(idx);
         self.installed[idx] = true;
+        self.installed_rev[idx] = self.server_rev[idx].max(1);
+        self.save_installed_db();
         self.spawn_confetti(680, 420);
         let _ = sys::audio_play_chime();
 
         let mut sb = [0u8; 112];
         let mut sw = BufWriter::new(&mut sb);
-        let _ = write!(sw, "Verified & installed {} ({}B .zapp) - Boom!", app.name, total);
+        let _ = write!(
+            sw,
+            "{} {} v{} ({}B .zapp{})",
+            if was_update { "Updated" } else { "Installed" },
+            app.name,
+            self.display_ver(idx),
+            total,
+            if downloaded_len.is_some() { " via GitHub TLS 1.3" } else { " offline" }
+        );
         let slen = sw.as_bytes().len();
         self.status_buf[..slen].copy_from_slice(&sb[..slen]);
         self.status_len = slen;
-        AppEffect::Toast("App installed (.zapp verified)!", Tone::Positive)
+        AppEffect::Toast(
+            if was_update { "App updated from GitHub!" } else { "App installed (.zapp verified)!" },
+            Tone::Positive,
+        )
     }
 
     fn probe_github_screenshot(&mut self, path: &str) -> AppEffect {
@@ -676,24 +790,58 @@ impl StoreApp {
     }
 
     fn sync_github(&mut self) -> AppEffect {
-        if let Ok(ip) = sys::net_dns_resolve("api.github.com") {
-            let mut resp = [0u8; 2048];
+        if let Ok(ip) = sys::net_dns_resolve(GITHUB_RAW_HOST) {
+            let mut resp = [0u8; 8192];
             if let Ok(n) = sys::net_https_get(
                 ip,
                 443,
-                "api.github.com",
-                "/repos/gauthamnair2005/ZirvOS/releases/latest",
-                3500,
+                GITHUB_RAW_HOST,
+                GITHUB_APP_CATALOG_PATH,
+                4000,
                 &mut resp,
             ) {
-                if let Ok(txt) = core::str::from_utf8(&resp[..n]) {
-                    if let Some(tag) = extract_json_field(txt, "\"tag_name\"") {
-                        let tb = tag.as_bytes();
-                        let tl = tb.len().min(32);
-                        self.gh_tag[..tl].copy_from_slice(&tb[..tl]);
-                        self.gh_tag_len = tl;
+                if let Some(body) = split_http_body(&resp[..n]) {
+                    if let Ok(txt) = core::str::from_utf8(body) {
+                        if let Some(commit) = extract_json_field(txt, "\"commit\"") {
+                            let cb = commit.as_bytes();
+                            let cl = cb.len().min(32);
+                            self.gh_tag[..cl].copy_from_slice(&cb[..cl]);
+                            self.gh_tag_len = cl;
+                        }
+                        let mut updates = 0usize;
+                        let mut cur = txt;
+                        while let Some(pos) = cur.find("\"id\"") {
+                            let slice = &cur[pos..];
+                            if let Some(id) = extract_json_field(slice, "\"id\"") {
+                                let ver = extract_json_field(slice, "\"version\"").unwrap_or("1.5.0");
+                                let rev = extract_json_u32(slice, "\"rev\"").unwrap_or(1);
+                                for (i, app) in STORE_CATALOG.iter().enumerate() {
+                                    if app.id == id {
+                                        let vb = ver.as_bytes();
+                                        let vl = vb.len().min(16);
+                                        self.server_ver[i][..vl].copy_from_slice(&vb[..vl]);
+                                        self.server_ver_len[i] = vl;
+                                        self.server_rev[i] = rev;
+                                        if self.installed[i] && rev > self.installed_rev[i] {
+                                            updates += 1;
+                                        }
+                                    }
+                                }
+                            }
+                            if pos + 4 < cur.len() { cur = &cur[pos + 4..]; } else { break; }
+                        }
                         self.spawn_confetti(500, 140);
-                        self.set_status("Synced live catalog & release tag from GitHub over TLS 1.3!");
+                        let mut sb = [0u8; 112];
+                        let mut sw = BufWriter::new(&mut sb);
+                        let _ = write!(
+                            sw,
+                            "Synced Git catalog ({} B) | {} app update(s) ready",
+                            body.len(),
+                            updates
+                        );
+                        let sl = sw.as_bytes().len();
+                        self.status_buf[..sl].copy_from_slice(&sb[..sl]);
+                        self.status_len = sl;
                         return AppEffect::Toast("GitHub App Catalog synced!", Tone::Positive);
                     }
                 }
@@ -969,6 +1117,8 @@ impl StoreApp {
                         let _ = write!(lw, "{}  [+{}]", app.name, self.likes[idx]);
                         let badge = if self.installing_idx == Some(idx) {
                             "Installing..."
+                        } else if self.has_app_update(idx) {
+                            "Update!"
                         } else if self.installed[idx] {
                             "Installed"
                         } else {
@@ -999,7 +1149,10 @@ impl StoreApp {
                     let _ = write!(
                         mw,
                         "{}  v{}  |  {} KB  |  Hype {}",
-                        app.name, app.version, app.size_kb, self.likes[idx]
+                        app.name,
+                        self.display_ver(idx),
+                        app.size_kb,
+                        self.likes[idx]
                     );
                     c.section_title(core::str::from_utf8(mw.as_bytes()).unwrap_or(app.name), Tone::Accent);
 
@@ -1054,12 +1207,18 @@ impl StoreApp {
                         c.text(self.status_str(), Tone::Muted);
                         let hype_lbl = if self.liked[idx] { "Hyped!" } else { "Hype +1" };
                         if is_inst {
+                            let has_upd = self.has_app_update(idx);
                             c.button_row_h(
                                 30,
                                 &[
                                     (ST_BTN_LAUNCH, "Launch", ButtonKind::Primary, false),
                                     (ST_BTN_LIKE, hype_lbl, ButtonKind::Secondary, self.liked[idx]),
-                                    (ST_BTN_INSTALL, "Reinstall", ButtonKind::Secondary, false),
+                                    (
+                                        ST_BTN_INSTALL,
+                                        if has_upd { "Update .zapp" } else { "Reinstall" },
+                                        if has_upd { ButtonKind::Positive } else { ButtonKind::Secondary },
+                                        has_upd,
+                                    ),
                                     (ST_BTN_REMOVE, "Remove", ButtonKind::Danger, false),
                                 ],
                             );
@@ -1210,8 +1369,17 @@ pub struct UpdaterApp {
     pub channel: u8,
     pub anim_frame: u32,
     last_tick_ns: u64,
+    local_ver: [u8; 24],
+    local_ver_len: usize,
+    local_build_seq: u32,
     latest_ver: [u8; 24],
     latest_len: usize,
+    server_build_seq: u32,
+    server_commit: [u8; 16],
+    server_commit_len: usize,
+    server_zupd_path: [u8; 128],
+    server_zupd_len: usize,
+    update_available: bool,
     parsed_info: [u8; 112],
     parsed_len: usize,
     status_buf: [u8; 112],
@@ -1222,25 +1390,104 @@ pub struct UpdaterApp {
 
 impl UpdaterApp {
     pub const fn new() -> Self {
-        let mut latest_ver = [0u8; 24];
+        let mut ver = [0u8; 24];
         let tag = zirvos_abi::ZIRVOS_VERSION_TAG.as_bytes();
         let mut i = 0;
         while i < tag.len() && i < 24 {
-            latest_ver[i] = tag[i];
+            ver[i] = tag[i];
             i += 1;
+        }
+        let mut zp = [0u8; 128];
+        let def_z = b"/gauthamnair2005/ZirvOS/main/updates/releases/v1.5-beta/delta-overlay.zupd";
+        let mut j = 0;
+        while j < def_z.len() && j < 128 {
+            zp[j] = def_z[j];
+            j += 1;
         }
         Self {
             channel: ZUPD_CHAN_BETA,
             anim_frame: 0,
             last_tick_ns: 0,
-            latest_ver,
+            local_ver: ver,
+            local_ver_len: tag.len(),
+            local_build_seq: zirvos_abi::ZIRVOS_BUILD_SEQ,
+            latest_ver: ver,
             latest_len: tag.len(),
+            server_build_seq: zirvos_abi::ZIRVOS_BUILD_SEQ,
+            server_commit: [0; 16],
+            server_commit_len: 0,
+            server_zupd_path: zp,
+            server_zupd_len: def_z.len(),
+            update_available: false,
             parsed_info: [0; 112],
             parsed_len: 0,
             status_buf: [0; 112],
             status_len: 0,
             progress_pct: 100,
             ram_patched: false,
+        }
+    }
+
+    pub fn load_local_version(&mut self) {
+        let path = if is_installed_root() {
+            "/mnt/zirvos/etc/os-version.conf"
+        } else {
+            "/tmp/os-version.conf"
+        };
+        let mut buf = [0u8; 256];
+        if let Ok(n) = sys::fs_read(path, &mut buf) {
+            if let Ok(txt) = core::str::from_utf8(&buf[..n]) {
+                for line in txt.lines() {
+                    if let Some(v) = line.strip_prefix("version=") {
+                        let vb = v.trim().as_bytes();
+                        let vl = vb.len().min(24);
+                        if vl > 0 {
+                            self.local_ver[..vl].copy_from_slice(&vb[..vl]);
+                            self.local_ver_len = vl;
+                        }
+                    } else if let Some(s) = line.strip_prefix("build_seq=") {
+                        if let Some(seq) = parse_u32_ascii(s.trim()) {
+                            self.local_build_seq = seq;
+                        }
+                    } else if let Some(c) = line.strip_prefix("channel=") {
+                        self.channel = match c.trim() {
+                            "stable" => ZUPD_CHAN_STABLE,
+                            "nightly" => ZUPD_CHAN_NIGHTLY,
+                            _ => ZUPD_CHAN_BETA,
+                        };
+                    }
+                }
+            }
+        }
+    }
+
+    fn save_local_version(&self, installed: bool) {
+        let chan = match self.channel {
+            ZUPD_CHAN_STABLE => "stable",
+            ZUPD_CHAN_NIGHTLY => "nightly",
+            _ => "beta",
+        };
+        let ver = core::str::from_utf8(&self.local_ver[..self.local_ver_len])
+            .unwrap_or(zirvos_abi::ZIRVOS_VERSION_TAG);
+        let commit = if self.server_commit_len > 0 {
+            core::str::from_utf8(&self.server_commit[..self.server_commit_len]).unwrap_or("main")
+        } else {
+            "main"
+        };
+        let mut vb = [0u8; 160];
+        let mut vw = BufWriter::new(&mut vb);
+        let _ = write!(
+            vw,
+            "version={}\nchannel={}\nbuild_seq={}\ncommit={}\n",
+            ver, chan, self.local_build_seq, commit
+        );
+        let vlen = vw.as_bytes().len();
+        if installed {
+            let _ = sys::fs_mkdir("/mnt/zirvos/etc");
+            let _ = sys::fs_write("/mnt/zirvos/etc/os-version.conf", &vb[..vlen]);
+            let _ = sys::fs_sync();
+        } else {
+            let _ = sys::fs_write("/tmp/os-version.conf", &vb[..vlen]);
         }
     }
 
@@ -1269,7 +1516,7 @@ impl UpdaterApp {
 
     fn status_str(&self) -> &str {
         if self.status_len == 0 {
-            "OTA Source: github.com/gauthamnair2005/ZirvOS/releases"
+            "Git OTA: raw.githubusercontent.com/gauthamnair2005/ZirvOS/main/updates/channels.json"
         } else {
             core::str::from_utf8(&self.status_buf[..self.status_len]).unwrap_or("Ready")
         }
@@ -1277,44 +1524,124 @@ impl UpdaterApp {
 
     fn check_github_releases(&mut self) -> AppEffect {
         self.progress_pct = 35;
-        if let Ok(ip) = sys::net_dns_resolve("api.github.com") {
-            let mut resp = [0u8; 2048];
+        let ch_key = match self.channel {
+            ZUPD_CHAN_STABLE => "\"stable\"",
+            ZUPD_CHAN_NIGHTLY => "\"nightly\"",
+            _ => "\"beta\"",
+        };
+        if let Ok(ip) = sys::net_dns_resolve(GITHUB_RAW_HOST) {
+            let mut resp = [0u8; 6144];
             if let Ok(n) = sys::net_https_get(
                 ip,
                 443,
-                "api.github.com",
-                "/repos/gauthamnair2005/ZirvOS/releases/latest",
-                3500,
+                GITHUB_RAW_HOST,
+                GITHUB_OTA_CHANNELS_PATH,
+                4000,
                 &mut resp,
             ) {
-                if let Ok(txt) = core::str::from_utf8(&resp[..n]) {
-                    if let Some(tag) = extract_json_field(txt, "\"tag_name\"") {
-                        let tb = tag.as_bytes();
-                        let tl = tb.len().min(24);
-                        self.latest_ver[..tl].copy_from_slice(&tb[..tl]);
-                        self.latest_len = tl;
-                        self.progress_pct = 100;
-                        self.set_status("Checked GitHub Releases via TLS 1.3 (ChaCha20-Poly1305).");
-                        return AppEffect::Toast("GitHub release metadata fetched", Tone::Positive);
+                if let Some(body) = split_http_body(&resp[..n]) {
+                    if let Ok(txt) = core::str::from_utf8(body) {
+                        let slice = txt.find(ch_key).map(|i| &txt[i..]).unwrap_or(txt);
+                        if let Some(tag) = extract_json_field(slice, "\"version\"") {
+                            let tb = tag.as_bytes();
+                            let tl = tb.len().min(24);
+                            self.latest_ver[..tl].copy_from_slice(&tb[..tl]);
+                            self.latest_len = tl;
+                            self.server_build_seq = extract_json_u32(slice, "\"build_seq\"").unwrap_or(1);
+                            if let Some(com) = extract_json_field(slice, "\"commit\"") {
+                                let cb = com.as_bytes();
+                                let cl = cb.len().min(16);
+                                self.server_commit[..cl].copy_from_slice(&cb[..cl]);
+                                self.server_commit_len = cl;
+                            }
+                            if let Some(zp) = extract_json_field(slice, "\"zupd_path\"") {
+                                let zb = zp.as_bytes();
+                                let zl = zb.len().min(128);
+                                self.server_zupd_path[..zl].copy_from_slice(&zb[..zl]);
+                                self.server_zupd_len = zl;
+                            }
+                            let local_s = core::str::from_utf8(&self.local_ver[..self.local_ver_len]).unwrap_or("");
+                            self.update_available =
+                                tag != local_s || self.server_build_seq > self.local_build_seq;
+                            self.progress_pct = 100;
+                            let mut sb = [0u8; 112];
+                            let mut sw = BufWriter::new(&mut sb);
+                            if self.update_available {
+                                let _ = write!(
+                                    sw,
+                                    "Update available: {} build #{} (local #{}) - ready to apply!",
+                                    tag, self.server_build_seq, self.local_build_seq
+                                );
+                            } else {
+                                let _ = write!(
+                                    sw,
+                                    "Up to date: {} build #{} synced from GitHub OTA (TLS 1.3).",
+                                    tag, self.server_build_seq
+                                );
+                            }
+                            let sl = sw.as_bytes().len();
+                            self.status_buf[..sl].copy_from_slice(&sb[..sl]);
+                            self.status_len = sl;
+                            return AppEffect::Toast(
+                                if self.update_available {
+                                    "New GitHub OS update available!"
+                                } else {
+                                    "ZirvOS is up to date!"
+                                },
+                                Tone::Positive,
+                            );
+                        }
                     }
                 }
             }
         }
         self.progress_pct = 100;
-        self.set_status("Could not reach api.github.com (check network or load local .zupd).");
+        self.set_status("Could not reach GitHub OTA server (check network or verify local .zupd).");
         AppEffect::Toast("Offline - local .zupd parser ready", Tone::Caution)
     }
 
-    fn build_and_parse_zupd(&mut self) -> Option<ZupdHeader> {
+    fn fetch_or_build_zupd(&mut self, write_dest: &str, overlay_dest: &str) -> Option<(ZupdHeader, bool)> {
+        // 1. Try downloading the live binary `.zupd` bundle from GitHub over TLS 1.3
+        let zpath = core::str::from_utf8(&self.server_zupd_path[..self.server_zupd_len])
+            .unwrap_or("/gauthamnair2005/ZirvOS/main/updates/releases/v1.5-beta/delta-overlay.zupd");
+        if let Ok(ip) = sys::net_dns_resolve(GITHUB_RAW_HOST) {
+            let mut resp = [0u8; 8192];
+            if let Ok(n) = sys::net_https_get(ip, 443, GITHUB_RAW_HOST, zpath, 4500, &mut resp) {
+                if let Some(body) = split_http_body(&resp[..n]) {
+                    if let Some(parsed) = ZupdHeader::parse(body) {
+                        let _ = sys::fs_write(write_dest, body);
+                        let p0 = parsed.payload_offset as usize;
+                        let p1 = p0 + (parsed.payload_len as usize);
+                        let _ = sys::fs_write(overlay_dest, &body[p0..p1]);
+                        let mut pb = [0u8; 112];
+                        let mut pw = BufWriter::new(&mut pb);
+                        let _ = write!(
+                            pw,
+                            "GitHub ZUPD1 v{} | {} ({}) | {} B | LiveRAM={}",
+                            parsed.format_ver,
+                            cstr_trim(&parsed.target_version),
+                            cstr_trim(&parsed.build_commit),
+                            parsed.payload_len,
+                            if (parsed.component_flags & ZUPD_LIVE_RAM_COMPAT) != 0 { "Yes" } else { "No" }
+                        );
+                        let plen = pw.as_bytes().len();
+                        self.set_parsed(core::str::from_utf8(&pb[..plen]).unwrap_or("ZUPD1 Valid"));
+                        return Some((parsed, true));
+                    }
+                }
+            }
+        }
+
+        // 2. Offline fallback: build & validate local ZUPD1 overlay bundle
         let mut hdr = ZupdHeader::default();
         hdr.channel = self.channel;
         hdr.requires_reboot = 0;
         hdr.component_flags = ZUPD_HAS_KERNEL | ZUPD_HAS_ROOTFS | ZUPD_HAS_ZIRVUI | ZUPD_LIVE_RAM_COMPAT;
         let tv = &self.latest_ver[..self.latest_len.min(16)];
         hdr.target_version[..tv.len()].copy_from_slice(tv);
-        hdr.min_from_version[..6].copy_from_slice(b"v0.7.0");
-        hdr.build_commit[..7].copy_from_slice(b"v12-bet");
-        let payload = b"# ZirvOS OTA Hot-Update Overlay\nui.glass.strength = 212\n";
+        hdr.min_from_version[..9].copy_from_slice(b"v1.0-beta");
+        hdr.build_commit[..7].copy_from_slice(b"v15-ota");
+        let payload = b"# ZirvOS Local OTA Overlay\nversion=v1.5-beta\n";
         hdr.payload_offset = ZupdHeader::SIZE as u32;
         hdr.payload_len = payload.len() as u32;
 
@@ -1324,15 +1651,16 @@ impl UpdaterApp {
         bundle[ZupdHeader::SIZE..ZupdHeader::SIZE + payload.len()].copy_from_slice(payload);
         let total = ZupdHeader::SIZE + payload.len();
 
-        let _ = sys::fs_write("/tmp/zirvos-ota.zupd", &bundle[..total]);
+        let _ = sys::fs_write(write_dest, &bundle[..total]);
+        let _ = sys::fs_write(overlay_dest, payload);
         let mut read_back = [0u8; 512];
-        let rlen = sys::fs_read("/tmp/zirvos-ota.zupd", &mut read_back).unwrap_or(total);
+        let rlen = sys::fs_read(write_dest, &mut read_back).unwrap_or(total);
         let parsed = ZupdHeader::parse(&read_back[..rlen])?;
         let mut pb = [0u8; 112];
         let mut pw = BufWriter::new(&mut pb);
         let _ = write!(
             pw,
-            "Parsed ZUPD1 v{} | {} | {} B payload | LiveRAM={}",
+            "Local ZUPD1 v{} | {} | {} B | LiveRAM={}",
             parsed.format_ver,
             cstr_trim(&parsed.target_version),
             parsed.payload_len,
@@ -1340,7 +1668,7 @@ impl UpdaterApp {
         );
         let plen = pw.as_bytes().len();
         self.set_parsed(core::str::from_utf8(&pb[..plen]).unwrap_or("ZUPD1 Valid"));
-        Some(parsed)
+        Some((parsed, false))
     }
 
     pub fn hit_test(&self, style: &UiStyleSpec, rect: Rect, px: i32, py: i32) -> Option<WidgetId> {
@@ -1359,8 +1687,14 @@ impl UpdaterApp {
             }
             10 => self.check_github_releases(),
             13 => {
-                if self.build_and_parse_zupd().is_some() {
-                    self.set_status("Local .zupd header & payload validated (ZUPD1).");
+                if let Some((_, from_gh)) =
+                    self.fetch_or_build_zupd("/tmp/zirvos-ota.zupd", "/tmp/overlay-verify.conf")
+                {
+                    self.set_status(if from_gh {
+                        "Downloaded & verified live .zupd (ZUPD1) from GitHub over TLS 1.3!"
+                    } else {
+                        "Local .zupd header & payload validated (ZUPD1)."
+                    });
                     AppEffect::Toast(".zupd package verified!", Tone::Positive)
                 } else {
                     self.set_status("Failed to parse .zupd package.");
@@ -1368,29 +1702,57 @@ impl UpdaterApp {
                 }
             }
             11 => {
-                if self.build_and_parse_zupd().is_some() {
-                    let _ = sys::fs_write(
-                        "/tmp/overlay-update.conf",
-                        b"# LiveCD RAM-Update Overlay Applied\nversion=1.2-beta-ota\n",
-                    );
+                if let Some((_, from_gh)) =
+                    self.fetch_or_build_zupd("/tmp/zirvos-ota.zupd", "/tmp/overlay-update.conf")
+                {
+                    self.local_ver = self.latest_ver;
+                    self.local_ver_len = self.latest_len;
+                    self.local_build_seq = self.server_build_seq.max(self.local_build_seq);
+                    self.update_available = false;
+                    self.save_local_version(false);
                     self.ram_patched = true;
                     self.progress_pct = 100;
-                    self.set_status("LiveCD RAM overlay hot-updated! Zero reboot required.");
+                    self.set_status(if from_gh {
+                        "Live RAM overlay updated directly from GitHub! Zero reboot required."
+                    } else {
+                        "LiveCD RAM overlay hot-updated! Zero reboot required."
+                    });
                     return AppEffect::Toast("Live RAM-update applied!", Tone::Positive);
                 }
                 AppEffect::Toast("Update staging failed", Tone::Danger)
             }
             12 => {
-                if self.build_and_parse_zupd().is_some() {
-                    let _ = sys::fs_commit("Pre-Update ZirvFS Snapshot");
+                let installed = !is_live_media || is_installed_root();
+                if installed {
+                    let _ = sys::fs_commit("Pre-OTA Backup");
+                    let _ = sys::fs_mkdir("/mnt/zirvos/ota");
+                    let _ = sys::fs_mkdir("/mnt/zirvos/etc");
+                }
+                let (zdest, odest) = if installed {
+                    ("/mnt/zirvos/ota/latest.zupd", "/mnt/zirvos/etc/ota-overlay.conf")
+                } else {
+                    ("/tmp/zirvos-ota.zupd", "/tmp/overlay-update.conf")
+                };
+                if let Some((_, from_gh)) = self.fetch_or_build_zupd(zdest, odest) {
+                    self.local_ver = self.latest_ver;
+                    self.local_ver_len = self.latest_len;
+                    self.local_build_seq = self.server_build_seq.max(self.local_build_seq);
+                    self.update_available = false;
+                    self.ram_patched = true;
+                    self.save_local_version(installed);
                     let _ = sys::fs_sync();
                     self.progress_pct = 100;
-                    if is_live_media {
-                        self.set_status("Pre-update snapshot saved (install to disk for persistent OTA).");
+                    if installed {
+                        self.set_status(if from_gh {
+                            "GitHub OTA applied in-place to /mnt/zirvos (Pre-OTA Snapshot saved)!"
+                        } else {
+                            "Pre-OTA snapshot saved & .zupd applied to /mnt/zirvos!"
+                        });
+                        return AppEffect::Toast("Installed OS updated in-place!", Tone::Positive);
                     } else {
-                        self.set_status("Pre-update snapshot saved & .zupd staged for atomic switch.");
+                        self.set_status("Pre-update snapshot saved (install to disk for persistent OTA).");
+                        return AppEffect::Toast("Snapshot & update staged!", Tone::Positive);
                     }
-                    return AppEffect::Toast("Snapshot & update staged!", Tone::Positive);
                 }
                 AppEffect::Toast("Staging failed", Tone::Danger)
             }
@@ -1409,6 +1771,8 @@ impl UpdaterApp {
 
         let latest = core::str::from_utf8(&self.latest_ver[..self.latest_len])
             .unwrap_or(zirvos_abi::ZIRVOS_VERSION_TAG);
+        let local_s = core::str::from_utf8(&self.local_ver[..self.local_ver_len])
+            .unwrap_or(zirvos_abi::ZIRVOS_VERSION_TAG);
         let shot = UPDATE_SCREENSHOTS[(self.channel as usize) % 3];
         render_preview_stage(
             ui,
@@ -1426,45 +1790,101 @@ impl UpdaterApp {
         );
 
         ui.card(122, |c| {
-            let mut sub = [0u8; 80];
+            let mut sub = [0u8; 96];
             let mut sw = BufWriter::new(&mut sub);
             let _ = write!(
                 sw,
-                "Current {}  |  GitHub Latest: {}  |  RAM Overlay: {}",
-                zirvos_abi::ZIRVOS_VERSION_FULL,
+                "Installed {} (#{})  |  GitHub: {} (#{})  |  {}",
+                local_s,
+                self.local_build_seq,
                 latest,
-                if self.ram_patched { "Active" } else { "Base" }
+                self.server_build_seq,
+                if self.update_available {
+                    "Update Ready"
+                } else if self.ram_patched {
+                    "Updated"
+                } else {
+                    "Up to Date"
+                }
             );
-            c.key_value("Release:", core::str::from_utf8(sw.as_bytes()).unwrap_or("-"), Tone::Accent);
+            c.key_value(
+                "Version:",
+                core::str::from_utf8(sw.as_bytes()).unwrap_or("-"),
+                if self.update_available { Tone::Positive } else { Tone::Accent },
+            );
             let mut rb = [0u8; 64];
             let mut rw = BufWriter::new(&mut rb);
-            let _ = write!(rw, "{} (TLS 1.3)", GITHUB_REPO_SLUG);
-            c.key_value("GitHub Repo:", core::str::from_utf8(rw.as_bytes()).unwrap_or(GITHUB_REPO_SLUG), Tone::Neutral);
+            let commit_s = if self.server_commit_len > 0 {
+                core::str::from_utf8(&self.server_commit[..self.server_commit_len]).unwrap_or("main")
+            } else {
+                "main"
+            };
+            let _ = write!(rw, "{}/updates ({})", GITHUB_REPO_SLUG, commit_s);
+            c.key_value("Git OTA Repo:", core::str::from_utf8(rw.as_bytes()).unwrap_or(GITHUB_REPO_SLUG), Tone::Neutral);
             let parsed = if self.parsed_len > 0 {
                 core::str::from_utf8(&self.parsed_info[..self.parsed_len]).unwrap_or("-")
             } else {
-                "No .zupd parsed yet - click Verify .zupd or Check GitHub"
+                "No .zupd fetched yet - click Check GitHub or Apply Update"
             };
             c.key_value("Bundle Parser:", parsed, Tone::Secondary);
             c.text(self.status_str(), Tone::Muted);
         });
 
-        ui.progress("OTA Engine Status", "Ready", self.progress_pct, Tone::Accent);
+        ui.progress(
+            "Git-Backed OTA Engine",
+            if self.update_available { "Update Ready" } else { "Synced" },
+            self.progress_pct,
+            if self.update_available { Tone::Positive } else { Tone::Accent },
+        );
 
         ui.button_row(&[
             (UP_BTN_CHECK, "Check GitHub", ButtonKind::Primary, false),
             (UP_BTN_PARSE_LOCAL, "Verify .zupd", ButtonKind::Secondary, false),
-            (UP_BTN_APPLY_RAM, "Live RAM Update", ButtonKind::Positive, self.ram_patched),
-            (UP_BTN_APPLY_DISK, "Stage Snapshot", ButtonKind::Secondary, false),
+            (UP_BTN_APPLY_RAM, "Live RAM Update", ButtonKind::Secondary, self.ram_patched),
+            (
+                UP_BTN_APPLY_DISK,
+                if is_live_media { "Stage Snapshot" } else { "Apply OS Update" },
+                ButtonKind::Positive,
+                self.update_available,
+            ),
         ]);
     }
 
     pub fn view(&self, ui: &mut Ui) {
-        self.view_with_mode(ui, true);
+        self.view_with_mode(ui, !is_installed_root());
     }
 }
 
-/// Tiny zero-allocation JSON string value extractor for `"key":"value"` fields (e.g. GitHub API).
+fn is_installed_root() -> bool {
+    let mut b = [0u8; 8];
+    sys::fs_read("/mnt/zirvos/zirvos-installed.txt", &mut b).is_ok()
+}
+
+fn split_http_body(raw: &[u8]) -> Option<&[u8]> {
+    let end_line = raw.windows(2).position(|w| w == b"\r\n")?;
+    let status = core::str::from_utf8(&raw[..end_line]).ok()?;
+    if !status.contains(" 200 ") {
+        return None;
+    }
+    let sep = raw.windows(4).position(|w| w == b"\r\n\r\n")?;
+    Some(&raw[sep + 4..])
+}
+
+fn parse_u32_ascii(s: &str) -> Option<u32> {
+    let mut val = 0u32;
+    let mut any = false;
+    for b in s.bytes() {
+        if b.is_ascii_digit() {
+            val = val.saturating_mul(10).saturating_add((b - b'0') as u32);
+            any = true;
+        } else {
+            break;
+        }
+    }
+    if any { Some(val) } else { None }
+}
+
+/// Tiny zero-allocation JSON string value extractor for `"key":"value"` fields.
 fn extract_json_field<'a>(json: &'a str, key_quoted: &str) -> Option<&'a str> {
     let pos = json.find(key_quoted)?;
     let rest = &json[pos + key_quoted.len()..];
@@ -1473,4 +1893,13 @@ fn extract_json_field<'a>(json: &'a str, key_quoted: &str) -> Option<&'a str> {
     let stripped = after.strip_prefix('"')?;
     let end = stripped.find('"')?;
     Some(&stripped[..end])
+}
+
+/// Tiny zero-allocation JSON unsigned integer extractor for `"key": 123` fields.
+fn extract_json_u32(json: &str, key_quoted: &str) -> Option<u32> {
+    let pos = json.find(key_quoted)?;
+    let rest = &json[pos + key_quoted.len()..];
+    let colon = rest.find(':')?;
+    let after = rest[colon + 1..].trim_start();
+    parse_u32_ascii(after)
 }

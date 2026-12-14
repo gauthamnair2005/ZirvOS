@@ -255,6 +255,11 @@ def build_site() -> None:
     if assets_dir.exists():
         shutil.copytree(assets_dir, OUT_DIR / "assets", dirs_exist_ok=True)
 
+    # Mirror Git-backed OTA Update & App Store Registry (`updates/`) to GitHub Pages
+    updates_src = REPO_ROOT / "updates"
+    if updates_src.exists():
+        shutil.copytree(updates_src, OUT_DIR / "updates", dirs_exist_ok=True)
+
     # Compile docs bundle + search index
     data_dir = OUT_DIR / "data"
     data_dir.mkdir(parents=True, exist_ok=True)

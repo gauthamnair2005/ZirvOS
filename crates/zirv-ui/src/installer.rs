@@ -11,7 +11,7 @@ use core::fmt::Write;
 use zirv_sdk::{AppEffect, ButtonKind, Rect, Tone, Ui, UiStyleSpec, WidgetId};
 use zirv_shell::{cstr_trim, sys, BufWriter};
 use zirvos_abi::{
-    DiskRecord, FormatZirvFsExRequest, KeyCode, KeyEvent, UserCreateRequest, UserRole,
+    DiskRecord, FormatZirvFsExRequest, KeyCode, KeyEvent, PowerAction, UserCreateRequest, UserRole,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -29,6 +29,7 @@ const ID_TOGGLE_ENC: WidgetId = WidgetId(20);
 const ID_FOCUS_USER: WidgetId = WidgetId(21);
 const ID_FOCUS_PASS: WidgetId = WidgetId(22);
 const ID_INSTALL_NOW: WidgetId = WidgetId(30);
+const ID_REBOOT_NOW: WidgetId = WidgetId(31);
 const ID_DISK_BASE: usize = 100; // 100..=107
 
 pub struct InstallerApp {
@@ -112,7 +113,7 @@ impl InstallerApp {
         // until the Installer unlocks them in `run_install()`. Never confuse that with LiveCD media!
         d.is_live_media == 0
             && !name.starts_with("ram")
-            && d.capacity_bytes >= 8 * 1024 * 1024
+            && d.capacity_bytes >= 16 * 1024 * 1024
     }
 
     pub fn refresh(&mut self) {
@@ -184,27 +185,39 @@ impl InstallerApp {
         let disk = self.disks[sel];
         let disk_idx = disk.index as usize;
         let total_sectors = disk.sector_count;
-        if total_sectors < 4096 {
-            self.set_status("Target disk is too small for ZirvOS installation.");
+        let cap_mb = disk.capacity_bytes / (1024 * 1024);
+        if total_sectors < 32_768 {
+            self.set_status("Target disk is too small (need at least 16 MB for UEFI ESP + ZirvFS).");
             return AppEffect::Toast("Target disk too small", Tone::Danger);
         }
 
-        // Step 1: GPT Partition Table (Protective MBR + GPT Header)
-        self.progress_pct = 20;
-        let _ = sys::fs_part_init_gpt(disk_idx, false);
+        // Step 1: GPT Partition Table (Protective MBR + Primary/Backup GPT + wipe stale Uberblocks)
+        self.progress_pct = 15;
+        if sys::fs_part_init_gpt(disk_idx, true).is_err() {
+            self.set_status("Failed to initialize GPT partition table on target drive.");
+            return AppEffect::Toast("GPT initialization failed", Tone::Danger);
+        }
 
-        // Step 2: EFI System Partition (FAT32) + ZirvFS v2.0 Root Partition
-        self.progress_pct = 40;
+        // Step 2: EFI System Partition (36-64 MiB FAT32 on >=96 MiB drives; 12 MiB FAT16 on smaller drives)
+        self.progress_pct = 30;
+        let esp_mib: u32 = if cap_mb >= 96 {
+            ((cap_mb / 4).clamp(36, 64)) as u32
+        } else {
+            12
+        };
         let mut esp_req = zirvos_abi::PartAddRequest {
             disk_index: disk.index,
             kind: 2, // EFI System
             _pad: [0; 3],
-            size_mib: ((disk.capacity_bytes / (1024 * 1024)) / 8).clamp(4, 64) as u32,
+            size_mib: esp_mib,
             name: [0; 32],
         };
         let esp_name = b"ZirvOS-ESP";
         esp_req.name[..esp_name.len()].copy_from_slice(esp_name);
-        let _ = sys::fs_part_add(&esp_req);
+        let Ok(esp_part) = sys::fs_part_add(&esp_req) else {
+            self.set_status("Failed to create EFI System Partition.");
+            return AppEffect::Toast("ESP partition creation failed", Tone::Danger);
+        };
 
         let mut root_req = zirvos_abi::PartAddRequest {
             disk_index: disk.index,
@@ -215,16 +228,26 @@ impl InstallerApp {
         };
         let root_name = b"ZirvOS-Root";
         root_req.name[..root_name.len()].copy_from_slice(root_name);
-        let root_part = sys::fs_part_add(&root_req).unwrap_or(0);
+        let Ok(root_part) = sys::fs_part_add(&root_req) else {
+            self.set_status("Failed to create ZirvFS Root partition.");
+            return AppEffect::Toast("Root partition creation failed", Tone::Danger);
+        };
 
-        // Step 3: Format ZirvFS v2.0 (with optional ChaCha20-Poly1305 AEAD encryption)
-        self.progress_pct = 65;
+        // Step 3: Format Partition 1 as UEFI ESP (FAT32/FAT16 + VFAT LFN) & install BOOTX64.EFI + Zirvium + RootFS!
+        self.progress_pct = 52;
+        if sys::fs_install_esp(disk_idx, esp_part, true).is_err() {
+            self.set_status("Failed to write UEFI bootloader & kernel to EFI System Partition.");
+            return AppEffect::Toast("UEFI ESP installation failed", Tone::Danger);
+        }
+
+        // Step 4: Format Partition 2 as persistent ZirvFS v2.0 (with optional ChaCha20-Poly1305 AEAD encryption)
+        self.progress_pct = 72;
         let mut req = FormatZirvFsExRequest {
             disk_index: disk.index,
             part_index: root_part,
             redundancy: 1,
             media_profile: 255, // Auto-detect SSD/HDD
-            flags: 0x02 | if self.encrypt_volume { 0x04 } else { 0 },
+            flags: 0x01 | 0x02 | if self.encrypt_volume { 0x04 } else { 0 },
             pass_len: 0,
             label: [0; 24],
             passphrase: [0; 64],
@@ -239,16 +262,30 @@ impl InstallerApp {
             req.passphrase[..n].copy_from_slice(&self.password[..n]);
             req.pass_len = n as u8;
         }
-        if let Err(_) = sys::fs_format_zirvfs_ex(&req) {
+        if sys::fs_format_zirvfs_ex(&req).is_err() {
             self.set_status("ZirvFS format failed on selected drive.");
             return AppEffect::Toast("Installation failed during format", Tone::Danger);
         }
 
-        // Step 4: Provision Administrator account (installer_override = 1)
-        self.progress_pct = 82;
+        // Step 5: Provision & persist Administrator account onto /mnt/zirvos/etc/users.db
+        self.progress_pct = 86;
+        let _ = sys::fs_mkdir("/mnt/zirvos/etc");
+        let _ = sys::fs_mkdir("/mnt/zirvos/home");
+        let _ = sys::fs_mkdir("/mnt/zirvos/apps");
+        let _ = sys::fs_mkdir("/mnt/zirvos/ota");
+        let mut vb = [0u8; 160];
+        let mut vw = BufWriter::new(&mut vb);
+        let _ = write!(
+            vw,
+            "version={}\nchannel=beta\nbuild_seq={}\ncommit=base\n",
+            zirvos_abi::ZIRVOS_VERSION_TAG,
+            zirvos_abi::ZIRVOS_BUILD_SEQ,
+        );
+        let vlen = vw.as_bytes().len();
+        let _ = sys::fs_write("/mnt/zirvos/etc/os-version.conf", &vb[..vlen]);
         let uname = core::str::from_utf8(&self.username[..self.user_len]).unwrap_or("zirv");
         let pass = core::str::from_utf8(&self.password[..self.pass_len]).unwrap_or("zirv");
-        if !uname.is_empty() && uname != "zirv" && uname != "user" && uname != "guest" {
+        if !uname.is_empty() && uname != "guest" {
             let mut ureq = UserCreateRequest::default();
             ureq.role = UserRole::Admin as u8;
             ureq.installer_override = 1;
@@ -258,23 +295,32 @@ impl InstallerApp {
             let pn = pass.len().min(ureq.password.len());
             ureq.password[..pn].copy_from_slice(&pass.as_bytes()[..pn]);
             let _ = sys::user_create(&ureq);
+            let mut hb = [0u8; 48];
+            let mut hw = BufWriter::new(&mut hb);
+            let _ = write!(hw, "/mnt/zirvos/home/{}", uname);
+            if let Ok(hp) = core::str::from_utf8(hw.as_bytes()) {
+                let _ = sys::fs_mkdir(hp);
+            }
         }
 
-        // Step 5: Write installation manifest & create Snapshot #1 ("Fresh Install")
+        // Step 6: Write persistent installation manifest onto /mnt/zirvos & create Snapshot #1 ("Fresh Install")
         self.progress_pct = 95;
-        let mut mb = [0u8; 256];
+        let mut mb = [0u8; 320];
         let mut mw = BufWriter::new(&mut mb);
         let _ = write!(
             mw,
-            "ZirvOS {} Installed\nDisk: {} ({})\nFS: ZirvFS v2.0 (Encrypted={})\nAdmin: {}\nGPT: ESP + Root\n",
+            "ZirvOS {} Installed\nDisk: {} ({})\nUEFI ESP: p{} ({} MiB, BOOTX64.EFI + zirvium.elf + rootfs.zirvfs)\nRoot FS: p{} ZirvFS v2.0 (Encrypted={})\nAdmin: {}\n",
             zirvos_abi::ZIRVOS_VERSION_FULL,
             cstr_trim(&disk.name),
             cstr_trim(&disk.model),
+            esp_part,
+            esp_mib,
+            root_part,
             if self.encrypt_volume { "Yes" } else { "No" },
             uname,
         );
         let mlen = mw.as_bytes().len();
-        let _ = sys::fs_write("/tmp/zirvos-installed.txt", &mb[..mlen]);
+        let _ = sys::fs_write("/mnt/zirvos/zirvos-installed.txt", &mb[..mlen]);
         let _ = sys::fs_commit("Fresh Install");
         let _ = sys::fs_sync();
 
@@ -282,9 +328,9 @@ impl InstallerApp {
         let mut sw = BufWriter::new(&mut sb);
         let _ = write!(
             sw,
-            "Installed on {} ({} MB) | ZirvFS v2.0{} | Admin: {}",
+            "Installed on {} ({} MB) | Bootable UEFI ESP + ZirvFS v2.0{} | Admin: {}",
             cstr_trim(&disk.name),
-            disk.capacity_bytes / (1024 * 1024),
+            cap_mb,
             if self.encrypt_volume { " + AEAD" } else { "" },
             uname
         );
@@ -292,8 +338,8 @@ impl InstallerApp {
         self.installed_summary[..self.installed_len].copy_from_slice(&sb[..self.installed_len]);
         self.progress_pct = 100;
         self.step = InstallStep::Complete;
-        self.set_status("ZirvOS installation finished successfully!");
-        AppEffect::Toast("ZirvOS installed to disk!", Tone::Positive)
+        self.set_status("Bootable ZirvOS installation finished successfully!");
+        AppEffect::Toast("ZirvOS installed — ready to boot from disk!", Tone::Positive)
     }
 
     pub fn hit_test(&self, style: &UiStyleSpec, rect: Rect, px: i32, py: i32) -> Option<WidgetId> {
@@ -355,6 +401,10 @@ impl InstallerApp {
                 AppEffect::Redraw
             }
             30 => self.execute_install(),
+            31 => {
+                let _ = sys::fs_sync();
+                sys::power_control(PowerAction::Reboot)
+            }
             _ => AppEffect::None,
         }
     }
@@ -473,7 +523,7 @@ impl InstallerApp {
             InstallStep::Summary => {
                 ui.status_banner(
                     "Ready to Install ZirvOS",
-                    "The selected drive will be partitioned as GPT (FAT32 ESP + ZirvFS v2.0 Root).",
+                    "Target drive will be formatted as GPT (UEFI ESP + ZirvFS v2.0 Root).",
                     Tone::Caution,
                 );
                 ui.card(130, |c| {
@@ -505,11 +555,14 @@ impl InstallerApp {
                 );
                 ui.progress("Installation Progress", "100%", self.progress_pct.max(100), Tone::Positive);
                 ui.card(100, |c| {
-                    c.text("GPT EFI System Partition and ZirvFS v2.0 Root were created.", Tone::Neutral);
-                    c.text("Snapshot #1 ('Fresh Install') was saved for instant rollback.", Tone::Secondary);
-                    c.text("You may continue testing in LiveCD or Restart from the Start Menu.", Tone::Muted);
+                    c.text("Bootable UEFI ESP (BOOTX64.EFI + Zirvium + RootFS) & ZirvFS v2.0 installed.", Tone::Neutral);
+                    c.text("Snapshot #1 ('Fresh Install') and /mnt/zirvos/zirvos-installed.txt saved.", Tone::Secondary);
+                    c.text("Remove LiveCD media and reboot to start directly from this drive!", Tone::Muted);
                 });
-                ui.button(ID_STEP_BACK, "Install to Another Drive", ButtonKind::Secondary, false);
+                ui.button_row(&[
+                    (ID_STEP_BACK, "Install to Another Drive", ButtonKind::Secondary, false),
+                    (ID_REBOOT_NOW, "Restart Now", ButtonKind::Positive, true),
+                ]);
             }
         }
     }

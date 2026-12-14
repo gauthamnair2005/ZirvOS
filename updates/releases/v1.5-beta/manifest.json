@@ -1,0 +1,16 @@
+{
+    "schema":  1,
+    "version":  "v1.5-beta",
+    "channel":  "beta",
+    "build_seq":  1,
+    "commit":  "6c7fc90",
+    "published_utc":  "2026-12-14T05:46:09Z",
+    "rootfs_merkle":  "4bcc3130aedd292392141d33612d496cf4f57aed27ba1156ff0a6b3edbac02f4",
+    "delta_zupd":  {
+                       "path":  "/gauthamnair2005/ZirvOS/main/updates/releases/v1.5-beta/delta-overlay.zupd",
+                       "size_bytes":  498,
+                       "sha256":  "039675c88a8b65c346eb6da40140b7a433958126525ac56b0f616d3a860f32c4"
+                   },
+    "full_zupd_url":  "https://github.com/gauthamnair2005/ZirvOS/releases/download/v1.5-beta/zirvos-update.zupd",
+    "notes":  "ZirvOS v1.5 Beta: bootable UEFI ESP installer, persistent ZirvFS v2.0 \u0026 Git OTA."
+}

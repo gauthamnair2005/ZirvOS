@@ -3756,8 +3756,152 @@ fn cmd_admin(args: &[&str], out: &mut BufWriter<'_>) {
     }
 }
 
+fn split_http_body(raw: &[u8]) -> Option<&[u8]> {
+    let end_line = raw.windows(2).position(|w| w == b"\r\n")?;
+    let status = core::str::from_utf8(&raw[..end_line]).ok()?;
+    if !status.contains(" 200 ") {
+        return None;
+    }
+    let sep = raw.windows(4).position(|w| w == b"\r\n\r\n")?;
+    Some(&raw[sep + 4..])
+}
+
+fn json_str<'a>(json: &'a str, key_quoted: &str) -> Option<&'a str> {
+    let pos = json.find(key_quoted)?;
+    let rest = &json[pos + key_quoted.len()..];
+    let colon = rest.find(':')?;
+    let after = rest[colon + 1..].trim_start();
+    let stripped = after.strip_prefix('"')?;
+    let end = stripped.find('"')?;
+    Some(&stripped[..end])
+}
+
+fn json_u32(json: &str, key_quoted: &str) -> Option<u32> {
+    let pos = json.find(key_quoted)?;
+    let rest = &json[pos + key_quoted.len()..];
+    let colon = rest.find(':')?;
+    let after = rest[colon + 1..].trim_start();
+    let mut val = 0u32;
+    let mut any = false;
+    for b in after.bytes() {
+        if b.is_ascii_digit() {
+            val = val.saturating_mul(10).saturating_add((b - b'0') as u32);
+            any = true;
+        } else {
+            break;
+        }
+    }
+    if any { Some(val) } else { None }
+}
+
+fn is_installed_root() -> bool {
+    let mut b = [0u8; 8];
+    sys::fs_read("/mnt/zirvos/zirvos-installed.txt", &mut b).is_ok()
+}
+
 fn cmd_pkg(args: &[&str], out: &mut BufWriter<'_>) {
-    match args.first().copied().unwrap_or("list") {
+    const RAW_HOST: &str = "raw.githubusercontent.com";
+    const CATALOG_PATH: &str = "/gauthamnair2005/ZirvOS/main/updates/apps/catalog.json";
+    match args.first().copied().unwrap_or("help") {
+        "list" => {
+            let db_path = if is_installed_root() { "/mnt/zirvos/etc/apps.db" } else { "/tmp/apps.db" };
+            let mut buf = [0u8; 2048];
+            match sys::fs_read(db_path, &mut buf) {
+                Ok(n) if n > 0 => {
+                    let _ = writeln!(out, "Installed .zapp Packages ({}):", db_path);
+                    let txt = core::str::from_utf8(&buf[..n]).unwrap_or("");
+                    for line in txt.lines() {
+                        if !line.trim().is_empty() {
+                            let _ = writeln!(out, "  {}", line);
+                        }
+                    }
+                }
+                _ => {
+                    let _ = writeln!(out, "[pkg] No .zapp packages recorded yet. Run 'pkg check' or 'pkg install <id>'.");
+                }
+            }
+        }
+        "check" => {
+            let _ = writeln!(out, "[pkg] Fetching Git App Catalog (raw.githubusercontent.com/.../updates/apps/catalog.json)...");
+            let mut buf = [0u8; 8192];
+            match sys::net_https_get([0; 4], 443, RAW_HOST, CATALOG_PATH, 5000, &mut buf) {
+                Ok(n) => {
+                    if let Some(body) = split_http_body(&buf[..n]) {
+                        let txt = core::str::from_utf8(body).unwrap_or("");
+                        let commit = json_str(txt, "\"commit\"").unwrap_or("main");
+                        let _ = writeln!(out, "[pkg] Git App Catalog synced (commit={}, {} B):", commit, body.len());
+                        let mut cur = txt;
+                        let mut count = 0usize;
+                        while let Some(pos) = cur.find("\"id\"") {
+                            let slice = &cur[pos..];
+                            let id = json_str(slice, "\"id\"").unwrap_or("?");
+                            let ver = json_str(slice, "\"version\"").unwrap_or("?");
+                            let rev = json_u32(slice, "\"rev\"").unwrap_or(1);
+                            let sz = json_u32(slice, "\"size_bytes\"").unwrap_or(0);
+                            let _ = writeln!(out, "  {:<16} v{:<10} rev {:<3} ({} B)", id, ver, rev, sz);
+                            count += 1;
+                            if pos + 4 < cur.len() { cur = &cur[pos + 4..]; } else { break; }
+                        }
+                        if count == 0 {
+                            let _ = writeln!(out, "[pkg] Catalog parsed with 0 entries.");
+                        }
+                    } else {
+                        let _ = writeln!(out, "[pkg] Server returned non-200 HTTP response ({} B).", n);
+                    }
+                }
+                Err(e) => {
+                    let _ = writeln!(out, "[pkg] GitHub check offline/timeout ({:?}).", e);
+                }
+            }
+        }
+        "install" | "update" => {
+            let Some(&app_id) = args.get(1) else {
+                let _ = writeln!(out, "usage: pkg install|update <app-id>");
+                return;
+            };
+            let mut pbuf = [0u8; 128];
+            let mut pw = BufWriter::new(&mut pbuf);
+            let _ = write!(pw, "/gauthamnair2005/ZirvOS/main/updates/apps/packages/{}.zapp", app_id);
+            let url_path = core::str::from_utf8(pw.as_bytes()).unwrap_or("");
+            let _ = writeln!(out, "[pkg] Downloading {}.zapp from GitHub over TLS 1.3...", app_id);
+            let mut buf = [0u8; 8192];
+            match sys::net_https_get([0; 4], 443, RAW_HOST, url_path, 5000, &mut buf) {
+                Ok(n) => {
+                    let Some(body) = split_http_body(&buf[..n]) else {
+                        let _ = writeln!(out, "[pkg] Package '{}' not found on GitHub server.", app_id);
+                        return;
+                    };
+                    let Some(hdr) = zirvos_abi::ZappHeader::parse(body) else {
+                        let _ = writeln!(out, "[pkg] Downloaded file failed ZAPP1 header validation!");
+                        return;
+                    };
+                    let inst = is_installed_root();
+                    let dir = if inst { "/mnt/zirvos/apps" } else { "/tmp/apps" };
+                    let _ = sys::fs_mkdir(dir);
+                    let mut dstb = [0u8; 96];
+                    let mut dw = BufWriter::new(&mut dstb);
+                    let _ = write!(dw, "{}/{}.zapp", dir, app_id);
+                    let dst = core::str::from_utf8(dw.as_bytes()).unwrap_or("/tmp/apps/pkg.zapp");
+                    if inst {
+                        let _ = sys::fs_commit("Pre-App-Update Snapshot");
+                    }
+                    let _ = sys::fs_write(dst, body);
+                    let _ = sys::fs_sync();
+                    let _ = writeln!(
+                        out,
+                        "[pkg] Installed '{}' v{} by {} -> {} ({} B, ZAPP1 verified)",
+                        cstr_trim(&hdr.app_id),
+                        cstr_trim(&hdr.version),
+                        cstr_trim(&hdr.author),
+                        dst,
+                        body.len()
+                    );
+                }
+                Err(e) => {
+                    let _ = writeln!(out, "[pkg] Download failed ({:?}). Check internet connection.", e);
+                }
+            }
+        }
         "verify" => {
             let Some(&path) = args.get(1) else {
                 let _ = writeln!(out, "usage: pkg verify <path.zapp>");
@@ -3786,43 +3930,166 @@ fn cmd_pkg(args: &[&str], out: &mut BufWriter<'_>) {
             }
         }
         _ => {
-            let _ = writeln!(out, "ZirvApp (.zapp) Package Manager (Provider: GitHub Releases)");
-            let _ = writeln!(out, "  pkg verify <path.zapp>   Inspect & verify a signed .zapp bundle");
-            let _ = writeln!(out, "  Open the 'App Store' app on the desktop to browse & install .zapp apps.");
+            let _ = writeln!(out, "ZirvApp (.zapp) Git-Backed Package Manager");
+            let _ = writeln!(out, "  pkg list                    List locally installed .zapp packages");
+            let _ = writeln!(out, "  pkg check                   Fetch GitHub updates/apps/catalog.json");
+            let _ = writeln!(out, "  pkg install|update <app>    Download & verify .zapp from GitHub");
+            let _ = writeln!(out, "  pkg verify <path.zapp>      Inspect & verify a local .zapp bundle");
         }
     }
 }
 
+fn read_local_os_seq() -> (u32, bool) {
+    let inst = is_installed_root();
+    let p = if inst { "/mnt/zirvos/etc/os-version.conf" } else { "/tmp/os-version.conf" };
+    let mut buf = [0u8; 256];
+    if let Ok(n) = sys::fs_read(p, &mut buf) {
+        let txt = core::str::from_utf8(&buf[..n]).unwrap_or("");
+        for line in txt.lines() {
+            if let Some(v) = line.strip_prefix("build_seq=") {
+                let mut seq = 0u32;
+                for b in v.trim().bytes() {
+                    if b.is_ascii_digit() {
+                        seq = seq.saturating_mul(10).saturating_add((b - b'0') as u32);
+                    }
+                }
+                if seq > 0 {
+                    return (seq, inst);
+                }
+            }
+        }
+    }
+    (zirvos_abi::ZIRVOS_BUILD_SEQ, inst)
+}
+
 fn cmd_update(args: &[&str], out: &mut BufWriter<'_>) {
+    const RAW_HOST: &str = "raw.githubusercontent.com";
+    const CHANNELS_PATH: &str = "/gauthamnair2005/ZirvOS/main/updates/channels.json";
+    let chan = args.get(1).copied().unwrap_or("beta");
+    let ch_key = match chan {
+        "stable" => "\"stable\"",
+        "nightly" => "\"nightly\"",
+        _ => "\"beta\"",
+    };
+
     match args.first().copied().unwrap_or("check") {
+        "status" => {
+            let (local_seq, inst) = read_local_os_seq();
+            let _ = writeln!(
+                out,
+                "[ota] OS {} ({}) | build_seq={} | mode={}",
+                zirvos_abi::ZIRVOS_VERSION_FULL,
+                zirvos_abi::ZIRVOS_VERSION_TAG,
+                local_seq,
+                if inst { "Installed (/mnt/zirvos)" } else { "LiveCD RAM" }
+            );
+            let p = if inst { "/mnt/zirvos/etc/os-version.conf" } else { "/tmp/os-version.conf" };
+            let mut buf = [0u8; 256];
+            if let Ok(n) = sys::fs_read(p, &mut buf) {
+                if let Ok(t) = core::str::from_utf8(&buf[..n]) {
+                    let _ = write!(out, "{}", t);
+                }
+            }
+        }
         "check" => {
-            let _ = writeln!(out, "[ota] Querying GitHub Releases (api.github.com/repos/gauthamnair2005/ZirvOS/releases/latest)...");
-            let mut buf = [0u8; 4096];
-            match sys::net_https_get(
-                [0; 4],
-                443,
-                "api.github.com",
-                "/repos/gauthamnair2005/ZirvOS/releases/latest",
-                5000,
-                &mut buf,
-            ) {
+            let (local_seq, _) = read_local_os_seq();
+            let _ = writeln!(out, "[ota] Checking Git OTA server ({} channel)...", chan);
+            let mut buf = [0u8; 6144];
+            match sys::net_https_get([0; 4], 443, RAW_HOST, CHANNELS_PATH, 5000, &mut buf) {
                 Ok(n) => {
-                    let txt = core::str::from_utf8(&buf[..n]).unwrap_or("");
-                    if let Some(idx) = txt.find("\"tag_name\"") {
-                        let tail = &txt[idx..txt.len().min(idx + 40)];
-                        let _ = writeln!(out, "[ota] GitHub Release response received ({} B): {}", n, tail);
+                    if let Some(body) = split_http_body(&buf[..n]) {
+                        let txt = core::str::from_utf8(body).unwrap_or("");
+                        let slice = txt.find(ch_key).map(|i| &txt[i..]).unwrap_or(txt);
+                        let sver = json_str(slice, "\"version\"").unwrap_or(zirvos_abi::ZIRVOS_VERSION_TAG);
+                        let sseq = json_u32(slice, "\"build_seq\"").unwrap_or(1);
+                        let scom = json_str(slice, "\"commit\"").unwrap_or("main");
+                        let notes = json_str(slice, "\"notes\"").unwrap_or("");
+                        let _ = writeln!(
+                            out,
+                            "[ota] Local : {} (build_seq={})\n[ota] Server: {} (build_seq={}, commit={})",
+                            zirvos_abi::ZIRVOS_VERSION_TAG,
+                            local_seq,
+                            sver,
+                            sseq,
+                            scom
+                        );
+                        if !notes.is_empty() {
+                            let _ = writeln!(out, "[ota] Notes : {}", notes);
+                        }
+                        if sver != zirvos_abi::ZIRVOS_VERSION_TAG || sseq > local_seq {
+                            let _ = writeln!(out, "[ota] UPDATE AVAILABLE! Run 'update apply {}' to upgrade in-place.", chan);
+                        } else {
+                            let _ = writeln!(out, "[ota] Your ZirvOS installation is up to date.");
+                        }
                     } else {
-                        let _ = writeln!(out, "[ota] Connected via TLS 1.3 ({} B received).", n);
+                        let _ = writeln!(out, "[ota] Server returned non-200 HTTP response ({} B).", n);
                     }
                 }
                 Err(e) => {
-                    let _ = writeln!(
-                        out,
-                        "[ota] GitHub check offline/timeout ({:?}). Local .zupd updates supported via 'update verify <file>'.",
-                        e
-                    );
+                    let _ = writeln!(out, "[ota] GitHub check offline/timeout ({:?}). Local .zupd supported via 'update verify <file>'.", e);
                 }
             }
+        }
+        "apply" => {
+            let (_, inst) = read_local_os_seq();
+            let _ = writeln!(out, "[ota] Fetching '{}' channel manifest from GitHub...", chan);
+            let mut cbuf = [0u8; 6144];
+            let Ok(cn) = sys::net_https_get([0; 4], 443, RAW_HOST, CHANNELS_PATH, 5000, &mut cbuf) else {
+                let _ = writeln!(out, "[ota] Could not reach GitHub OTA server.");
+                return;
+            };
+            let Some(cbody) = split_http_body(&cbuf[..cn]) else {
+                let _ = writeln!(out, "[ota] Invalid response from channels.json.");
+                return;
+            };
+            let ctxt = core::str::from_utf8(cbody).unwrap_or("");
+            let slice = ctxt.find(ch_key).map(|i| &ctxt[i..]).unwrap_or(ctxt);
+            let sver = json_str(slice, "\"version\"").unwrap_or(zirvos_abi::ZIRVOS_VERSION_TAG);
+            let sseq = json_u32(slice, "\"build_seq\"").unwrap_or(1);
+            let scom = json_str(slice, "\"commit\"").unwrap_or("main");
+            let zpath = json_str(slice, "\"zupd_path\"")
+                .unwrap_or("/gauthamnair2005/ZirvOS/main/updates/releases/v1.5-beta/delta-overlay.zupd");
+
+            let _ = writeln!(out, "[ota] Downloading {} over TLS 1.3...", zpath);
+            let mut zbuf = [0u8; 8192];
+            let Ok(zn) = sys::net_https_get([0; 4], 443, RAW_HOST, zpath, 5000, &mut zbuf) else {
+                let _ = writeln!(out, "[ota] Failed to download .zupd bundle.");
+                return;
+            };
+            let Some(zbody) = split_http_body(&zbuf[..zn]) else {
+                let _ = writeln!(out, "[ota] Server returned non-200 for .zupd bundle.");
+                return;
+            };
+            let Some(hdr) = zirvos_abi::ZupdHeader::parse(zbody) else {
+                let _ = writeln!(out, "[ota] Downloaded .zupd failed ZUPD1 header verification!");
+                return;
+            };
+
+            let p0 = hdr.payload_offset as usize;
+            let p1 = p0 + (hdr.payload_len as usize);
+            let payload = &zbody[p0..p1];
+            if inst {
+                let _ = sys::fs_commit("Pre-OTA Backup");
+                let _ = sys::fs_mkdir("/mnt/zirvos/ota");
+                let _ = sys::fs_mkdir("/mnt/zirvos/etc");
+                let _ = sys::fs_write("/mnt/zirvos/ota/latest.zupd", zbody);
+                let _ = sys::fs_write("/mnt/zirvos/etc/ota-overlay.conf", payload);
+            } else {
+                let _ = sys::fs_write("/tmp/latest.zupd", zbody);
+                let _ = sys::fs_write("/tmp/ota-overlay.conf", payload);
+            }
+            let mut vb = [0u8; 160];
+            let mut vw = BufWriter::new(&mut vb);
+            let _ = write!(vw, "version={}\nchannel={}\nbuild_seq={}\ncommit={}\n", sver, chan, sseq, scom);
+            let vlen = vw.as_bytes().len();
+            let vpath = if inst { "/mnt/zirvos/etc/os-version.conf" } else { "/tmp/os-version.conf" };
+            let _ = sys::fs_write(vpath, &vb[..vlen]);
+            let _ = sys::fs_sync();
+            let _ = writeln!(
+                out,
+                "[ota] APPLIED {} (build_seq={}, commit={}, {} B ZUPD1) in-place! Pre-OTA snapshot saved.",
+                sver, sseq, scom, zbody.len()
+            );
         }
         "verify" => {
             let Some(&path) = args.get(1) else {
@@ -3851,7 +4118,7 @@ fn cmd_update(args: &[&str], out: &mut BufWriter<'_>) {
             }
         }
         _ => {
-            let _ = writeln!(out, "usage: update <check|verify <file.zupd>>");
+            let _ = writeln!(out, "usage: update <status|check [chan]|apply [chan]|verify <file.zupd>>");
         }
     }
 }

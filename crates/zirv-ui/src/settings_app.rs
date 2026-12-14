@@ -716,6 +716,7 @@ pub struct SettingsViewData<'a> {
     pub devices: &'a [DeviceRecord],
     #[allow(dead_code)]
     pub device_count: usize,
+    pub is_installed: bool,
 }
 
 pub fn hit_test_settings(
@@ -1733,11 +1734,18 @@ fn view_users(data: &SettingsViewData, ui: &mut Ui) {
     ]);
 
     ui.section_title("System Tools", Tone::Secondary);
-    ui.button_row(&[
-        (WidgetId(ID_OPEN_INSTALLER), "Install ZirvOS", ButtonKind::Positive, false),
-        (WidgetId(ID_OPEN_UPDATER), "System Updates", ButtonKind::Secondary, false),
-        (WidgetId(ID_OPEN_STORE), "App Store", ButtonKind::Secondary, false),
-    ]);
+    if data.is_installed {
+        ui.button_row(&[
+            (WidgetId(ID_OPEN_UPDATER), "System Updates", ButtonKind::Primary, false),
+            (WidgetId(ID_OPEN_STORE), "App Store", ButtonKind::Secondary, false),
+        ]);
+    } else {
+        ui.button_row(&[
+            (WidgetId(ID_OPEN_INSTALLER), "Install ZirvOS", ButtonKind::Positive, false),
+            (WidgetId(ID_OPEN_UPDATER), "System Updates", ButtonKind::Secondary, false),
+            (WidgetId(ID_OPEN_STORE), "App Store", ButtonKind::Secondary, false),
+        ]);
+    }
 }
 
 fn view_about(data: &SettingsViewData, ui: &mut Ui) {
@@ -1751,9 +1759,14 @@ fn view_about(data: &SettingsViewData, ui: &mut Ui) {
         let mut tb = [0u8; 28];
         let mut twb = BufWriter::new(&mut tb);
         let _ = write!(twb, "ZirvOS {}", zirvos_abi::ZIRVOS_VERSION_SHORT);
-        let mut sub_b = [0u8; 48];
+        let mut sub_b = [0u8; 56];
         let mut sub_w = BufWriter::new(&mut sub_b);
-        let _ = write!(sub_w, "{} Desktop  |  64-bit", data.style.visual_style.name());
+        let _ = write!(
+            sub_w,
+            "{} Desktop  |  {}",
+            data.style.visual_style.name(),
+            if data.is_installed { "Installed System" } else { "LiveCD Mode" }
+        );
         c.os_brand_header(
             core::str::from_utf8(twb.as_bytes()).unwrap_or("ZirvOS"),
             core::str::from_utf8(sub_w.as_bytes()).unwrap_or("ZirvOS Desktop  |  64-bit"),

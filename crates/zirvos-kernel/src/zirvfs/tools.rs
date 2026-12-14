@@ -7,12 +7,43 @@ use super::checksum::crc32_ieee;
 use super::exfat::{self, EXFAT_OEM_NAME};
 use super::superblock::{BlockBackend, Uberblock};
 use crate::drivers::storage::{self, StorageMediaKind, BLOCK_SIZE, SECTORS_PER_BLOCK, SECTOR_SIZE};
-use crate::{sched, security};
+use crate::sync::IrqSpinLock;
+use crate::{mm, sched, security};
 use zirvos_abi::status::{KResult, Status};
 use zirvos_abi::{
-    DiskBenchResult, DiskProbeInfo, FormatRequest, FormatZirvFsExRequest, FsMediaProfile,
-    FsRedundancy, PartAddRequest, PartitionRecord, FS_VOL_ENCRYPTED, FS_VOL_READONLY,
+    BootInfo, DiskBenchResult, DiskProbeInfo, FormatRequest, FormatZirvFsExRequest, FsMediaProfile,
+    FsRedundancy, PartAddRequest, PartitionRecord, BOOT_FLAG_MERKLE_PROVIDED, FS_VOL_ENCRYPTED,
+    FS_VOL_READONLY,
 };
+
+#[derive(Clone, Copy)]
+struct BootPayloadImages {
+    boot_efi_phys: u64,
+    boot_efi_size: usize,
+    kernel_phys: u64,
+    kernel_size: usize,
+    rootfs_phys: u64,
+    rootfs_size: usize,
+    rootfs_merkle: [u8; 32],
+    has_merkle: bool,
+}
+
+static BOOT_IMAGES: IrqSpinLock<Option<BootPayloadImages>> = IrqSpinLock::new(None);
+
+/// Retain physical pointers to `BOOTX64.EFI`, `zirvium.elf`, `rootfs.zirvfs`, and `rootfs.sha256`
+/// (in permanently reserved UEFI `LoaderData` frames) so `Install OS` can create standalone bootable drives.
+pub fn register_boot_images(boot_info: &BootInfo) {
+    *BOOT_IMAGES.lock() = Some(BootPayloadImages {
+        boot_efi_phys: boot_info.boot_efi_image.phys_base,
+        boot_efi_size: boot_info.boot_efi_image.size as usize,
+        kernel_phys: boot_info.kernel_image.phys_base,
+        kernel_size: boot_info.kernel_image.size as usize,
+        rootfs_phys: boot_info.rootfs_image.phys_base,
+        rootfs_size: boot_info.rootfs_image.size as usize,
+        rootfs_merkle: boot_info.rootfs_expected_merkle,
+        has_merkle: (boot_info.boot_flags & BOOT_FLAG_MERKLE_PROVIDED) != 0,
+    });
+}
 
 // Mixed-endian UEFI GPT Type GUIDs
 const GUID_ZIRVFS: [u8; 16] = [
@@ -204,7 +235,24 @@ pub fn probe_disk(disk_idx: usize) -> KResult<DiskProbeInfo> {
         0
     };
 
-    // 1. Check 4-way ZirvFS v1.0 Uberblock Ring
+    // 1. Check UEFI GPT first (a GPT disk uses LBA 0 Protective MBR + LBA 1 "EFI PART",
+    //    so it must take precedence over any stale whole-disk ZirvFS Uberblocks from an earlier format!)
+    if &sec1[0..8] == b"EFI PART" {
+        info.part_table = copy_fixed::<8>("GPT");
+        info.fs_kind = copy_fixed::<16>("GPT-Disk");
+        info.uuid_prefix.copy_from_slice(&sec1[56..64]);
+        let parts = list_partitions(disk_idx, 32).unwrap_or_default();
+        info.part_count = parts.len().min(255) as u8;
+        if let Some(first) = parts.first() {
+            let tn = trim_cstr(&first.type_name);
+            if !tn.is_empty() {
+                info.label = copy_fixed::<24>(trim_cstr(&first.name));
+            }
+        }
+        return Ok(info);
+    }
+
+    // 2. Check 4-way whole-disk ZirvFS Uberblock Ring
     let raw_blocks = (sectors / SECTORS_PER_BLOCK).min(16384);
     let mut valid_ubs = 0u8;
     let mut best_ub: Option<Uberblock> = None;
@@ -241,22 +289,6 @@ pub fn probe_disk(disk_idx: usize) -> KResult<DiskProbeInfo> {
         info.part_table = copy_fixed::<8>("ZFS-UB");
         info.label = ub.volume_label;
         info.uuid_prefix.copy_from_slice(&ub.root_merkle[0..8]);
-        return Ok(info);
-    }
-
-    // 2. Check UEFI GPT
-    if &sec1[0..8] == b"EFI PART" {
-        info.part_table = copy_fixed::<8>("GPT");
-        info.fs_kind = copy_fixed::<16>("GPT-Disk");
-        info.uuid_prefix.copy_from_slice(&sec1[56..64]);
-        let parts = list_partitions(disk_idx, 32).unwrap_or_default();
-        info.part_count = parts.len().min(255) as u8;
-        if let Some(first) = parts.first() {
-            let tn = trim_cstr(&first.type_name);
-            if !tn.is_empty() {
-                info.label = copy_fixed::<24>(trim_cstr(&first.name));
-            }
-        }
         return Ok(info);
     }
 
@@ -685,6 +717,15 @@ pub fn part_init_gpt(disk_idx: usize, force: bool) -> KResult<()> {
 
     storage::set_disk_writable(disk_idx, true)?;
 
+    // Clear any stale whole-disk ZirvFS Uberblock slots so GPT partition probing is unambiguous
+    let capped_blocks = (sectors / SECTORS_PER_BLOCK).min(16384);
+    if capped_blocks >= 16 {
+        let zero_blk = [0u8; BLOCK_SIZE];
+        for &b in &Uberblock::slot_blocks(capped_blocks) {
+            let _ = storage::write_block(disk_idx, b, &zero_blk);
+        }
+    }
+
     // Generate unique deterministic disk GUID from clock + disk index
     let ts = sched::monotonic_ns();
     let mut guid = [0u8; 16];
@@ -939,4 +980,526 @@ pub fn disk_bench(disk_idx: usize) -> KResult<DiskBenchResult> {
         iops,
         _pad: 0,
     })
+}
+
+// ============================================================================
+// Standalone UEFI Bootable ESP Installer (FAT32 / FAT16 + VFAT LFN)
+// ============================================================================
+
+fn lfn_checksum(short11: &[u8; 11]) -> u8 {
+    let mut sum = 0u8;
+    for &b in short11 {
+        sum = sum.rotate_right(1).wrapping_add(b);
+    }
+    sum
+}
+
+fn make_short_83(name: &str) -> ([u8; 11], bool) {
+    let mut out = [b' '; 11];
+    let (base, ext) = match name.rfind('.') {
+        Some(dot) => (&name[..dot], &name[dot + 1..]),
+        None => (name, ""),
+    };
+    let simple = base.len() <= 8
+        && ext.len() <= 3
+        && !name.contains(' ')
+        && name.bytes().all(|b| !b.is_ascii_lowercase());
+    if simple {
+        for (i, b) in base.bytes().enumerate() {
+            out[i] = b;
+        }
+        for (i, b) in ext.bytes().enumerate() {
+            out[8 + i] = b;
+        }
+        (out, false)
+    } else {
+        let mut bi = 0usize;
+        for b in base.bytes() {
+            if b == b'.' || b == b' ' {
+                continue;
+            }
+            if bi < 6 {
+                out[bi] = b.to_ascii_uppercase();
+                bi += 1;
+            }
+        }
+        out[bi] = b'~';
+        out[bi + 1] = b'1';
+        let mut ei = 0usize;
+        for b in ext.bytes() {
+            if b == b'.' || b == b' ' {
+                continue;
+            }
+            if ei < 3 {
+                out[8 + ei] = b.to_ascii_uppercase();
+                ei += 1;
+            }
+        }
+        (out, true)
+    }
+}
+
+fn write_vfat_entry(
+    dir_buf: &mut [u8],
+    pos: &mut usize,
+    name: &str,
+    attr: u8,
+    first_clus: u32,
+    size: u32,
+    is_fat32: bool,
+) {
+    let (short11, needs_lfn) = make_short_83(name);
+    if needs_lfn {
+        let csum = lfn_checksum(&short11);
+        let nb = name.as_bytes();
+        let num_entries = (nb.len() + 12) / 13;
+        const CHAR_OFFS: [usize; 13] = [1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30];
+        for seq in (1..=num_entries).rev() {
+            let off = *pos;
+            *pos += 32;
+            dir_buf[off] = (seq as u8) | if seq == num_entries { 0x40 } else { 0x00 };
+            dir_buf[off + 11] = 0x0F;
+            dir_buf[off + 12] = 0x00;
+            dir_buf[off + 13] = csum;
+            dir_buf[off + 26] = 0x00;
+            dir_buf[off + 27] = 0x00;
+            let base_idx = (seq - 1) * 13;
+            for (ci, &co) in CHAR_OFFS.iter().enumerate() {
+                let ni = base_idx + ci;
+                let ch: u16 = if ni < nb.len() {
+                    nb[ni] as u16
+                } else if ni == nb.len() {
+                    0x0000
+                } else {
+                    0xFFFF
+                };
+                let b2 = ch.to_le_bytes();
+                dir_buf[off + co] = b2[0];
+                dir_buf[off + co + 1] = b2[1];
+            }
+        }
+    }
+    let eoff = *pos;
+    *pos += 32;
+    dir_buf[eoff..eoff + 11].copy_from_slice(&short11);
+    dir_buf[eoff + 11] = attr;
+    if is_fat32 {
+        dir_buf[eoff + 20..eoff + 22].copy_from_slice(&((first_clus >> 16) as u16).to_le_bytes());
+    }
+    dir_buf[eoff + 26..eoff + 28].copy_from_slice(&((first_clus & 0xFFFF) as u16).to_le_bytes());
+    dir_buf[eoff + 28..eoff + 32].copy_from_slice(&size.to_le_bytes());
+}
+
+fn write_dot_entries(dir_buf: &mut [u8], pos: &mut usize, self_clus: u32, parent_clus: u32, is_fat32: bool) {
+    let o1 = *pos;
+    *pos += 32;
+    dir_buf[o1..o1 + 11].copy_from_slice(b".          ");
+    dir_buf[o1 + 11] = 0x10;
+    if is_fat32 {
+        dir_buf[o1 + 20..o1 + 22].copy_from_slice(&((self_clus >> 16) as u16).to_le_bytes());
+    }
+    dir_buf[o1 + 26..o1 + 28].copy_from_slice(&((self_clus & 0xFFFF) as u16).to_le_bytes());
+
+    let o2 = *pos;
+    *pos += 32;
+    dir_buf[o2..o2 + 11].copy_from_slice(b"..         ");
+    dir_buf[o2 + 11] = 0x10;
+    if is_fat32 {
+        dir_buf[o2 + 20..o2 + 22].copy_from_slice(&((parent_clus >> 16) as u16).to_le_bytes());
+    }
+    dir_buf[o2 + 26..o2 + 28].copy_from_slice(&((parent_clus & 0xFFFF) as u16).to_le_bytes());
+}
+
+fn write_cluster_stream(
+    disk_idx: usize,
+    data_start_lba: u64,
+    spc: u64,
+    first_clus: u32,
+    data: &[u8],
+) -> KResult<()> {
+    let clus_bytes = (spc as usize) * SECTOR_SIZE;
+    let n_clus = ((data.len() + clus_bytes - 1) / clus_bytes).max(1);
+    let total_secs = n_clus * (spc as usize);
+    let base_lba = data_start_lba + (first_clus.saturating_sub(2) as u64) * spc;
+    let mut sec = [0u8; SECTOR_SIZE];
+    for s in 0..total_secs {
+        sec.fill(0);
+        let off = s * SECTOR_SIZE;
+        if off < data.len() {
+            let take = (data.len() - off).min(SECTOR_SIZE);
+            sec[..take].copy_from_slice(&data[off..off + take]);
+        }
+        storage::write_sector(disk_idx, base_lba + s as u64, &sec)?;
+    }
+    Ok(())
+}
+
+fn encode_hex32(bytes: &[u8; 32]) -> [u8; 64] {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = [0u8; 64];
+    for i in 0..32 {
+        out[i * 2] = HEX[(bytes[i] >> 4) as usize];
+        out[i * 2 + 1] = HEX[(bytes[i] & 0x0F) as usize];
+    }
+    out
+}
+
+/// Format GPT Partition `part_index` (must be `EFI System`, kind = 2) as spec-compliant
+/// **FAT32** (>=34 MiB) or **FAT16** (8-33 MiB) with VFAT Long File Names, and install
+/// `\EFI\BOOT\BOOTX64.EFI`, `\boot\zirvium.elf`, `\boot\rootfs.zirvfs`, and `\boot\rootfs.sha256`
+/// so the drive boots directly on UEFI firmware with no LiveCD ISO attached.
+pub fn install_uefi_esp(disk_idx: usize, part_index: u32, force: bool) -> KResult<u64> {
+    guard_boot_esp(disk_idx, force)?;
+    let imgs = (*BOOT_IMAGES.lock()).ok_or(Status::NotSupported)?;
+    if imgs.boot_efi_phys == 0
+        || imgs.boot_efi_size == 0
+        || imgs.kernel_phys == 0
+        || imgs.kernel_size == 0
+        || imgs.rootfs_phys == 0
+        || imgs.rootfs_size == 0
+    {
+        return Err(Status::NotFound);
+    }
+
+    let parts = list_partitions(disk_idx, 32)?;
+    let part = parts
+        .into_iter()
+        .find(|p| p.index == part_index)
+        .ok_or(Status::NotFound)?;
+    if part.kind != 2 || part.sectors < 16_384 {
+        return Err(Status::InvalidArg);
+    }
+
+    let boot_efi = unsafe {
+        core::slice::from_raw_parts(mm::phys_to_virt(imgs.boot_efi_phys) as *const u8, imgs.boot_efi_size)
+    };
+    let kernel = unsafe {
+        core::slice::from_raw_parts(mm::phys_to_virt(imgs.kernel_phys) as *const u8, imgs.kernel_size)
+    };
+    let rootfs = unsafe {
+        core::slice::from_raw_parts(mm::phys_to_virt(imgs.rootfs_phys) as *const u8, imgs.rootfs_size)
+    };
+    let sha_hex = encode_hex32(&imgs.rootfs_merkle);
+
+    storage::set_disk_writable(disk_idx, true)?;
+
+    let part_lba = part.start_lba;
+    let total_secs = part.sectors;
+    let zero_sec = [0u8; SECTOR_SIZE];
+    let vol_id = (sched::monotonic_ns() as u32) ^ 0x5A49_5256;
+
+    if total_secs >= 68_000 {
+        // Spec-compliant FAT32 + VFAT LFN (>= 65,525 clusters)
+        let rsvd: u32 = 32;
+        let num_fats: u32 = 2;
+        let spc: u32 = if total_secs >= 540_000 { 8 } else { 1 };
+        let clus_bytes = (spc as usize) * SECTOR_SIZE;
+        let approx_clus = (total_secs.saturating_sub(rsvd as u64)) / (spc as u64);
+        let fat_secs = (((approx_clus + 2) * 4 + 511) / 512) as u32;
+        let data_start_rel = (rsvd + num_fats * fat_secs) as u64;
+        let data_clusters = (total_secs.saturating_sub(data_start_rel) / (spc as u64)) as u32;
+        if data_clusters < 65_525 {
+            return Err(Status::OutOfMemory);
+        }
+
+        let clus_cnt = |len: usize| -> u32 { ((len + clus_bytes - 1) / clus_bytes).max(1) as u32 };
+        let clus_root: u32 = 2;
+        let clus_efi: u32 = 3;
+        let clus_efi_boot: u32 = 4;
+        let clus_boot: u32 = 5;
+        let c_bootx64 = 6u32;
+        let n_bootx64 = clus_cnt(boot_efi.len());
+        let c_kernel = c_bootx64 + n_bootx64;
+        let n_kernel = clus_cnt(kernel.len());
+        let c_rootfs = c_kernel + n_kernel;
+        let n_rootfs = clus_cnt(rootfs.len());
+        let c_sha = c_rootfs + n_rootfs;
+        let n_sha = clus_cnt(sha_hex.len());
+        let next_free = c_sha + n_sha;
+        if (next_free - 2) > data_clusters {
+            return Err(Status::OutOfMemory);
+        }
+
+        // VBR & FSInfo
+        let mut vbr = [0u8; SECTOR_SIZE];
+        vbr[0] = 0xEB;
+        vbr[1] = 0x58;
+        vbr[2] = 0x90;
+        vbr[3..11].copy_from_slice(b"ZIRVOS  ");
+        vbr[11..13].copy_from_slice(&(SECTOR_SIZE as u16).to_le_bytes());
+        vbr[13] = spc as u8;
+        vbr[14..16].copy_from_slice(&(rsvd as u16).to_le_bytes());
+        vbr[16] = num_fats as u8;
+        vbr[21] = 0xF8;
+        vbr[24..26].copy_from_slice(&63u16.to_le_bytes());
+        vbr[26..28].copy_from_slice(&255u16.to_le_bytes());
+        vbr[28..32].copy_from_slice(&(part_lba.min(u32::MAX as u64) as u32).to_le_bytes());
+        vbr[32..36].copy_from_slice(&(total_secs.min(u32::MAX as u64) as u32).to_le_bytes());
+        vbr[36..40].copy_from_slice(&fat_secs.to_le_bytes());
+        vbr[44..48].copy_from_slice(&clus_root.to_le_bytes());
+        vbr[48..50].copy_from_slice(&1u16.to_le_bytes());
+        vbr[50..52].copy_from_slice(&6u16.to_le_bytes());
+        vbr[64] = 0x80;
+        vbr[66] = 0x29;
+        vbr[67..71].copy_from_slice(&vol_id.to_le_bytes());
+        vbr[71..82].copy_from_slice(b"ZIRVOS_ESP ");
+        vbr[82..90].copy_from_slice(b"FAT32   ");
+        vbr[510] = 0x55;
+        vbr[511] = 0xAA;
+
+        let mut fsinfo = [0u8; SECTOR_SIZE];
+        fsinfo[0..4].copy_from_slice(&0x4161_5252u32.to_le_bytes());
+        fsinfo[484..488].copy_from_slice(&0x6141_7272u32.to_le_bytes());
+        let free_clus = data_clusters.saturating_sub(next_free - 2);
+        fsinfo[488..492].copy_from_slice(&free_clus.to_le_bytes());
+        fsinfo[492..496].copy_from_slice(&next_free.to_le_bytes());
+        fsinfo[510] = 0x55;
+        fsinfo[511] = 0xAA;
+
+        for s in 0..(rsvd as u64) {
+            storage::write_sector(disk_idx, part_lba + s, &zero_sec)?;
+        }
+        storage::write_sector(disk_idx, part_lba + 0, &vbr)?;
+        storage::write_sector(disk_idx, part_lba + 1, &fsinfo)?;
+        storage::write_sector(disk_idx, part_lba + 6, &vbr)?;
+        storage::write_sector(disk_idx, part_lba + 7, &fsinfo)?;
+
+        // Stream FAT1 & FAT2 completely (zero heap allocation!)
+        let chains: [(u32, u32); 4] = [
+            (c_bootx64, n_bootx64),
+            (c_kernel, n_kernel),
+            (c_rootfs, n_rootfs),
+            (c_sha, n_sha),
+        ];
+        let fat_val = |c: u32| -> u32 {
+            match c {
+                0 => 0x0FFF_FFF8,
+                1 => 0x0FFF_FFFF,
+                2 | 3 | 4 | 5 => 0x0FFF_FFFF,
+                _ => {
+                    for &(start, cnt) in &chains {
+                        if c >= start && c < start + cnt {
+                            return if c + 1 < start + cnt { c + 1 } else { 0x0FFF_FFFF };
+                        }
+                    }
+                    0
+                }
+            }
+        };
+        let mut fsec = [0u8; SECTOR_SIZE];
+        for s in 0..fat_secs {
+            let base_c = s * 128;
+            if base_c >= next_free {
+                storage::write_sector(disk_idx, part_lba + (rsvd + s) as u64, &zero_sec)?;
+                storage::write_sector(disk_idx, part_lba + (rsvd + fat_secs + s) as u64, &zero_sec)?;
+            } else {
+                for j in 0..128u32 {
+                    let v = fat_val(base_c + j).to_le_bytes();
+                    let o = (j as usize) * 4;
+                    fsec[o..o + 4].copy_from_slice(&v);
+                }
+                storage::write_sector(disk_idx, part_lba + (rsvd + s) as u64, &fsec)?;
+                storage::write_sector(disk_idx, part_lba + (rsvd + fat_secs + s) as u64, &fsec)?;
+            }
+        }
+
+        // Directories (Root, EFI, EFI/BOOT, boot)
+        let data_lba = part_lba + data_start_rel;
+        let mut dir_buf = [0u8; SECTOR_SIZE];
+
+        // Cluster 2: Root
+        dir_buf.fill(0);
+        dir_buf[0..11].copy_from_slice(b"ZIRVOS_ESP ");
+        dir_buf[11] = 0x08;
+        let mut pos = 32usize;
+        write_vfat_entry(&mut dir_buf, &mut pos, "EFI", 0x10, clus_efi, 0, true);
+        write_vfat_entry(&mut dir_buf, &mut pos, "boot", 0x10, clus_boot, 0, true);
+        write_cluster_stream(disk_idx, data_lba, spc as u64, clus_root, &dir_buf)?;
+
+        // Cluster 3: EFI
+        dir_buf.fill(0);
+        pos = 0;
+        write_dot_entries(&mut dir_buf, &mut pos, clus_efi, 0, true);
+        write_vfat_entry(&mut dir_buf, &mut pos, "BOOT", 0x10, clus_efi_boot, 0, true);
+        write_cluster_stream(disk_idx, data_lba, spc as u64, clus_efi, &dir_buf)?;
+
+        // Cluster 4: EFI/BOOT
+        dir_buf.fill(0);
+        pos = 0;
+        write_dot_entries(&mut dir_buf, &mut pos, clus_efi_boot, clus_efi, true);
+        write_vfat_entry(&mut dir_buf, &mut pos, "BOOTX64.EFI", 0x20, c_bootx64, boot_efi.len() as u32, true);
+        write_cluster_stream(disk_idx, data_lba, spc as u64, clus_efi_boot, &dir_buf)?;
+
+        // Cluster 5: boot
+        dir_buf.fill(0);
+        pos = 0;
+        write_dot_entries(&mut dir_buf, &mut pos, clus_boot, 0, true);
+        write_vfat_entry(&mut dir_buf, &mut pos, "zirvium.elf", 0x20, c_kernel, kernel.len() as u32, true);
+        write_vfat_entry(&mut dir_buf, &mut pos, "rootfs.zirvfs", 0x20, c_rootfs, rootfs.len() as u32, true);
+        if imgs.has_merkle {
+            write_vfat_entry(&mut dir_buf, &mut pos, "rootfs.sha256", 0x20, c_sha, sha_hex.len() as u32, true);
+        }
+        write_cluster_stream(disk_idx, data_lba, spc as u64, clus_boot, &dir_buf)?;
+
+        // Stream all 4 payload files contiguously to disk
+        write_cluster_stream(disk_idx, data_lba, spc as u64, c_bootx64, boot_efi)?;
+        write_cluster_stream(disk_idx, data_lba, spc as u64, c_kernel, kernel)?;
+        write_cluster_stream(disk_idx, data_lba, spc as u64, c_rootfs, rootfs)?;
+        if imgs.has_merkle {
+            write_cluster_stream(disk_idx, data_lba, spc as u64, c_sha, &sha_hex)?;
+        }
+    } else {
+        // Spec-compliant FAT16 + VFAT LFN (8..33 MiB small-disk ESP)
+        let rsvd: u32 = 4;
+        let num_fats: u32 = 2;
+        let root_ents: u32 = 512;
+        let root_secs: u32 = (root_ents * 32) / (SECTOR_SIZE as u32); // 32
+        let spc: u32 = if total_secs <= 65_535 { 2 } else { 4 };
+        let clus_bytes = (spc as usize) * SECTOR_SIZE;
+        let approx_clus = (total_secs.saturating_sub((rsvd + root_secs) as u64)) / (spc as u64);
+        let fat_secs = (((approx_clus + 2) * 2 + 511) / 512) as u32;
+        let root_start_rel = (rsvd + num_fats * fat_secs) as u64;
+        let data_start_rel = root_start_rel + (root_secs as u64);
+        let data_clusters = (total_secs.saturating_sub(data_start_rel) / (spc as u64)) as u32;
+
+        let clus_cnt = |len: usize| -> u32 { ((len + clus_bytes - 1) / clus_bytes).max(1) as u32 };
+        let clus_efi: u32 = 2;
+        let clus_efi_boot: u32 = 3;
+        let clus_boot: u32 = 4;
+        let c_bootx64 = 5u32;
+        let n_bootx64 = clus_cnt(boot_efi.len());
+        let c_kernel = c_bootx64 + n_bootx64;
+        let n_kernel = clus_cnt(kernel.len());
+        let c_rootfs = c_kernel + n_kernel;
+        let n_rootfs = clus_cnt(rootfs.len());
+        let c_sha = c_rootfs + n_rootfs;
+        let n_sha = clus_cnt(sha_hex.len());
+        let next_free = c_sha + n_sha;
+        if (next_free - 2) > data_clusters || next_free >= 0xFFF0 {
+            return Err(Status::OutOfMemory);
+        }
+
+        let mut vbr = [0u8; SECTOR_SIZE];
+        vbr[0] = 0xEB;
+        vbr[1] = 0x3C;
+        vbr[2] = 0x90;
+        vbr[3..11].copy_from_slice(b"ZIRVOS  ");
+        vbr[11..13].copy_from_slice(&(SECTOR_SIZE as u16).to_le_bytes());
+        vbr[13] = spc as u8;
+        vbr[14..16].copy_from_slice(&(rsvd as u16).to_le_bytes());
+        vbr[16] = num_fats as u8;
+        vbr[17..19].copy_from_slice(&(root_ents as u16).to_le_bytes());
+        if total_secs < 65_536 {
+            vbr[19..21].copy_from_slice(&(total_secs as u16).to_le_bytes());
+        } else {
+            vbr[32..36].copy_from_slice(&(total_secs as u32).to_le_bytes());
+        }
+        vbr[21] = 0xF8;
+        vbr[22..24].copy_from_slice(&(fat_secs as u16).to_le_bytes());
+        vbr[24..26].copy_from_slice(&63u16.to_le_bytes());
+        vbr[26..28].copy_from_slice(&255u16.to_le_bytes());
+        vbr[28..32].copy_from_slice(&(part_lba.min(u32::MAX as u64) as u32).to_le_bytes());
+        vbr[36] = 0x80;
+        vbr[38] = 0x29;
+        vbr[39..43].copy_from_slice(&vol_id.to_le_bytes());
+        vbr[43..54].copy_from_slice(b"ZIRVOS_ESP ");
+        vbr[54..62].copy_from_slice(b"FAT16   ");
+        vbr[510] = 0x55;
+        vbr[511] = 0xAA;
+
+        for s in 0..(rsvd as u64) {
+            storage::write_sector(disk_idx, part_lba + s, if s == 0 { &vbr } else { &zero_sec })?;
+        }
+
+        let chains: [(u32, u32); 4] = [
+            (c_bootx64, n_bootx64),
+            (c_kernel, n_kernel),
+            (c_rootfs, n_rootfs),
+            (c_sha, n_sha),
+        ];
+        let fat_val = |c: u32| -> u16 {
+            match c {
+                0 => 0xFFF8,
+                1 => 0xFFFF,
+                2 | 3 | 4 => 0xFFFF,
+                _ => {
+                    for &(start, cnt) in &chains {
+                        if c >= start && c < start + cnt {
+                            return if c + 1 < start + cnt { (c + 1) as u16 } else { 0xFFFF };
+                        }
+                    }
+                    0
+                }
+            }
+        };
+        let mut fsec = [0u8; SECTOR_SIZE];
+        for s in 0..fat_secs {
+            let base_c = s * 256;
+            if base_c >= next_free {
+                storage::write_sector(disk_idx, part_lba + (rsvd + s) as u64, &zero_sec)?;
+                storage::write_sector(disk_idx, part_lba + (rsvd + fat_secs + s) as u64, &zero_sec)?;
+            } else {
+                for j in 0..256u32 {
+                    let v = fat_val(base_c + j).to_le_bytes();
+                    let o = (j as usize) * 2;
+                    fsec[o..o + 2].copy_from_slice(&v);
+                }
+                storage::write_sector(disk_idx, part_lba + (rsvd + s) as u64, &fsec)?;
+                storage::write_sector(disk_idx, part_lba + (rsvd + fat_secs + s) as u64, &fsec)?;
+            }
+        }
+
+        // Fixed 32-sector Root Directory
+        let mut dir_buf = [0u8; SECTOR_SIZE];
+        dir_buf[0..11].copy_from_slice(b"ZIRVOS_ESP ");
+        dir_buf[11] = 0x08;
+        let mut pos = 32usize;
+        write_vfat_entry(&mut dir_buf, &mut pos, "EFI", 0x10, clus_efi, 0, false);
+        write_vfat_entry(&mut dir_buf, &mut pos, "boot", 0x10, clus_boot, 0, false);
+        for s in 0..(root_secs as u64) {
+            storage::write_sector(
+                disk_idx,
+                part_lba + root_start_rel + s,
+                if s == 0 { &dir_buf } else { &zero_sec },
+            )?;
+        }
+
+        let data_lba = part_lba + data_start_rel;
+        dir_buf.fill(0);
+        pos = 0;
+        write_dot_entries(&mut dir_buf, &mut pos, clus_efi, 0, false);
+        write_vfat_entry(&mut dir_buf, &mut pos, "BOOT", 0x10, clus_efi_boot, 0, false);
+        write_cluster_stream(disk_idx, data_lba, spc as u64, clus_efi, &dir_buf)?;
+
+        dir_buf.fill(0);
+        pos = 0;
+        write_dot_entries(&mut dir_buf, &mut pos, clus_efi_boot, clus_efi, false);
+        write_vfat_entry(&mut dir_buf, &mut pos, "BOOTX64.EFI", 0x20, c_bootx64, boot_efi.len() as u32, false);
+        write_cluster_stream(disk_idx, data_lba, spc as u64, clus_efi_boot, &dir_buf)?;
+
+        dir_buf.fill(0);
+        pos = 0;
+        write_dot_entries(&mut dir_buf, &mut pos, clus_boot, 0, false);
+        write_vfat_entry(&mut dir_buf, &mut pos, "zirvium.elf", 0x20, c_kernel, kernel.len() as u32, false);
+        write_vfat_entry(&mut dir_buf, &mut pos, "rootfs.zirvfs", 0x20, c_rootfs, rootfs.len() as u32, false);
+        if imgs.has_merkle {
+            write_vfat_entry(&mut dir_buf, &mut pos, "rootfs.sha256", 0x20, c_sha, sha_hex.len() as u32, false);
+        }
+        write_cluster_stream(disk_idx, data_lba, spc as u64, clus_boot, &dir_buf)?;
+
+        write_cluster_stream(disk_idx, data_lba, spc as u64, c_bootx64, boot_efi)?;
+        write_cluster_stream(disk_idx, data_lba, spc as u64, c_kernel, kernel)?;
+        write_cluster_stream(disk_idx, data_lba, spc as u64, c_rootfs, rootfs)?;
+        if imgs.has_merkle {
+            write_cluster_stream(disk_idx, data_lba, spc as u64, c_sha, &sha_hex)?;
+        }
+    }
+
+    storage::flush_disk(disk_idx)?;
+    security::audit(
+        security::SEV_OK,
+        security::CAT_STORAGE,
+        "Installed bootable UEFI ESP (BOOTX64.EFI + Zirvium + RootFS)",
+    );
+    Ok((boot_efi.len() + kernel.len() + rootfs.len() + sha_hex.len()) as u64)
 }

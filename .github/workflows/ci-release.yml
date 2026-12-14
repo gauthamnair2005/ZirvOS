@@ -174,15 +174,16 @@ jobs:
           python3 scripts/update_readme.py sync-readme \
             --manifest build/dist/build-manifest.json \
             --tag "${{ steps.ver.outputs.next_tag }}"
+          python3 scripts/ota_server.py sync --version "${{ steps.ver.outputs.next_tag }}"
 
-          if ! git diff --quiet -- README.md docs/assets/telemetry-strip.svg docs/build-manifest.json; then
+          if ! git diff --quiet -- README.md docs/assets/telemetry-strip.svg docs/build-manifest.json updates/; then
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git add README.md docs/assets/telemetry-strip.svg docs/build-manifest.json
-            git commit -m "chore(readme): sync telemetry and release ${{ steps.ver.outputs.next_tag }} [skip ci]"
+            git add README.md docs/assets/telemetry-strip.svg docs/build-manifest.json updates/
+            git commit -m "chore(readme): sync telemetry, OTA registry & release ${{ steps.ver.outputs.next_tag }} [skip ci]"
             git push origin HEAD:main
           else
-            echo "README and telemetry strip are already up to date."
+            echo "README and OTA registry are already up to date."
           fi
 
       - name: Write GitHub Actions Job Summary

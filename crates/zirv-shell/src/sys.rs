@@ -1369,6 +1369,18 @@ pub fn fs_set_flags(path: &str, flags: u8) -> KResult<()> {
     Ok(())
 }
 
+pub fn fs_install_esp(disk_idx: usize, part_idx: u32, force: bool) -> KResult<u64> {
+    to_result(raw_syscall6(
+        Syscall::FsOp,
+        zirvos_abi::FsOp::InstallEsp as u64,
+        disk_idx as u64,
+        part_idx as u64,
+        if force { 1 } else { 0 },
+        0,
+        0,
+    ))
+}
+
 pub fn sec_status() -> KResult<zirvos_abi::SecurityStatus> {
     let mut st = zirvos_abi::SecurityStatus::default();
     to_result(raw_syscall6(

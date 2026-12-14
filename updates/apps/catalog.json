@@ -1,0 +1,92 @@
+{
+    "schema":  1,
+    "repo":  "gauthamnair2005/ZirvOS",
+    "updated_utc":  "2026-12-14T05:46:09Z",
+    "commit":  "6c7fc90",
+    "apps":  [
+                 {
+                     "id":  "zirv-office",
+                     "name":  "ZirvOffice Suite",
+                     "version":  "1.5.0",
+                     "rev":  1,
+                     "author":  "ZirvOS Team",
+                     "category":  "productivity",
+                     "perms":  65,
+                     "size_bytes":  482,
+                     "sha256":  "dfe493268c4c20790a80dbd69bb480de9a08fdc5177794b0667435cfaa1142fa",
+                     "zapp_path":  "/gauthamnair2005/ZirvOS/main/updates/apps/packages/zirv-office.zapp",
+                     "desc":  "Docs, formula spreadsheets, and Modern Metro slide decks.",
+                     "notes":  "Unified v1.5 Beta engine release with ZirvFS persistent saves."
+                 },
+                 {
+                     "id":  "zirv-web",
+                     "name":  "ZirvWeb Browser",
+                     "version":  "1.5.0",
+                     "rev":  1,
+                     "author":  "ZirvOS Team",
+                     "category":  "internet",
+                     "perms":  76,
+                     "size_bytes":  476,
+                     "sha256":  "67b25e0b4b25a8777f261e434ca0f7792bf6ff47f23b8dae8774344a7c6ff5fd",
+                     "zapp_path":  "/gauthamnair2005/ZirvOS/main/updates/apps/packages/zirv-web.zapp",
+                     "desc":  "Native HTML5/CSS layout engine and ZirvJS runtime over TLS 1.3.",
+                     "notes":  "TLS 1.3 ChaCha20-Poly1305 browser engine synced to v1.5 Beta."
+                 },
+                 {
+                     "id":  "zirv-codepad",
+                     "name":  "CodePad SDK",
+                     "version":  "1.5.0",
+                     "rev":  1,
+                     "author":  "ZirvOS Developers",
+                     "category":  "productivity",
+                     "perms":  65,
+                     "size_bytes":  494,
+                     "sha256":  "f732c770c9607414dec189b8f44780055a9deb9a6e0ffa074c327dded21c61b4",
+                     "zapp_path":  "/gauthamnair2005/ZirvOS/main/updates/apps/packages/zirv-codepad.zapp",
+                     "desc":  "Developer scratchpad, .zapp manifest inspector \u0026 ZirvSDK sandbox.",
+                     "notes":  "Includes ZAPP1 v1 validator and live ZirvSDK preview templates."
+                 },
+                 {
+                     "id":  "zirv-netdiag",
+                     "name":  "NetPulse Radar",
+                     "version":  "1.5.0",
+                     "rev":  1,
+                     "author":  "ZirvOS Network",
+                     "category":  "internet",
+                     "perms":  12,
+                     "size_bytes":  501,
+                     "sha256":  "6d4b9d00bbad0a9ac5164b477fe9ba34ae468a9ca2e524ccfc30b7ff7fa6ee07",
+                     "zapp_path":  "/gauthamnair2005/ZirvOS/main/updates/apps/packages/zirv-netdiag.zapp",
+                     "desc":  "Wi-Fi signal meter, Bluetooth device radar, clock sync \u0026 speed monitor.",
+                     "notes":  "Supports 32-entry Wi-Fi/Bluetooth radar scanning \u0026 SNTP drift check."
+                 },
+                 {
+                     "id":  "zirv-3d-studio",
+                     "name":  "Zirv3D Studio",
+                     "version":  "1.5.0",
+                     "rev":  1,
+                     "author":  "Zirv3D Graphics",
+                     "category":  "creative",
+                     "perms":  33,
+                     "size_bytes":  500,
+                     "sha256":  "31120e58e409e0a75418ffd6f90d7ca5e33168840ed32b776856537de0eecd18",
+                     "zapp_path":  "/gauthamnair2005/ZirvOS/main/updates/apps/packages/zirv-3d-studio.zapp",
+                     "desc":  "Hardware PBR scene viewer, lighting studio \u0026 VirGL/iGPU shader tester.",
+                     "notes":  "Anti-aliased Zirv3D pipeline tuned for UHD 610 GT1 \u0026 VirtIO-GPU."
+                 },
+                 {
+                     "id":  "zirv-synthwave",
+                     "name":  "SynthWave Deck",
+                     "version":  "1.5.0",
+                     "rev":  1,
+                     "author":  "ZirvAudio Lab",
+                     "category":  "creative",
+                     "perms":  48,
+                     "size_bytes":  492,
+                     "sha256":  "1a33381cdf486bb846d669819dee98a655f876433284ee12e2fa3efcadfe273f",
+                     "zapp_path":  "/gauthamnair2005/ZirvOS/main/updates/apps/packages/zirv-synthwave.zapp",
+                     "desc":  "Real-time beat sequencer, HDA synth studio \u0026 Bluetooth audio caster.",
+                     "notes":  "Low-latency HDA + Bluetooth A2DP audio casting preset pack."
+                 }
+             ]
+}

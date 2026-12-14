@@ -279,19 +279,35 @@ pub fn create_user(req: &UserCreateRequest) -> KResult<u32> {
         return Err(Status::AccessDenied);
     }
     let mut mgr = USERS.lock();
+    if let Some(existing) = mgr.users.iter_mut().find(|u| u.username.eq_ignore_ascii_case(uname)) {
+        if req.installer_override != 0 {
+            let role = UserRole::from_u8(req.role);
+            let display = if dname.is_empty() { uname } else { dname };
+            let color = if req.avatar_color == 0 { existing.avatar_color } else { req.avatar_color };
+            let uid = existing.uid;
+            *existing = make_entry(uid, uname, display, role, color, pass);
+            drop(mgr);
+            persist_to_disk();
+            security::audit(security::SEV_OK, security::CAT_CAP, "Updated installer user account");
+            return Ok(uid);
+        }
+        return Err(Status::AlreadyExists);
+    }
     if mgr.users.len() >= 16 {
         return Err(Status::OutOfMemory);
-    }
-    if mgr.users.iter().any(|u| u.username.eq_ignore_ascii_case(uname)) {
-        return Err(Status::AlreadyExists);
     }
     let uid = mgr.next_uid;
     mgr.next_uid += 1;
     let role = UserRole::from_u8(req.role);
     let display = if dname.is_empty() { uname } else { dname };
     let color = if req.avatar_color == 0 { 0x2563EB } else { req.avatar_color };
+    let new_idx = mgr.users.len();
     mgr.users.push(make_entry(uid, uname, display, role, color, pass));
+    if req.installer_override != 0 {
+        mgr.active_idx = new_idx;
+    }
     drop(mgr);
+    persist_to_disk();
     security::audit(security::SEV_OK, security::CAT_CAP, "Created new user account");
     Ok(uid)
 }
@@ -317,6 +333,138 @@ pub fn delete_user(username: &str) -> KResult<()> {
         mgr.active_idx -= 1;
     }
     drop(mgr);
+    persist_to_disk();
     security::audit(security::SEV_WARN, security::CAT_CAP, "Deleted user account");
     Ok(())
+}
+
+fn push_hex(out: &mut String, bytes: &[u8]) {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    for &b in bytes {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0x0F) as usize] as char);
+    }
+}
+
+fn hex_nib(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn decode_hex_fixed<const N: usize>(s: &str) -> Option<[u8; N]> {
+    let b = s.as_bytes();
+    if b.len() != N * 2 {
+        return None;
+    }
+    let mut out = [0u8; N];
+    for i in 0..N {
+        out[i] = (hex_nib(b[i * 2])? << 4) | hex_nib(b[i * 2 + 1])?;
+    }
+    Some(out)
+}
+
+/// Persist the current salted PBKDF2-HMAC-SHA256 user database to `/mnt/zirvos/etc/users.db`
+/// whenever a persistent installed ZirvFS root is mounted.
+fn persist_to_disk() {
+    let payload = {
+        let mgr = USERS.lock();
+        let mut s = String::new();
+        for u in &mgr.users {
+            let mut line = alloc::format!(
+                "{}|{}|{}|{}|{:08x}|{}|",
+                u.uid,
+                u.role as u8,
+                u.username,
+                u.display_name,
+                u.avatar_color,
+                if u.has_password { 1 } else { 0 },
+            );
+            push_hex(&mut line, &u.salt);
+            line.push('|');
+            push_hex(&mut line, &u.pw_hash);
+            line.push('\n');
+            s.push_str(&line);
+        }
+        s
+    };
+    let _ = crate::zirvfs::mkdir("/mnt/zirvos/etc");
+    let _ = crate::zirvfs::write_file("/mnt/zirvos/etc/users.db", payload.as_bytes());
+}
+
+/// Reload persisted user accounts from `/mnt/zirvos/etc/users.db` after storage drives mount.
+/// Switches home directories to persistent `/mnt/zirvos/home/<user>` and removes the LiveCD `guest` account.
+pub fn load_persisted() -> usize {
+    let installed = crate::zirvfs::is_installed_system();
+    if let Ok(raw) = crate::zirvfs::read_file("/mnt/zirvos/etc/users.db") {
+        if let Ok(text) = core::str::from_utf8(&raw) {
+            let mut parsed = Vec::new();
+            let mut max_uid = 1002u32;
+            for line in text.lines() {
+                let mut it = line.split('|');
+                let Some(uid) = it.next().and_then(|v| v.parse::<u32>().ok()) else { continue };
+                let Some(role_u8) = it.next().and_then(|v| v.parse::<u8>().ok()) else { continue };
+                let Some(uname) = it.next() else { continue };
+                let Some(dname) = it.next() else { continue };
+                let Some(col) = it.next().and_then(|v| u32::from_str_radix(v, 16).ok()) else { continue };
+                let Some(has_pw) = it.next().map(|v| v == "1") else { continue };
+                let Some(salt) = it.next().and_then(decode_hex_fixed::<16>) else { continue };
+                let Some(pw_hash) = it.next().and_then(decode_hex_fixed::<32>) else { continue };
+                if uname.is_empty() || (installed && role_u8 == UserRole::Guest as u8) {
+                    continue;
+                }
+                let role = UserRole::from_u8(role_u8);
+                let home = if installed {
+                    alloc::format!("/mnt/zirvos/home/{}", uname)
+                } else if role == UserRole::Guest {
+                    String::from("/tmp/guest")
+                } else {
+                    alloc::format!("/tmp/home/{}", uname)
+                };
+                if uid > max_uid {
+                    max_uid = uid;
+                }
+                parsed.push(UserEntry {
+                    uid,
+                    username: String::from(uname),
+                    display_name: String::from(dname),
+                    home_path: home,
+                    role,
+                    avatar_color: col,
+                    has_password: has_pw,
+                    salt,
+                    pw_hash,
+                });
+            }
+            if !parsed.is_empty() {
+                let mut mgr = USERS.lock();
+                // Prefer any custom installer-created Admin account (uid >= 1003) as active user
+                let pref = parsed
+                    .iter()
+                    .rposition(|u| u.role == UserRole::Admin && u.uid >= 1003)
+                    .or_else(|| parsed.iter().position(|u| u.role == UserRole::Admin))
+                    .unwrap_or(0);
+                let count = parsed.len();
+                mgr.users = parsed;
+                mgr.next_uid = max_uid + 1;
+                mgr.active_idx = pref;
+                mgr.locked = false;
+                return count;
+            }
+        }
+    }
+    let mut mgr = USERS.lock();
+    if installed {
+        mgr.users.retain(|u| u.role != UserRole::Guest);
+        for u in &mut mgr.users {
+            u.home_path = alloc::format!("/mnt/zirvos/home/{}", u.username);
+        }
+        if mgr.active_idx >= mgr.users.len() {
+            mgr.active_idx = 0;
+        }
+    }
+    mgr.users.len()
 }

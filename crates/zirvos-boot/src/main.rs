@@ -415,6 +415,20 @@ pub extern "efiapi" fn efi_main(image_handle: Handle, system_table: *mut SystemT
         )
     };
 
+    // 2B. Retain raw \EFI\BOOT\BOOTX64.EFI & \boot\zirvium.elf in LoaderData RAM so the
+    //     ZirvOS Installer can write a standalone UEFI-bootable ESP onto internal disks/VHDs!
+    let boot_efi_image = match read_esp_file(bs, root, "\\EFI\\BOOT\\BOOTX64.EFI") {
+        Ok((phys, size)) => ImageSliceInfo {
+            phys_base: phys,
+            size: size as u64,
+        },
+        Err(_) => ImageSliceInfo::default(),
+    };
+    let kernel_image = ImageSliceInfo {
+        phys_base: kernel_file_phys,
+        size: kernel_file_size as u64,
+    };
+
     unsafe { ((*root).close)(root) };
 
     // 4. Parse Zirvium ELF64
@@ -512,6 +526,18 @@ pub extern "efiapi" fn efi_main(image_handle: Handle, system_table: *mut SystemT
         let rf_end = align_up(rootfs_image.phys_base + rootfs_image.size, 2 * 1024 * 1024);
         if rf_end > map_limit {
             map_limit = rf_end;
+        }
+    }
+    if boot_efi_image.phys_base != 0 {
+        let efi_end = align_up(boot_efi_image.phys_base + boot_efi_image.size, 2 * 1024 * 1024);
+        if efi_end > map_limit {
+            map_limit = efi_end;
+        }
+    }
+    if kernel_image.phys_base != 0 {
+        let k_end = align_up(kernel_image.phys_base + kernel_image.size, 2 * 1024 * 1024);
+        if k_end > map_limit {
+            map_limit = k_end;
         }
     }
 
@@ -617,6 +643,8 @@ pub extern "efiapi" fn efi_main(image_handle: Handle, system_table: *mut SystemT
             ui_image,
             rootfs_image,
             rootfs_expected_merkle,
+            boot_efi_image,
+            kernel_image,
         };
     }
 

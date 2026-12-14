@@ -272,6 +272,12 @@ pub extern "sysv64" fn _start(boot_info: &'static BootInfo) -> ! {
     let disk_count = drivers::storage::disk_count().max(disk_count_pre);
     let live_only = drivers::storage::is_live_media_only();
     let fs_info = zirvfs::mount_storage_drives();
+    let loaded_users = users::load_persisted();
+    if zirvfs::is_installed_system() {
+        kprintln!("[mode] Booted Installed ZirvOS System (/mnt/zirvos persistent ZirvFS v2.0, {} account(s))", loaded_users);
+    } else {
+        kprintln!("[mode] Booted ZirvOS LiveCD Session (run Install OS to install to disk)");
+    }
     drivers::splash::update(64, 12, "Setting up Bluetooth...", None);
     drivers::bt_hci::initialize_controller();
     drivers::splash::update(68, 13, "Setting up Wi-Fi...", None);

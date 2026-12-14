@@ -1,0 +1,115 @@
+name: ZirvOS Git OTA Registry Publisher
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'updates/**'
+      - 'scripts/ota_server.py'
+      - '.github/workflows/ota-registry.yml'
+  pull_request:
+    branches:
+      - main
+    paths:
+      - 'updates/**'
+      - 'scripts/ota_server.py'
+  workflow_dispatch:
+    inputs:
+      action:
+        description: 'OTA registry action'
+        required: true
+        default: 'publish-os'
+        type: choice
+        options:
+          - publish-os
+          - publish-app
+          - sync
+          - verify
+      channel:
+        description: 'OS update channel (for publish-os)'
+        required: false
+        default: 'beta'
+        type: choice
+        options:
+          - beta
+          - stable
+          - nightly
+      version:
+        description: 'Target version (e.g. v1.5-beta for OS, or 1.5.1 for an app)'
+        required: true
+        default: 'v1.5-beta'
+        type: string
+      app_id:
+        description: 'App ID (required for publish-app)'
+        required: false
+        default: 'zirv-office'
+        type: choice
+        options:
+          - zirv-office
+          - zirv-web
+          - zirv-codepad
+          - zirv-netdiag
+          - zirv-3d-studio
+          - zirv-synthwave
+      notes:
+        description: 'Changelog notes shown inside ZirvOS Updates / App Store'
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: zirvos-ota-registry
+  cancel-in-progress: false
+
+jobs:
+  ota-registry:
+    name: Verify & Publish Git OTA Registry
+    runs-on: ubuntu-latest
+    if: github.actor != 'github-actions[bot]'
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Verify existing OTA registry
+        if: github.event_name != 'workflow_dispatch' || inputs.action == 'verify'
+        run: python3 scripts/ota_server.py verify
+
+      - name: Publish OS update revision
+        if: github.event_name == 'workflow_dispatch' && inputs.action == 'publish-os'
+        run: |
+          python3 scripts/ota_server.py publish-os \
+            --channel "${{ inputs.channel }}" \
+            --version "${{ inputs.version }}" \
+            --notes "${{ inputs.notes }}"
+
+      - name: Publish App Store package update
+        if: github.event_name == 'workflow_dispatch' && inputs.action == 'publish-app'
+        run: |
+          python3 scripts/ota_server.py publish-app \
+            --id "${{ inputs.app_id }}" \
+            --version "${{ inputs.version }}" \
+            --notes "${{ inputs.notes }}"
+
+      - name: Sync OTA registry metadata
+        if: github.event_name == 'workflow_dispatch' && inputs.action == 'sync'
+        run: python3 scripts/ota_server.py sync --version "${{ inputs.version }}"
+
+      - name: Commit & push updated Git OTA registry
+        if: github.event_name == 'workflow_dispatch' && inputs.action != 'verify'
+        run: |
+          if ! git diff --quiet -- updates/; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add updates/
+            git commit -m "chore(ota): ${{ inputs.action }} ${{ inputs.version }} [skip release]"
+            git push origin HEAD:main
+          else
+            echo "No OTA registry changes to commit."
+          fi

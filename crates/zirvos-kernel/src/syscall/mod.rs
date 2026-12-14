@@ -636,7 +636,7 @@ fn dispatch(
                 driver_count: drivers::driver_count() as u32,
                 device_count: drivers::device_count() as u32,
                 disk_count: drivers::storage::disk_count() as u32,
-                live_media_mode: if drivers::storage::is_live_media_only() { 1 } else { 0 },
+                live_media_mode: if zirvfs::is_installed_system() { 0 } else { 1 },
                 active_tasks: tasks,
                 active_threads: threads,
             };
@@ -1350,6 +1350,14 @@ fn dispatch(
                     zirvfs::crypto::zeroize(&mut req.passphrase);
                     let txg = res?;
                     Ok(txg)
+                }
+                zirvos_abi::FsOp::InstallEsp => {
+                    let written = zirvfs::tools::install_uefi_esp(
+                        a1 as usize,
+                        a2 as u32,
+                        (a3 & 0x01) != 0,
+                    )?;
+                    Ok(written)
                 }
             }
         }

@@ -53,6 +53,8 @@ pub const ZIRVOS_VERSION_STAGE: &str = "Beta";
 pub const ZIRVOS_VERSION_FULL: &str = "v1.5 Beta";
 pub const ZIRVOS_VERSION_TAG: &str = "v1.5-beta";
 pub const ZIRVOS_KERNEL_VERSION: &str = "1.5.0-beta";
+/// Monotonic Git-backed OTA build sequence for in-place OS updates under the same tag.
+pub const ZIRVOS_BUILD_SEQ: u32 = 1;
 
 /// Standard 4 KiB page size on x86_64.
 pub const PAGE_SIZE: u64 = 4096;

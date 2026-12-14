@@ -190,6 +190,7 @@ fn with_vfs_mut<R>(f: impl FnOnce(&mut VfsState) -> KResult<R>) -> KResult<R> {
 /// Mount the Sealed Read-Only ZirvFS v2.0 root image (`\boot\rootfs.zirvfs`) at `/` and
 /// initialize RAM `tmpfs` at `/tmp` & `/run`! Returns `(mounted_ro_root, merkle_verified)`.
 pub fn init_early_rootfs(boot_info: &BootInfo) -> (bool, bool) {
+    tools::register_boot_images(boot_info);
     let mut state = VfsState::new();
     let mut mounted_root = false;
     let mut verified = false;
@@ -276,7 +277,10 @@ pub fn mount_storage_drives() -> FsInfo {
         let Ok(probe) = tools::probe_disk(i) else {
             continue;
         };
-        if probe.is_boot_esp != 0 {
+        let is_gpt = probe.part_table.starts_with(b"GPT");
+        // Skip raw non-GPT Live/ESP media (e.g. QEMU VVFAT or MBR Ventoy stick),
+        // but ALWAYS scan GPT partitions on installed ZirvOS drives so Partition 2 (`ZirvOS-Root`) auto-mounts!
+        if probe.is_boot_esp != 0 && !is_gpt {
             continue;
         }
         let Some((disk_name, sectors, media_kind, _ro)) = storage::disk_summary(i) else {
@@ -284,7 +288,58 @@ pub fn mount_storage_drives() -> FsInfo {
         };
         let mp = format!("/mnt/{}", disk_name);
 
-        // 1. Check whole-disk ZirvFS
+        // 1. If the disk has a valid UEFI GPT table, mount its non-ESP partitions first
+        if is_gpt {
+            if let Ok(parts) = tools::list_partitions(i, 8) {
+                for p in parts {
+                    if p.kind == 2 || p.sectors < 256 {
+                        continue; // skip EFI System Partition
+                    }
+                    let p_blocks = (p.sectors / SECTORS_PER_BLOCK).min(16384);
+                    let p_backend = BlockBackend::DiskSlice {
+                        disk_idx: i,
+                        base_lba: p.start_lba,
+                    };
+                    if p_blocks >= 16 && Uberblock::probe_highest_backend(p_backend, p_blocks).is_some() {
+                        let _ = storage::set_disk_writable(i, true);
+                        if let Ok(vol) = ZirvFsVolume::mount_existing(
+                            p_backend,
+                            format!("{}:p{}", disk_name, p.index),
+                            p_blocks,
+                            media_kind,
+                            false,
+                        ) {
+                            let writable = !vol.is_readonly();
+                            let pmp = if vol.volume_label == "ZirvOS-Root" {
+                                String::from("/mnt/zirvos")
+                            } else {
+                                format!("/mnt/{}p{}", disk_name, p.index)
+                            };
+                            let _ = with_vfs_mut(|vfs| {
+                                vfs.insert_or_replace_mount(pmp, MountedFs::ZirvFs(vol), writable);
+                                Ok(())
+                            });
+                            if writable {
+                                has_rw_zirvfs = true;
+                            }
+                            break;
+                        }
+                    } else if let Ok(exvol) =
+                        ExFatVolume::mount(i, format!("{}:p{}", disk_name, p.index), p.start_lba, false)
+                    {
+                        let pmp = format!("/mnt/{}p{}", disk_name, p.index);
+                        let _ = with_vfs_mut(|vfs| {
+                            vfs.insert_or_replace_mount(pmp, MountedFs::ExFat(exvol), false);
+                            Ok(())
+                        });
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
+
+        // 2. Check whole-disk ZirvFS
         let raw_blocks = (sectors / SECTORS_PER_BLOCK).min(16384);
         if raw_blocks >= 16 {
             let backend = BlockBackend::DiskSlice {
@@ -309,7 +364,7 @@ pub fn mount_storage_drives() -> FsInfo {
             }
         }
 
-        // 2. Check whole-disk exFAT
+        // 3. Check whole-disk exFAT
         if let Ok(exvol) = ExFatVolume::mount(i, disk_name.clone(), 0, false) {
             let _ = with_vfs_mut(|vfs| {
                 vfs.insert_or_replace_mount(mp.clone(), MountedFs::ExFat(exvol), false);
@@ -318,7 +373,7 @@ pub fn mount_storage_drives() -> FsInfo {
             continue;
         }
 
-        // 3. Check GPT partition 1 for ZirvFS or exFAT
+        // 4. Check MBR partitions for ZirvFS or exFAT
         if let Ok(parts) = tools::list_partitions(i, 8) {
             for p in parts {
                 if p.kind == 2 || p.sectors < 256 {
@@ -396,6 +451,11 @@ pub fn mount_storage_drives() -> FsInfo {
     }
 
     info()
+}
+
+/// Returns true when booted onto a persistent installed ZirvOS system (`/mnt/zirvos/zirvos-installed.txt`).
+pub fn is_installed_system() -> bool {
+    read_file("/mnt/zirvos/zirvos-installed.txt").is_ok()
 }
 
 /// Read an executable or system file directly from the Sealed Read-Only `/` RootFS (up to 16 MiB).
@@ -1072,13 +1132,18 @@ pub fn mount_at(disk_idx: usize, custom_mp: &str, read_only: bool) -> KResult<u6
         let _ = storage::set_disk_writable(disk_idx, true);
     }
 
-    // 1. Try whole-disk ZirvFS v2.0 / v1.0
+    // 0. If the disk has a valid UEFI GPT table, prefer mounting GPT partitions first
+    let is_gpt_disk = tools::probe_disk(disk_idx)
+        .map(|p| p.part_table.starts_with(b"GPT"))
+        .unwrap_or(false);
+
+    // 1. Try whole-disk ZirvFS v2.0 / v1.0 (only when NOT a GPT partitioned disk)
     let raw_blocks = (sectors / SECTORS_PER_BLOCK).min(16384);
     let backend0 = BlockBackend::DiskSlice {
         disk_idx,
         base_lba: 0,
     };
-    if raw_blocks >= 16 && Uberblock::probe_highest_backend(backend0, raw_blocks).is_some() {
+    if !is_gpt_disk && raw_blocks >= 16 && Uberblock::probe_highest_backend(backend0, raw_blocks).is_some() {
         let vol = ZirvFsVolume::mount_existing(backend0, disk_name, raw_blocks, media_kind, read_only)?;
         let _ = with_vfs_mut(|vfs| {
             vfs.unmount_disk_if_mounted(disk_idx);

@@ -3,8 +3,8 @@
 /// Magic signature `"ZIRVBOOT"` (`0x544F_4F42_5652_495A`).
 pub const BOOT_INFO_MAGIC: u64 = 0x544F_4F42_5652_495A;
 
-/// Current boot protocol revision (v4: Sealed Read-Only ZirvFS RootFS ISO boot).
-pub const BOOT_INFO_VERSION: u32 = 4;
+/// Current boot protocol revision (v5: Sealed Read-Only ZirvFS RootFS + Live Boot Installer Payload).
+pub const BOOT_INFO_VERSION: u32 = 5;
 
 /// Boot flag: `\boot\rootfs.zirvfs` read-only ZirvFS root image was loaded.
 pub const BOOT_FLAG_ISO_ROOTFS: u32 = 1 << 0;
@@ -88,4 +88,8 @@ pub struct BootInfo {
     pub rootfs_image: ImageSliceInfo,
     /// Expected SHA-256 Merkle root of `rootfs.zirvfs` loaded from `\boot\rootfs.sha256` (when `BOOT_FLAG_MERKLE_PROVIDED`).
     pub rootfs_expected_merkle: [u8; 32],
+    /// Raw UEFI bootloader image (`\EFI\BOOT\BOOTX64.EFI`) retained in LoaderData RAM for LiveCD-to-Disk installation.
+    pub boot_efi_image: ImageSliceInfo,
+    /// Raw Zirvium kernel ELF (`\boot\zirvium.elf`) retained in LoaderData RAM for LiveCD-to-Disk installation.
+    pub kernel_image: ImageSliceInfo,
 }
