@@ -1359,6 +1359,16 @@ fn dispatch(
                     )?;
                     Ok(written)
                 }
+                zirvos_abi::FsOp::ApplyOtaEsp => {
+                    let c_len = (a2 as usize).min(16);
+                    let chan = if c_len > 0 {
+                        unsafe { copy_from_user_str(a1, c_len)? }
+                    } else {
+                        alloc::string::String::from("beta")
+                    };
+                    let bytes = zirvfs::tools::apply_full_ota_esp(&chan)?;
+                    Ok(bytes)
+                }
             }
         }
 

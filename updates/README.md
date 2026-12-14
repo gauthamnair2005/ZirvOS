@@ -1,35 +1,58 @@
-# ZirvOS Git-Backed OTA Update & App Store Registry (`updates/`)
+# ZirvOS Dual-Delivery Update Pipeline (Full Binary OTA + Full Bootable ISO)
 
-This directory acts as the **live, Git-backed server registry** for ZirvOS System Updates (`.zupd`) and App Store packages (`.zapp`). Every commit merged to `main` is immediately served over TLS 1.3 via GitHub Raw CDN (`raw.githubusercontent.com/gauthamnair2005/ZirvOS/main/updates/...`) and mirrored on GitHub Pages (`gauthamnair2005.github.io/ZirvOS/updates/...`) — enabling installed ZirvOS machines to update OS overlays and applications **in-place without reinstalling or flashing a new ISO**.
+Every ZirvOS code, kernel, driver, or UI update is automatically supplied in **two synchronized ways**:
 
-## Registry Layout
+1. **Full Binary OTA Updates (Existing Installed ZirvOS Users — NO Reinstall, NO New ISO):**
+   - Compiled OS binaries (`BOOTX64.EFI`, `zirvium.elf`, `rootfs.zirvfs`, `rootfs.sha256`, `zirvos-update.zupd`) are published to the clean, single-commit orphan GitHub branch **`ota-bin`** (`raw.githubusercontent.com/gauthamnair2005/ZirvOS/ota-bin/<channel>/...`), keeping `main`'s Git history lightweight with zero binary bloat.
+   - `main`'s `updates/channels.json` pins each channel's monotonic `build_seq`, Git `commit`, exact binary byte lengths, and FIPS 180-4 SHA-256 digests.
+   - Installed ZirvOS machines download all 3 OS binaries in resumable 64 KiB HTTP `Range` chunks over Ring-0 TLS 1.3, cryptographically verify every SHA-256 digest before writing a single sector, create an automatic **ZirvFS v2.0 `Pre-Full-OTA Backup` snapshot**, atomically flash GPT Partition 1 (`ZirvOS-ESP`) while keeping Partition 2 (`/mnt/zirvos` user data, accounts, settings, and `.zapp` apps) 100% preserved, update `/mnt/zirvos/etc/os-version.conf`, and reboot straight into the newly compiled OS!
+2. **Full Bootable ISO (New Users):**
+   - `zirvos-v1.5-beta.iso` (plus `.img.gz`, `.zip`, `zirvos-update.zupd`, and `SHA256SUMS.txt`) is built in lockstep and uploaded to GitHub Releases so first-time users always get an up-to-date bootable LiveCD + Installer image.
 
-| Path | Format | Purpose |
+## Registry & Delivery Layout
+
+| Location | Format | Purpose |
 |---|---|---|
-| `updates/channels.json` | JSON (< 2 KiB) | Authoritative OS channel index (`stable`, `beta`, `nightly`) tracking `version`, monotonic `build_seq`, Git `commit`, `rootfs_merkle`, and `.zupd` SHA-256 |
-| `updates/releases/<tag>/manifest.json` | JSON | Per-release verification manifest & full release URLs |
-| `updates/releases/<tag>/delta-overlay.zupd` | Binary `ZUPD1` (200B hdr) | Compact signed delta overlay bundle downloadable in a single TLS 1.3 GET |
-| `updates/apps/catalog.json` | JSON (< 3 KiB) | Authoritative App Store catalog tracking every app's `version`, monotonic `rev`, `size_bytes`, and `.zapp` SHA-256 |
-| `updates/apps/packages/<id>.zapp` | Binary `ZAPP1` (192B hdr) | Signed Ring-3 ZirvSDK application package bundles |
+| `main:updates/channels.json` | JSON (< 4 KiB) | Authoritative OS channel index (`stable`, `beta`, `nightly`) pinning `version`, `build_seq`, `commit`, `rootfs_merkle`, `bin_base_path`, `boot_efi_*`, `kernel_*`, `rootfs_*`, `.zupd` SHA-256, and `iso_url` |
+| `ota-bin:<channel>/BOOTX64.EFI` | UEFI PE32+ | Latest compiled ZirvOS UEFI bootloader |
+| `ota-bin:<channel>/zirvium.elf` | ELF64 Kernel | Latest compiled Zirvium Ring-0 kernel + drivers |
+| `ota-bin:<channel>/rootfs.zirvfs` | ZirvFS v2.0 RO | Latest Merkle-verified userspace (ZirvUI, ZirvShell, ZirvInit) |
+| `main:updates/releases/<tag>/manifest.json` | JSON | Per-release verification manifest & full ISO URL |
+| `main:updates/releases/<tag>/delta-overlay.zupd` | Binary `ZUPD1` | Compact live-RAM overlay bundle for LiveCD sessions & offline fallback |
+| `main:updates/apps/catalog.json` | JSON (< 4 KiB) | Authoritative App Store catalog (`version`, `rev`, `size_bytes`, SHA-256) |
+| `main:updates/apps/packages/<id>.zapp` | Binary `ZAPP1` | Signed Ring-3 ZirvSDK application packages |
 
-## How Version Management Works (Installed OS ↔ GitHub Server)
+## How Users Update Inside ZirvOS
 
-- **Installed ZirvOS** stores its local OS revision in `/mnt/zirvos/etc/os-version.conf` (`version`, `channel`, `build_seq`, `commit`) and installed app revisions in `/mnt/zirvos/etc/apps.db` (`id|version|rev`).
-- Clicking **Check GitHub** in **Updates** (or running `update check` in Terminal) fetches `updates/channels.json` over TLS 1.3 and compares `server.build_seq` and `server.version` against the local installed state.
-- Clicking **Apply Installed Update** (or running `update apply`) downloads `delta-overlay.zupd`, verifies the `ZUPD1` header, creates an automatic **ZirvFS v2.0 Pre-OTA Snapshot** for instant rollback, installs the overlay to `/mnt/zirvos/ota/`, and updates `/mnt/zirvos/etc/os-version.conf` — **no reinstall or new ISO required**.
-- Clicking **Sync GitHub** in **App Store** (or running `pkg check` / `pkg update <id>`) diffs `/mnt/zirvos/etc/apps.db` against `updates/apps/catalog.json` and downloads updated `.zapp` bundles directly into `/mnt/zirvos/apps/`.
+- **GUI (`Updates` app):** Click **Check GitHub** → click **Apply Full OTA** → click **Restart Now**.
+- **Terminal (`ZirvShell`):**
+  - `update check` — Check installed `build_seq` against GitHub `updates/channels.json`.
+  - `update apply` (or `update upgrade beta`) — Download & SHA-256-verify `BOOTX64.EFI` + `zirvium.elf` + `rootfs.zirvfs`, snapshot ZirvFS, flash UEFI ESP Partition 1, and preserve `/mnt/zirvos`.
+  - `reboot` — Boot into the upgraded ZirvOS kernel & desktop!
+- **Apps (`App Store` / `pkg`):** `pkg check` and `pkg install <app-id>` update individual `.zapp` apps without touching the OS.
 
-## Developer Commands (Push an Update in 1 Command)
+## Developer Commands (Ship Future Updates — OTA + Full ISO Together)
 
-```bash
-# 1. Push a new OS update revision under v1.5-beta (bumps build_seq automatically)
-python3 scripts/ota_server.py publish-os --channel beta --version v1.5-beta --notes "Fix Wi-Fi roam & UI polish"
+### 1. Automatic via GitHub Actions (Recommended)
+Simply push code changes to `main` — `.github/workflows/ci-release.yml` automatically:
+1. Compiles all 5 targets + `build/esp/*` + full bootable `zirvos-<tag>.iso`.
+2. Refreshes the full bootable ISO on GitHub Releases (for new users).
+3. Publishes the compiled binaries to the single-commit orphan `ota-bin` branch (for installed users).
+4. Bumps `build_seq` and commits updated SHA-256 digests into `updates/channels.json` on `main`.
 
-# 2. Push an App Store app update (bumps rev & repacks .zapp)
-python3 scripts/ota_server.py publish-app --id zirv-office --version 1.5.1 --notes "Faster spreadsheet recalc"
-
-# 3. Verify all manifests, ZUPD1/ZAPP1 headers, and SHA-256 digests
-python3 scripts/ota_server.py verify
+### 2. Local One-Command Publish (Windows PowerShell, D: Drive Staging Only)
+```powershell
+# Build full ISO + ESP, update updates/channels.json SHA-256s, push ota-bin + main (+ refresh Release ISO):
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\publish-update.ps1 `
+  -Channel beta -Version v1.5-beta -BumpSeq -Notes "Describe update here" -Push -UpdateGitHubRelease
 ```
 
-You can also trigger **Actions → ZirvOS Git OTA Registry Publisher** directly in the GitHub web UI to publish an OS or app update without leaving your browser!
+### 3. App-Only or Metadata-Only Publish
+```powershell
+# PowerShell (Windows):
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\ota-server.ps1 -Command publish-app -AppId zirv-office -Version 1.5.1 -Notes "Faster formula engine"
+
+# Python (Linux / GitHub Actions):
+python3 scripts/ota_server.py publish-app --id zirv-office --version 1.5.1 --notes "Faster formula engine"
+python3 scripts/ota_server.py verify
+```

@@ -3994,7 +3994,7 @@ fn cmd_update(args: &[&str], out: &mut BufWriter<'_>) {
         "check" => {
             let (local_seq, _) = read_local_os_seq();
             let _ = writeln!(out, "[ota] Checking Git OTA server ({} channel)...", chan);
-            let mut buf = [0u8; 6144];
+            let mut buf = [0u8; 8192];
             match sys::net_https_get([0; 4], 443, RAW_HOST, CHANNELS_PATH, 5000, &mut buf) {
                 Ok(n) => {
                     if let Some(body) = split_http_body(&buf[..n]) {
@@ -4030,10 +4030,54 @@ fn cmd_update(args: &[&str], out: &mut BufWriter<'_>) {
                 }
             }
         }
+        "upgrade" => {
+            let _ = writeln!(
+                out,
+                "[ota] Starting FULL SHA-256 verified binary upgrade ({} channel) from GitHub ota-bin...",
+                chan
+            );
+            let _ = writeln!(
+                out,
+                "[ota] Downloading BOOTX64.EFI + zirvium.elf + rootfs.zirvfs over TLS 1.3 (preserving /mnt/zirvos)..."
+            );
+            match sys::fs_apply_ota_esp(chan) {
+                Ok(bytes) => {
+                    let _ = writeln!(
+                        out,
+                        "[ota] FULL BINARY UPGRADE COMPLETE ({} KiB flashed to UEFI ESP, Pre-OTA Snapshot saved)!",
+                        bytes / 1024
+                    );
+                    let _ = writeln!(out, "[ota] Run 'reboot' to start the newly upgraded ZirvOS kernel & desktop!");
+                }
+                Err(e) => {
+                    let _ = writeln!(
+                        out,
+                        "[ota] Full binary upgrade failed ({:?}). Ensure ZirvOS is installed to disk & online.",
+                        e
+                    );
+                }
+            }
+        }
         "apply" => {
             let (_, inst) = read_local_os_seq();
+            if inst {
+                let _ = writeln!(
+                    out,
+                    "[ota] Installed system detected -> attempting full binary ESP upgrade ({} channel)...",
+                    chan
+                );
+                if let Ok(bytes) = sys::fs_apply_ota_esp(chan) {
+                    let _ = writeln!(
+                        out,
+                        "[ota] FULL BINARY UPGRADE COMPLETE ({} KiB flashed to UEFI ESP, Pre-OTA Snapshot saved)! Run 'reboot' to boot new OS.",
+                        bytes / 1024
+                    );
+                    return;
+                }
+                let _ = writeln!(out, "[ota] Full binary stream unavailable; falling back to delta .zupd overlay...");
+            }
             let _ = writeln!(out, "[ota] Fetching '{}' channel manifest from GitHub...", chan);
-            let mut cbuf = [0u8; 6144];
+            let mut cbuf = [0u8; 8192];
             let Ok(cn) = sys::net_https_get([0; 4], 443, RAW_HOST, CHANNELS_PATH, 5000, &mut cbuf) else {
                 let _ = writeln!(out, "[ota] Could not reach GitHub OTA server.");
                 return;
@@ -4118,7 +4162,7 @@ fn cmd_update(args: &[&str], out: &mut BufWriter<'_>) {
             }
         }
         _ => {
-            let _ = writeln!(out, "usage: update <status|check [chan]|apply [chan]|verify <file.zupd>>");
+            let _ = writeln!(out, "usage: update <status|check [chan]|upgrade [chan]|apply [chan]|verify <file.zupd>>");
         }
     }
 }

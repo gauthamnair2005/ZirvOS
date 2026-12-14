@@ -1381,6 +1381,18 @@ pub fn fs_install_esp(disk_idx: usize, part_idx: u32, force: bool) -> KResult<u6
     ))
 }
 
+pub fn fs_apply_ota_esp(channel: &str) -> KResult<u64> {
+    to_result(raw_syscall6(
+        Syscall::FsOp,
+        zirvos_abi::FsOp::ApplyOtaEsp as u64,
+        channel.as_ptr() as u64,
+        channel.len() as u64,
+        0,
+        0,
+        0,
+    ))
+}
+
 pub fn sec_status() -> KResult<zirvos_abi::SecurityStatus> {
     let mut st = zirvos_abi::SecurityStatus::default();
     to_result(raw_syscall6(

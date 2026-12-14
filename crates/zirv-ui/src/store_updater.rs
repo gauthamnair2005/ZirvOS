@@ -23,7 +23,7 @@ use zirvos_abi::pkg::{
     ZappHeader, ZappPerms, ZupdHeader, ZUPD_CHAN_BETA, ZUPD_CHAN_NIGHTLY, ZUPD_CHAN_STABLE,
     ZUPD_HAS_KERNEL, ZUPD_HAS_ROOTFS, ZUPD_HAS_ZIRVUI, ZUPD_LIVE_RAM_COMPAT,
 };
-use zirvos_abi::{KeyCode, KeyEvent};
+use zirvos_abi::{KeyCode, KeyEvent, PowerAction};
 
 // =============================================================================
 // GitHub-Hosted Server Endpoints & Screenshot Placeholder Registry
@@ -1364,6 +1364,7 @@ const UP_BTN_CHECK: WidgetId = WidgetId(10);
 const UP_BTN_APPLY_RAM: WidgetId = WidgetId(11);
 const UP_BTN_APPLY_DISK: WidgetId = WidgetId(12);
 const UP_BTN_PARSE_LOCAL: WidgetId = WidgetId(13);
+const UP_BTN_REBOOT: WidgetId = WidgetId(14);
 
 pub struct UpdaterApp {
     pub channel: u8,
@@ -1386,6 +1387,7 @@ pub struct UpdaterApp {
     status_len: usize,
     progress_pct: u32,
     ram_patched: bool,
+    esp_upgraded: bool,
 }
 
 impl UpdaterApp {
@@ -1425,6 +1427,7 @@ impl UpdaterApp {
             status_len: 0,
             progress_pct: 100,
             ram_patched: false,
+            esp_upgraded: false,
         }
     }
 
@@ -1530,7 +1533,7 @@ impl UpdaterApp {
             _ => "\"beta\"",
         };
         if let Ok(ip) = sys::net_dns_resolve(GITHUB_RAW_HOST) {
-            let mut resp = [0u8; 6144];
+            let mut resp = [0u8; 8192];
             if let Ok(n) = sys::net_https_get(
                 ip,
                 443,
@@ -1723,7 +1726,31 @@ impl UpdaterApp {
             }
             12 => {
                 let installed = !is_live_media || is_installed_root();
+                let chan_str = match self.channel {
+                    ZUPD_CHAN_STABLE => "stable",
+                    ZUPD_CHAN_NIGHTLY => "nightly",
+                    _ => "beta",
+                };
                 if installed {
+                    self.progress_pct = 50;
+                    if let Ok(bytes) = sys::fs_apply_ota_esp(chan_str) {
+                        self.load_local_version();
+                        self.update_available = false;
+                        self.ram_patched = true;
+                        self.esp_upgraded = true;
+                        self.progress_pct = 100;
+                        let mut pb = [0u8; 112];
+                        let mut pw = BufWriter::new(&mut pb);
+                        let _ = write!(
+                            pw,
+                            "Full OS Binaries SHA-256 Verified ({} KiB -> UEFI ESP)",
+                            bytes / 1024
+                        );
+                        let plen = pw.as_bytes().len();
+                        self.set_parsed(core::str::from_utf8(&pb[..plen]).unwrap_or("Full OTA Verified"));
+                        self.set_status("Full OS binaries updated on ESP! Click Restart Now to boot new OS.");
+                        return AppEffect::Toast("Full OS updated! Restart to boot new build.", Tone::Positive);
+                    }
                     let _ = sys::fs_commit("Pre-OTA Backup");
                     let _ = sys::fs_mkdir("/mnt/zirvos/ota");
                     let _ = sys::fs_mkdir("/mnt/zirvos/etc");
@@ -1744,7 +1771,7 @@ impl UpdaterApp {
                     self.progress_pct = 100;
                     if installed {
                         self.set_status(if from_gh {
-                            "GitHub OTA applied in-place to /mnt/zirvos (Pre-OTA Snapshot saved)!"
+                            "GitHub OTA overlay applied in-place to /mnt/zirvos (Pre-OTA Snapshot saved)!"
                         } else {
                             "Pre-OTA snapshot saved & .zupd applied to /mnt/zirvos!"
                         });
@@ -1755,6 +1782,10 @@ impl UpdaterApp {
                     }
                 }
                 AppEffect::Toast("Staging failed", Tone::Danger)
+            }
+            14 => {
+                let _ = sys::fs_sync();
+                sys::power_control(PowerAction::Reboot)
             }
             _ => AppEffect::None,
         }
@@ -1799,7 +1830,9 @@ impl UpdaterApp {
                 self.local_build_seq,
                 latest,
                 self.server_build_seq,
-                if self.update_available {
+                if self.esp_upgraded {
+                    "Restart Required"
+                } else if self.update_available {
                     "Update Ready"
                 } else if self.ram_patched {
                     "Updated"
@@ -1810,7 +1843,7 @@ impl UpdaterApp {
             c.key_value(
                 "Version:",
                 core::str::from_utf8(sw.as_bytes()).unwrap_or("-"),
-                if self.update_available { Tone::Positive } else { Tone::Accent },
+                if self.update_available || self.esp_upgraded { Tone::Positive } else { Tone::Accent },
             );
             let mut rb = [0u8; 64];
             let mut rw = BufWriter::new(&mut rb);
@@ -1824,29 +1857,41 @@ impl UpdaterApp {
             let parsed = if self.parsed_len > 0 {
                 core::str::from_utf8(&self.parsed_info[..self.parsed_len]).unwrap_or("-")
             } else {
-                "No .zupd fetched yet - click Check GitHub or Apply Update"
+                "Full binary OTA (ota-bin) + .zupd ready - click Check GitHub"
             };
-            c.key_value("Bundle Parser:", parsed, Tone::Secondary);
+            c.key_value("OTA Engine:", parsed, Tone::Secondary);
             c.text(self.status_str(), Tone::Muted);
         });
 
         ui.progress(
             "Git-Backed OTA Engine",
-            if self.update_available { "Update Ready" } else { "Synced" },
+            if self.esp_upgraded {
+                "Restart to Boot New OS"
+            } else if self.update_available {
+                "Update Ready"
+            } else {
+                "Synced"
+            },
             self.progress_pct,
-            if self.update_available { Tone::Positive } else { Tone::Accent },
+            if self.update_available || self.esp_upgraded { Tone::Positive } else { Tone::Accent },
         );
+
+        let primary_btn = if self.esp_upgraded {
+            (UP_BTN_REBOOT, "Restart Now", ButtonKind::Positive, true)
+        } else {
+            (
+                UP_BTN_APPLY_DISK,
+                if is_live_media { "Stage Snapshot" } else { "Apply Full OTA" },
+                ButtonKind::Positive,
+                self.update_available,
+            )
+        };
 
         ui.button_row(&[
             (UP_BTN_CHECK, "Check GitHub", ButtonKind::Primary, false),
             (UP_BTN_PARSE_LOCAL, "Verify .zupd", ButtonKind::Secondary, false),
             (UP_BTN_APPLY_RAM, "Live RAM Update", ButtonKind::Secondary, self.ram_patched),
-            (
-                UP_BTN_APPLY_DISK,
-                if is_live_media { "Stage Snapshot" } else { "Apply OS Update" },
-                ButtonKind::Positive,
-                self.update_available,
-            ),
+            primary_btn,
         ]);
     }
 

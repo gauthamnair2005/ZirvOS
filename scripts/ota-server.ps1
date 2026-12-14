@@ -21,6 +21,7 @@ $ReleasesDir = Join-Path $UpdatesDir "releases"
 
 $GitHubRepo    = "gauthamnair2005/ZirvOS"
 $RawPrefix     = "/$GitHubRepo/main/updates"
+$OtaBinPrefix  = "/$GitHubRepo/ota-bin"
 $ReleaseDlBase = "https://github.com/$GitHubRepo/releases/download"
 
 $csHelper = @'
@@ -240,6 +241,27 @@ function Get-RootfsMerkle {
     return ("0" * 64)
 }
 
+function Get-EspBinaryMeta {
+    $pBoot = Join-Path $RepoRoot "build\esp\EFI\BOOT\BOOTX64.EFI"
+    $pKern = Join-Path $RepoRoot "build\esp\boot\zirvium.elf"
+    $pRf   = Join-Path $RepoRoot "build\esp\boot\rootfs.zirvfs"
+    if ((Test-Path $pBoot) -and (Test-Path $pKern) -and (Test-Path $pRf)) {
+        $bBoot = [IO.File]::ReadAllBytes($pBoot)
+        $bKern = [IO.File]::ReadAllBytes($pKern)
+        $bRf   = [IO.File]::ReadAllBytes($pRf)
+        return @{
+            available       = $true
+            boot_efi_bytes  = $bBoot.Length
+            boot_efi_sha256 = [ZirvOtaPacker]::Sha256Hex($bBoot)
+            kernel_bytes    = $bKern.Length
+            kernel_sha256   = [ZirvOtaPacker]::Sha256Hex($bKern)
+            rootfs_bytes    = $bRf.Length
+            rootfs_sha256   = [ZirvOtaPacker]::Sha256Hex($bRf)
+        }
+    }
+    return @{ available = $false }
+}
+
 function Write-Utf8NoBom([string]$Path, [string]$Text) {
     $enc = New-Object System.Text.UTF8Encoding($false)
     [IO.File]::WriteAllText($Path, $Text, $enc)
@@ -284,9 +306,10 @@ if ($Command -eq "verify") {
     exit 0
 }
 
-$gitSha = Get-GitShortSha
-$merkle = Get-RootfsMerkle
-$nowUtc = Get-UtcNow
+$gitSha  = Get-GitShortSha
+$merkle  = Get-RootfsMerkle
+$espMeta = Get-EspBinaryMeta
+$nowUtc  = Get-UtcNow
 
 New-Item -ItemType Directory -Force -Path $UpdatesDir, $AppsDir, $PkgDir, $ReleasesDir | Out-Null
 
@@ -312,9 +335,9 @@ foreach ($ba in $DefaultApps) {
 # Load existing channels if present
 $chPath = Join-Path $UpdatesDir "channels.json"
 $chState = @{
-    stable  = @{ version=$Version; build_seq=1; commit=$gitSha; min_from="v1.0-beta"; live_ram_ok=$true; requires_reboot=$false; rootfs_merkle=$merkle; notes="ZirvOS v1.5 Beta unified release baseline." }
-    beta    = @{ version=$Version; build_seq=1; commit=$gitSha; min_from="v1.0-beta"; live_ram_ok=$true; requires_reboot=$false; rootfs_merkle=$merkle; notes="ZirvOS v1.5 Beta: bootable UEFI ESP installer, persistent ZirvFS v2.0 & Git OTA." }
-    nightly = @{ version=$Version; build_seq=1; commit=$gitSha; min_from="v1.0-beta"; live_ram_ok=$true; requires_reboot=$false; rootfs_merkle=$merkle; notes="Latest main branch development overlay build." }
+    stable  = @{ version=$Version; build_seq=1; commit=$gitSha; min_from="v1.0-beta"; live_ram_ok=$true; requires_reboot=$false; rootfs_merkle=$merkle; boot_efi_bytes=0; boot_efi_sha256=""; kernel_bytes=0; kernel_sha256=""; rootfs_bytes=0; rootfs_sha256=""; notes="ZirvOS v1.5 Beta unified release baseline." }
+    beta    = @{ version=$Version; build_seq=1; commit=$gitSha; min_from="v1.0-beta"; live_ram_ok=$true; requires_reboot=$false; rootfs_merkle=$merkle; boot_efi_bytes=0; boot_efi_sha256=""; kernel_bytes=0; kernel_sha256=""; rootfs_bytes=0; rootfs_sha256=""; notes="ZirvOS v1.5 Beta: bootable UEFI ESP installer, persistent ZirvFS v2.0 & full binary Git OTA." }
+    nightly = @{ version=$Version; build_seq=1; commit=$gitSha; min_from="v1.0-beta"; live_ram_ok=$true; requires_reboot=$false; rootfs_merkle=$merkle; boot_efi_bytes=0; boot_efi_sha256=""; kernel_bytes=0; kernel_sha256=""; rootfs_bytes=0; rootfs_sha256=""; notes="Latest main branch development build (full binary OTA + ISO)." }
 }
 if (Test-Path $chPath) {
     $oldCh = Get-Content -Raw $chPath | ConvertFrom-Json
@@ -325,22 +348,45 @@ if (Test-Path $chPath) {
             $chState[$k].build_seq = [int]$oc.build_seq
             $chState[$k].commit    = $oc.commit
             $chState[$k].notes     = $oc.notes
+            if ($oc.rootfs_merkle)   { $chState[$k].rootfs_merkle   = $oc.rootfs_merkle }
+            if ($oc.boot_efi_bytes)  { $chState[$k].boot_efi_bytes  = [int]$oc.boot_efi_bytes }
+            if ($oc.boot_efi_sha256) { $chState[$k].boot_efi_sha256 = $oc.boot_efi_sha256 }
+            if ($oc.kernel_bytes)    { $chState[$k].kernel_bytes    = [int]$oc.kernel_bytes }
+            if ($oc.kernel_sha256)   { $chState[$k].kernel_sha256   = $oc.kernel_sha256 }
+            if ($oc.rootfs_bytes)    { $chState[$k].rootfs_bytes    = [int]$oc.rootfs_bytes }
+            if ($oc.rootfs_sha256)   { $chState[$k].rootfs_sha256   = $oc.rootfs_sha256 }
         }
+    }
+}
+
+function Apply-EspMetaToChannel([hashtable]$ch) {
+    if ($espMeta.available) {
+        $ch.boot_efi_bytes  = [int]$espMeta.boot_efi_bytes
+        $ch.boot_efi_sha256 = $espMeta.boot_efi_sha256
+        $ch.kernel_bytes    = [int]$espMeta.kernel_bytes
+        $ch.kernel_sha256   = $espMeta.kernel_sha256
+        $ch.rootfs_bytes    = [int]$espMeta.rootfs_bytes
+        $ch.rootfs_sha256   = $espMeta.rootfs_sha256
+        $ch.rootfs_merkle   = $merkle
     }
 }
 
 if ($Command -eq "sync") {
     foreach ($k in @("stable", "beta", "nightly")) {
         $chState[$k].commit = $gitSha
-        $chState[$k].rootfs_merkle = $merkle
+        Apply-EspMetaToChannel $chState[$k]
         if ($BumpSeq) { $chState[$k].build_seq = [int]$chState[$k].build_seq + 1 }
     }
 } elseif ($Command -eq "publish-os") {
     $chState[$Channel].version = $Version
     $chState[$Channel].commit  = $gitSha
-    $chState[$Channel].rootfs_merkle = $merkle
+    Apply-EspMetaToChannel $chState[$Channel]
     $chState[$Channel].build_seq = [int]$chState[$Channel].build_seq + 1
     if ($Notes) { $chState[$Channel].notes = $Notes }
+    # Seed any uninitialized channels so full binary OTA is ready across all channels
+    foreach ($k in @("stable", "beta", "nightly")) {
+        if ($chState[$k].boot_efi_bytes -eq 0) { Apply-EspMetaToChannel $chState[$k] }
+    }
 } elseif ($Command -eq "publish-app") {
     if (-not $AppId) { throw "Specify -AppId <app-id>" }
     $matched = $false
@@ -405,12 +451,22 @@ foreach ($k in @("stable", "beta", "nightly")) {
             commit        = $c.commit
             published_utc = $nowUtc
             rootfs_merkle = $c.rootfs_merkle
+            ota_binaries  = [ordered]@{
+                bin_base_path   = "$OtaBinPrefix/$k"
+                boot_efi_bytes  = [int]$c.boot_efi_bytes
+                boot_efi_sha256 = $c.boot_efi_sha256
+                kernel_bytes    = [int]$c.kernel_bytes
+                kernel_sha256   = $c.kernel_sha256
+                rootfs_bytes    = [int]$c.rootfs_bytes
+                rootfs_sha256   = $c.rootfs_sha256
+            }
             delta_zupd    = [ordered]@{
                 path       = "$RawPrefix/releases/$ver/delta-overlay.zupd"
                 size_bytes = [int]$parts[0]
                 sha256     = $parts[1]
             }
             full_zupd_url = "$ReleaseDlBase/$ver/zirvos-update.zupd"
+            iso_url       = "$ReleaseDlBase/$ver/zirvos-$ver.iso"
             notes         = $c.notes
         }
         Write-Utf8NoBom (Join-Path $rdir "manifest.json") (($manObj | ConvertTo-Json -Depth 6) + "`n")
@@ -431,10 +487,18 @@ foreach ($k in @("stable", "beta", "nightly")) {
         live_ram_ok     = [bool]$c.live_ram_ok
         requires_reboot = [bool]$c.requires_reboot
         rootfs_merkle   = $c.rootfs_merkle
+        bin_base_path   = "$OtaBinPrefix/$k"
+        boot_efi_bytes  = [int]$c.boot_efi_bytes
+        boot_efi_sha256 = $c.boot_efi_sha256
+        kernel_bytes    = [int]$c.kernel_bytes
+        kernel_sha256   = $c.kernel_sha256
+        rootfs_bytes    = [int]$c.rootfs_bytes
+        rootfs_sha256   = $c.rootfs_sha256
         zupd_path       = "$RawPrefix/releases/$ver/delta-overlay.zupd"
         zupd_sha256     = $zparts[1]
         zupd_bytes      = [int]$zparts[0]
         full_zupd_url   = "$ReleaseDlBase/$ver/zirvos-update.zupd"
+        iso_url         = "$ReleaseDlBase/$ver/zirvos-$ver.iso"
         notes           = $c.notes
     }
 }

@@ -1757,3 +1757,365 @@ pub fn https_get(
         Ok(out)
     }
 }
+
+fn parse_content_length(hdr_bytes: &[u8]) -> Option<usize> {
+    let text = core::str::from_utf8(hdr_bytes).ok()?;
+    for line in text.split("\r\n") {
+        if line.len() > 15 && line[..15].eq_ignore_ascii_case("content-length:") {
+            let v = line[15..].trim();
+            let mut n = 0usize;
+            let mut any = false;
+            for b in v.bytes() {
+                if b.is_ascii_digit() {
+                    n = n.saturating_mul(10).saturating_add((b - b'0') as usize);
+                    any = true;
+                } else {
+                    break;
+                }
+            }
+            if any {
+                return Some(n);
+            }
+        }
+    }
+    None
+}
+
+/// Kernel-internal RFC 8446 **TLS 1.3** HTTPS GET supporting optional HTTP `Range: bytes=start-end`
+/// and immediate `Content-Length` completion (up to 256 KiB per chunk) for reliable multi-MB OTA downloads.
+pub fn https_get_range(
+    mut target_ip: [u8; 4],
+    mut port: u16,
+    host_hdr: &str,
+    path: &str,
+    range: Option<(usize, usize)>,
+    timeout_ms: u32,
+    max_bytes: usize,
+) -> KResult<Vec<u8>> {
+    if port == 0 {
+        port = 443;
+    }
+    if target_ip == [0; 4] {
+        let res = dns_resolve_ex(host_hdr)?;
+        if res.ip_count == 0 {
+            return Err(Status::NotFound);
+        }
+        target_ip = res.ips[0];
+    }
+    if max_bytes == 0 {
+        return Err(Status::InvalidArg);
+    }
+
+    let dst_mac = resolve_next_hop_mac(target_ip, true)?;
+    let start_ns = sched::monotonic_ns();
+    let deadline = start_ns + (timeout_ms.clamp(2000, 20000) as u64) * 1_000_000;
+
+    let (src_port, mut my_seq) = {
+        let mut st = ZIRVNET.lock();
+        let sp = st.alloc_ephemeral_port();
+        st.tcp_isn = st.tcp_isn.wrapping_add(131_071);
+        let isn = st.tcp_isn ^ (start_ns as u32);
+        if !st.send_tcp_raw(dst_mac, target_ip, sp, port, isn, 0, TCP_SYN, &[]) {
+            return Err(Status::Internal);
+        }
+        (sp, isn)
+    };
+
+    let mut peer_seq = 0u32;
+    let mut connected = false;
+    while sched::monotonic_ns() < deadline {
+        let now = sched::monotonic_ns();
+        let ev = ZIRVNET.lock().poll_rx_once(now, Some(src_port));
+        if let RxEvent::Tcp {
+            src_ip,
+            src_port: rport,
+            dst_port,
+            seq: rseq,
+            ack: rack,
+            flags,
+            ..
+        } = ev
+        {
+            if src_ip == target_ip && rport == port && dst_port == src_port {
+                if (flags & TCP_RST) != 0 {
+                    return Err(Status::PeerClosed);
+                }
+                if (flags & (TCP_SYN | TCP_ACK)) == (TCP_SYN | TCP_ACK) && rack == my_seq.wrapping_add(1) {
+                    my_seq = my_seq.wrapping_add(1);
+                    peer_seq = rseq.wrapping_add(1);
+                    connected = true;
+                    break;
+                }
+            }
+        }
+        sched::sleep_ns(1_000_000);
+    }
+    if !connected {
+        return Err(Status::TimedOut);
+    }
+
+    let mut ent = [0u8; 64];
+    crate::security::random_bytes(&mut ent);
+    let mut tls = tls13::Tls13Client::new(&ent);
+    let ch_rec = tls.build_client_hello(host_hdr);
+
+    let send_tcp_bytes = |data: &[u8], cur_seq: &mut u32, p_seq: u32| {
+        let mut off = 0usize;
+        while off < data.len() {
+            let take = (data.len() - off).min(1360);
+            let _ = ZIRVNET.lock().send_tcp_raw(
+                dst_mac,
+                target_ip,
+                src_port,
+                port,
+                *cur_seq,
+                p_seq,
+                TCP_ACK | TCP_PSH,
+                &data[off..off + take],
+            );
+            *cur_seq = cur_seq.wrapping_add(take as u32);
+            off += take;
+        }
+    };
+    send_tcp_bytes(&ch_rec, &mut my_seq, peer_seq);
+
+    let cap = max_bytes.min(262_144);
+    let mut raw_stream: Vec<u8> = Vec::with_capacity(8192);
+    let mut hs_buf: Vec<u8> = Vec::with_capacity(2048);
+    let mut out: Vec<u8> = Vec::with_capacity(cap.min(69_632));
+    let mut sent_http = false;
+    let mut expected_total: Option<usize> = None;
+    let mut last_rx_ns = sched::monotonic_ns();
+
+    while sched::monotonic_ns() < deadline && out.len() < cap {
+        let now = sched::monotonic_ns();
+        let ev = ZIRVNET.lock().poll_rx_once(now, Some(src_port));
+        let mut closed = false;
+        if let RxEvent::Tcp {
+            src_ip,
+            src_port: rport,
+            dst_port,
+            seq: rseq,
+            flags,
+            payload_len,
+            payload,
+            ..
+        } = ev
+        {
+            if src_ip == target_ip && rport == port && dst_port == src_port {
+                if payload_len > 0 && rseq == peer_seq {
+                    raw_stream.extend_from_slice(&payload[..payload_len]);
+                    peer_seq = peer_seq.wrapping_add(payload_len as u32);
+                    last_rx_ns = now;
+                    let _ = ZIRVNET.lock().send_tcp_raw(
+                        dst_mac,
+                        target_ip,
+                        src_port,
+                        port,
+                        my_seq,
+                        peer_seq,
+                        TCP_ACK,
+                        &[],
+                    );
+                } else if payload_len > 0 && rseq != peer_seq {
+                    // Duplicate ACK to prompt fast retransmit of missing in-order segment
+                    let _ = ZIRVNET.lock().send_tcp_raw(
+                        dst_mac,
+                        target_ip,
+                        src_port,
+                        port,
+                        my_seq,
+                        peer_seq,
+                        TCP_ACK,
+                        &[],
+                    );
+                }
+                if (flags & (TCP_FIN | TCP_RST)) != 0 {
+                    closed = true;
+                }
+            }
+        } else {
+            if let Some(exp) = expected_total {
+                if out.len() >= exp {
+                    break;
+                }
+            }
+            if !out.is_empty() && now.saturating_sub(last_rx_ns) > 900_000_000 {
+                break;
+            }
+            sched::sleep_ns(500_000);
+        }
+
+        while raw_stream.len() >= 5 {
+            let rtype = raw_stream[0];
+            let rlen = u16::from_be_bytes([raw_stream[3], raw_stream[4]]) as usize;
+            if raw_stream.len() < 5 + rlen {
+                break;
+            }
+            let hdr: [u8; 5] = [raw_stream[0], raw_stream[1], raw_stream[2], raw_stream[3], raw_stream[4]];
+            let body: Vec<u8> = raw_stream[5..5 + rlen].to_vec();
+            raw_stream.drain(0..5 + rlen);
+
+            if rtype == 20 {
+                continue;
+            } else if rtype == 21 {
+                closed = true;
+                break;
+            } else if rtype == 22 {
+                if !tls.process_server_hello(&body) {
+                    return Err(Status::IntegrityError);
+                }
+            } else if rtype == 23 {
+                let Some((inner_type, pt)) = tls.decrypt_record(&hdr, &body) else {
+                    return Err(Status::IntegrityError);
+                };
+                if inner_type == 22 {
+                    hs_buf.extend_from_slice(&pt);
+                    while hs_buf.len() >= 4 {
+                        let mlen = ((hs_buf[1] as usize) << 16)
+                            | ((hs_buf[2] as usize) << 8)
+                            | (hs_buf[3] as usize);
+                        if hs_buf.len() < 4 + mlen {
+                            break;
+                        }
+                        let msg: Vec<u8> = hs_buf[..4 + mlen].to_vec();
+                        hs_buf.drain(0..4 + mlen);
+                        if let Some(cfin) = tls.feed_handshake_msg(&msg) {
+                            send_tcp_bytes(&cfin, &mut my_seq, peer_seq);
+                            if !sent_http && tls.is_app_ready() {
+                                let req_path = if path.is_empty() { "/" } else { path };
+                                let mut req = Vec::with_capacity(320);
+                                req.extend_from_slice(b"GET ");
+                                req.extend_from_slice(req_path.as_bytes());
+                                req.extend_from_slice(b" HTTP/1.1\r\nHost: ");
+                                req.extend_from_slice(host_hdr.as_bytes());
+                                req.extend_from_slice(b"\r\nUser-Agent: ZirvOS/");
+                                req.extend_from_slice(zirvos_abi::ZIRVOS_VERSION_TAG.as_bytes());
+                                if let Some((r0, r1)) = range {
+                                    let rh = alloc::format!("\r\nRange: bytes={}-{}", r0, r1);
+                                    req.extend_from_slice(rh.as_bytes());
+                                }
+                                req.extend_from_slice(b"\r\nAccept: */*\r\nConnection: close\r\n\r\n");
+                                let enc_req = tls.encrypt_record(23, &req);
+                                send_tcp_bytes(&enc_req, &mut my_seq, peer_seq);
+                                sent_http = true;
+                            }
+                        }
+                    }
+                } else if inner_type == 23 {
+                    let take = pt.len().min(cap - out.len());
+                    out.extend_from_slice(&pt[..take]);
+                    if expected_total.is_none() {
+                        if let Some(sep) = out.windows(4).position(|w| w == b"\r\n\r\n") {
+                            if let Some(cl) = parse_content_length(&out[..sep]) {
+                                expected_total = Some(sep + 4 + cl);
+                            }
+                        }
+                    }
+                    if let Some(exp) = expected_total {
+                        if out.len() >= exp {
+                            closed = true;
+                            break;
+                        }
+                    }
+                } else if inner_type == 21 {
+                    closed = true;
+                    break;
+                }
+            }
+        }
+
+        if closed {
+            break;
+        }
+    }
+
+    let _ = ZIRVNET.lock().send_tcp_raw(
+        dst_mac,
+        target_ip,
+        src_port,
+        port,
+        my_seq,
+        peer_seq,
+        TCP_ACK | TCP_FIN,
+        &[],
+    );
+
+    if out.is_empty() {
+        Err(Status::TimedOut)
+    } else {
+        Ok(out)
+    }
+}
+
+/// Download a full binary asset over TLS 1.3 in resumable 64 KiB HTTP `Range` chunks,
+/// verifying exact total size and FIPS 180-4 SHA-256 digest before returning.
+pub fn https_download_verified(
+    host_hdr: &str,
+    path: &str,
+    expected_size: usize,
+    expected_sha256: Option<[u8; 32]>,
+) -> KResult<Vec<u8>> {
+    if expected_size == 0 || expected_size > 6 * 1024 * 1024 {
+        return Err(Status::InvalidArg);
+    }
+    let res = dns_resolve_ex(host_hdr)?;
+    if res.ip_count == 0 {
+        return Err(Status::NotFound);
+    }
+    let ip = res.ips[0];
+
+    let mut assembled = Vec::with_capacity(expected_size);
+    const CHUNK: usize = 65_536;
+    let mut offset = 0usize;
+
+    while offset < expected_size {
+        let end = (offset + CHUNK - 1).min(expected_size - 1);
+        let want = end - offset + 1;
+        let range = if expected_size <= CHUNK {
+            None
+        } else {
+            Some((offset, end))
+        };
+
+        let mut chunk_ok = false;
+        for _attempt in 0..4 {
+            if let Ok(raw) = https_get_range(ip, 443, host_hdr, path, range, 12_000, want + 4096) {
+                if let Some(eol) = raw.windows(2).position(|w| w == b"\r\n") {
+                    let st = core::str::from_utf8(&raw[..eol]).unwrap_or("");
+                    let status_ok = if range.is_some() {
+                        st.contains(" 206 ")
+                    } else {
+                        st.contains(" 200 ")
+                    };
+                    if status_ok {
+                        if let Some(sep) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                            let body = &raw[sep + 4..];
+                            if body.len() >= want {
+                                assembled.extend_from_slice(&body[..want]);
+                                chunk_ok = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            sched::sleep_ns(120_000_000);
+        }
+        if !chunk_ok {
+            return Err(Status::TimedOut);
+        }
+        offset += want;
+    }
+
+    if assembled.len() != expected_size {
+        return Err(Status::IntegrityError);
+    }
+    if let Some(exp) = expected_sha256 {
+        let got = crate::zirvfs::checksum::sha256(&assembled);
+        if got != exp {
+            return Err(Status::IntegrityError);
+        }
+    }
+    Ok(assembled)
+}

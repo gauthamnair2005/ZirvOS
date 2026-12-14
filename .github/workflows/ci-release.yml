@@ -166,7 +166,36 @@ jobs:
               $PRERELEASE_FLAG
           fi
 
-      - name: Sync interactive README & animated telemetry strip
+      - name: Refresh existing Release ISO for new users (rolling update)
+        if: steps.ver.outputs.should_release != 'true' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ steps.ver.outputs.next_tag }}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Refreshing full bootable ISO & release assets on existing release $TAG for new users..."
+            gh release upload "$TAG" \
+              build/dist/zirvos-* \
+              build/dist/SHA256SUMS.txt \
+              build/dist/build-manifest.json \
+              --clobber
+          else
+            echo "Release $TAG does not exist yet (skipping rolling ISO refresh)."
+          fi
+
+      - name: Publish Full-Binary OTA (ota-bin branch)
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        run: |
+          chmod +x scripts/publish_ota_bin.sh
+          if [[ "${{ steps.ver.outputs.should_release }}" == "true" ]]; then
+            OTA_CHANS="stable,beta,nightly"
+          else
+            OTA_CHANS="beta,nightly"
+          fi
+          echo "OTA_CHANS=$OTA_CHANS" >> "$GITHUB_ENV"
+          ./scripts/publish_ota_bin.sh "${{ steps.ver.outputs.next_tag }}" "$OTA_CHANS"
+
+      - name: Sync interactive README, telemetry strip & Git OTA registry
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         run: |
           git fetch origin main --tags
@@ -174,7 +203,7 @@ jobs:
           python3 scripts/update_readme.py sync-readme \
             --manifest build/dist/build-manifest.json \
             --tag "${{ steps.ver.outputs.next_tag }}"
-          python3 scripts/ota_server.py sync --version "${{ steps.ver.outputs.next_tag }}"
+          python3 scripts/ota_server.py sync --version "${{ steps.ver.outputs.next_tag }}" --channels "${OTA_CHANS:-beta,nightly}" --bump-seq
 
           if ! git diff --quiet -- README.md docs/assets/telemetry-strip.svg docs/build-manifest.json updates/; then
             git config user.name "github-actions[bot]"

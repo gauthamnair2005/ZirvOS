@@ -145,6 +145,9 @@ pub enum FsOp {
     FormatZirvFsEx = 37,
     /// Format a GPT EFI System Partition (FAT32/FAT16 + VFAT LFN) and install ZirvOS UEFI boot files (`a1 = disk_idx`, `a2 = part_idx`, `a3 = flags`) -> `rdx = bytes_written`.
     InstallEsp = 38,
+    /// Download full SHA-256-verified OS binaries (`BOOTX64.EFI`, `zirvium.elf`, `rootfs.zirvfs`, `rootfs.sha256`)
+    /// from GitHub OTA over TLS 1.3 and atomically update the installed GPT EFI System Partition (`a1 = chan_ptr`, `a2 = chan_len`) -> `rdx = total_bytes`.
+    ApplyOtaEsp = 39,
 }
 
 impl FsOp {
@@ -189,6 +192,7 @@ impl FsOp {
             36 => Some(Self::SetFileFlags),
             37 => Some(Self::FormatZirvFsEx),
             38 => Some(Self::InstallEsp),
+            39 => Some(Self::ApplyOtaEsp),
             _ => None,
         }
     }

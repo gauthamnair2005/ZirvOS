@@ -36,6 +36,7 @@ RELEASES_DIR = UPDATES_DIR / "releases"
 
 GITHUB_REPO = "gauthamnair2005/ZirvOS"
 RAW_PREFIX = f"/{GITHUB_REPO}/main/updates"
+OTA_BIN_PREFIX = f"/{GITHUB_REPO}/ota-bin"
 RELEASE_DL_BASE = f"https://github.com/{GITHUB_REPO}/releases/download"
 
 # Exact binary struct sizes matching `crates/zirvos-abi/src/pkg.rs`
@@ -155,6 +156,25 @@ def read_rootfs_merkle() -> str:
         except Exception:
             pass
     return "0" * 64
+
+
+def read_esp_binaries_meta() -> dict[str, Any] | None:
+    p_boot = REPO_ROOT / "build" / "esp" / "EFI" / "BOOT" / "BOOTX64.EFI"
+    p_kern = REPO_ROOT / "build" / "esp" / "boot" / "zirvium.elf"
+    p_rf = REPO_ROOT / "build" / "esp" / "boot" / "rootfs.zirvfs"
+    if p_boot.exists() and p_kern.exists() and p_rf.exists():
+        b_boot = p_boot.read_bytes()
+        b_kern = p_kern.read_bytes()
+        b_rf = p_rf.read_bytes()
+        return {
+            "boot_efi_bytes": len(b_boot),
+            "boot_efi_sha256": hashlib.sha256(b_boot).hexdigest(),
+            "kernel_bytes": len(b_kern),
+            "kernel_sha256": hashlib.sha256(b_kern).hexdigest(),
+            "rootfs_bytes": len(b_rf),
+            "rootfs_sha256": hashlib.sha256(b_rf).hexdigest(),
+        }
+    return None
 
 
 def fixed_bytes(text: str, size: int) -> bytes:
@@ -321,6 +341,8 @@ def write_registry(
     apps_list: list[dict[str, Any]],
     git_sha: str,
     merkle: str,
+    esp_meta: dict[str, Any] | None = None,
+    target_channels: set[str] | None = None,
 ) -> None:
     UPDATES_DIR.mkdir(parents=True, exist_ok=True)
     PKG_DIR.mkdir(parents=True, exist_ok=True)
@@ -370,9 +392,22 @@ def write_registry(
         ver = ch["version"]
         seq = int(ch.get("build_seq", 1))
         ch["commit"] = ch.get("commit") or git_sha
-        ch["rootfs_merkle"] = merkle if len(merkle) == 64 else ch.get("rootfs_merkle", "0" * 64)
+        if esp_meta and (target_channels is None or ch_name in target_channels or int(ch.get("boot_efi_bytes", 0)) == 0):
+            ch["boot_efi_bytes"] = esp_meta["boot_efi_bytes"]
+            ch["boot_efi_sha256"] = esp_meta["boot_efi_sha256"]
+            ch["kernel_bytes"] = esp_meta["kernel_bytes"]
+            ch["kernel_sha256"] = esp_meta["kernel_sha256"]
+            ch["rootfs_bytes"] = esp_meta["rootfs_bytes"]
+            ch["rootfs_sha256"] = esp_meta["rootfs_sha256"]
+            if len(merkle) == 64:
+                ch["rootfs_merkle"] = merkle
+        elif len(ch.get("rootfs_merkle", "")) != 64:
+            ch["rootfs_merkle"] = merkle if len(merkle) == 64 else "0" * 64
+
+        ch["bin_base_path"] = f"{OTA_BIN_PREFIX}/{ch_name}"
         ch["zupd_path"] = f"{RAW_PREFIX}/releases/{ver}/delta-overlay.zupd"
         ch["full_zupd_url"] = f"{RELEASE_DL_BASE}/{ver}/zirvos-update.zupd"
+        ch["iso_url"] = f"{RELEASE_DL_BASE}/{ver}/zirvos-{ver}.iso"
 
         rel_dir = RELEASES_DIR / ver
         rel_dir.mkdir(parents=True, exist_ok=True)
@@ -390,12 +425,22 @@ def write_registry(
                 "commit": ch["commit"],
                 "published_utc": utc_now(),
                 "rootfs_merkle": ch["rootfs_merkle"],
+                "ota_binaries": {
+                    "bin_base_path": ch["bin_base_path"],
+                    "boot_efi_bytes": int(ch.get("boot_efi_bytes", 0)),
+                    "boot_efi_sha256": ch.get("boot_efi_sha256", ""),
+                    "kernel_bytes": int(ch.get("kernel_bytes", 0)),
+                    "kernel_sha256": ch.get("kernel_sha256", ""),
+                    "rootfs_bytes": int(ch.get("rootfs_bytes", 0)),
+                    "rootfs_sha256": ch.get("rootfs_sha256", ""),
+                },
                 "delta_zupd": {
                     "path": ch["zupd_path"],
                     "size_bytes": len(blob),
                     "sha256": sha_hex,
                 },
                 "full_zupd_url": ch["full_zupd_url"],
+                "iso_url": ch["iso_url"],
                 "notes": ch.get("notes", ""),
             }
             (rel_dir / "manifest.json").write_text(
@@ -496,6 +541,7 @@ def main() -> int:
 
     p_sync = sub.add_parser("sync", help="Generate or refresh updates/ manifests & binary bundles")
     p_sync.add_argument("--version", default="v1.5-beta")
+    p_sync.add_argument("--channels", default="stable,beta,nightly")
     p_sync.add_argument("--bump-seq", action="store_true")
 
     p_os = sub.add_parser("publish-os", help="Publish an OS update revision to a channel")
@@ -518,15 +564,18 @@ def main() -> int:
 
     git_sha = git_short_sha()
     merkle = read_rootfs_merkle()
+    esp_meta = read_esp_binaries_meta()
     apps_list = load_existing_catalog()
 
     if args.cmd == "sync":
         ch_doc = load_existing_channels(args.version, git_sha, merkle)
-        for ch in ch_doc["channels"].values():
-            ch["commit"] = git_sha
-            if args.bump_seq:
-                ch["build_seq"] = int(ch.get("build_seq", 1)) + 1
-        write_registry(ch_doc, apps_list, git_sha, merkle)
+        ch_set = {c.strip() for c in args.channels.split(",") if c.strip()}
+        for ch_name, ch in ch_doc["channels"].items():
+            if ch_name in ch_set:
+                ch["commit"] = git_sha
+                if args.bump_seq:
+                    ch["build_seq"] = int(ch.get("build_seq", 1)) + 1
+        write_registry(ch_doc, apps_list, git_sha, merkle, esp_meta=esp_meta, target_channels=ch_set)
         return verify_registry()
 
     if args.cmd == "publish-os":
@@ -538,7 +587,9 @@ def main() -> int:
             ch["build_seq"] = int(ch.get("build_seq", 0)) + 1
         if args.notes:
             ch["notes"] = args.notes
-        write_registry(ch_doc, apps_list, git_sha, merkle)
+        write_registry(
+            ch_doc, apps_list, git_sha, merkle, esp_meta=esp_meta, target_channels={args.channel}
+        )
         print(
             f"[OK] Published OS update: channel={args.channel} version={ch['version']} "
             f"build_seq={ch['build_seq']} commit={git_sha}"
@@ -563,7 +614,7 @@ def main() -> int:
         if not found:
             print(f"[FAIL] Unknown app id '{args.id}'", file=sys.stderr)
             return 1
-        write_registry(ch_doc, apps_list, git_sha, merkle)
+        write_registry(ch_doc, apps_list, git_sha, merkle, esp_meta=None)
         return verify_registry()
 
     return 0

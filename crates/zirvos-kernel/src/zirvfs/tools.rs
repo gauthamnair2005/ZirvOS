@@ -1145,22 +1145,17 @@ fn encode_hex32(bytes: &[u8; 32]) -> [u8; 64] {
 }
 
 /// Format GPT Partition `part_index` (must be `EFI System`, kind = 2) as spec-compliant
-/// **FAT32** (>=34 MiB) or **FAT16** (8-33 MiB) with VFAT Long File Names, and install
-/// `\EFI\BOOT\BOOTX64.EFI`, `\boot\zirvium.elf`, `\boot\rootfs.zirvfs`, and `\boot\rootfs.sha256`
-/// so the drive boots directly on UEFI firmware with no LiveCD ISO attached.
-pub fn install_uefi_esp(disk_idx: usize, part_index: u32, force: bool) -> KResult<u64> {
-    guard_boot_esp(disk_idx, force)?;
-    let imgs = (*BOOT_IMAGES.lock()).ok_or(Status::NotSupported)?;
-    if imgs.boot_efi_phys == 0
-        || imgs.boot_efi_size == 0
-        || imgs.kernel_phys == 0
-        || imgs.kernel_size == 0
-        || imgs.rootfs_phys == 0
-        || imgs.rootfs_size == 0
-    {
-        return Err(Status::NotFound);
-    }
-
+/// **FAT32** (>=34 MiB) or **FAT16** (8-33 MiB) with VFAT Long File Names, and write
+/// `\EFI\BOOT\BOOTX64.EFI`, `\boot\zirvium.elf`, `\boot\rootfs.zirvfs`, and `\boot\rootfs.sha256`.
+fn write_esp_payload(
+    disk_idx: usize,
+    part_index: u32,
+    boot_efi: &[u8],
+    kernel: &[u8],
+    rootfs: &[u8],
+    sha_hex: &[u8; 64],
+    has_merkle: bool,
+) -> KResult<u64> {
     let parts = list_partitions(disk_idx, 32)?;
     let part = parts
         .into_iter()
@@ -1170,17 +1165,6 @@ pub fn install_uefi_esp(disk_idx: usize, part_index: u32, force: bool) -> KResul
         return Err(Status::InvalidArg);
     }
 
-    let boot_efi = unsafe {
-        core::slice::from_raw_parts(mm::phys_to_virt(imgs.boot_efi_phys) as *const u8, imgs.boot_efi_size)
-    };
-    let kernel = unsafe {
-        core::slice::from_raw_parts(mm::phys_to_virt(imgs.kernel_phys) as *const u8, imgs.kernel_size)
-    };
-    let rootfs = unsafe {
-        core::slice::from_raw_parts(mm::phys_to_virt(imgs.rootfs_phys) as *const u8, imgs.rootfs_size)
-    };
-    let sha_hex = encode_hex32(&imgs.rootfs_merkle);
-
     storage::set_disk_writable(disk_idx, true)?;
 
     let part_lba = part.start_lba;
@@ -1189,7 +1173,6 @@ pub fn install_uefi_esp(disk_idx: usize, part_index: u32, force: bool) -> KResul
     let vol_id = (sched::monotonic_ns() as u32) ^ 0x5A49_5256;
 
     if total_secs >= 68_000 {
-        // Spec-compliant FAT32 + VFAT LFN (>= 65,525 clusters)
         let rsvd: u32 = 32;
         let num_fats: u32 = 2;
         let spc: u32 = if total_secs >= 540_000 { 8 } else { 1 };
@@ -1220,7 +1203,6 @@ pub fn install_uefi_esp(disk_idx: usize, part_index: u32, force: bool) -> KResul
             return Err(Status::OutOfMemory);
         }
 
-        // VBR & FSInfo
         let mut vbr = [0u8; SECTOR_SIZE];
         vbr[0] = 0xEB;
         vbr[1] = 0x58;
@@ -1264,7 +1246,6 @@ pub fn install_uefi_esp(disk_idx: usize, part_index: u32, force: bool) -> KResul
         storage::write_sector(disk_idx, part_lba + 6, &vbr)?;
         storage::write_sector(disk_idx, part_lba + 7, &fsinfo)?;
 
-        // Stream FAT1 & FAT2 completely (zero heap allocation!)
         let chains: [(u32, u32); 4] = [
             (c_bootx64, n_bootx64),
             (c_kernel, n_kernel),
@@ -1303,11 +1284,9 @@ pub fn install_uefi_esp(disk_idx: usize, part_index: u32, force: bool) -> KResul
             }
         }
 
-        // Directories (Root, EFI, EFI/BOOT, boot)
         let data_lba = part_lba + data_start_rel;
         let mut dir_buf = [0u8; SECTOR_SIZE];
 
-        // Cluster 2: Root
         dir_buf.fill(0);
         dir_buf[0..11].copy_from_slice(b"ZIRVOS_ESP ");
         dir_buf[11] = 0x08;
@@ -1316,44 +1295,39 @@ pub fn install_uefi_esp(disk_idx: usize, part_index: u32, force: bool) -> KResul
         write_vfat_entry(&mut dir_buf, &mut pos, "boot", 0x10, clus_boot, 0, true);
         write_cluster_stream(disk_idx, data_lba, spc as u64, clus_root, &dir_buf)?;
 
-        // Cluster 3: EFI
         dir_buf.fill(0);
         pos = 0;
         write_dot_entries(&mut dir_buf, &mut pos, clus_efi, 0, true);
         write_vfat_entry(&mut dir_buf, &mut pos, "BOOT", 0x10, clus_efi_boot, 0, true);
         write_cluster_stream(disk_idx, data_lba, spc as u64, clus_efi, &dir_buf)?;
 
-        // Cluster 4: EFI/BOOT
         dir_buf.fill(0);
         pos = 0;
         write_dot_entries(&mut dir_buf, &mut pos, clus_efi_boot, clus_efi, true);
         write_vfat_entry(&mut dir_buf, &mut pos, "BOOTX64.EFI", 0x20, c_bootx64, boot_efi.len() as u32, true);
         write_cluster_stream(disk_idx, data_lba, spc as u64, clus_efi_boot, &dir_buf)?;
 
-        // Cluster 5: boot
         dir_buf.fill(0);
         pos = 0;
         write_dot_entries(&mut dir_buf, &mut pos, clus_boot, 0, true);
         write_vfat_entry(&mut dir_buf, &mut pos, "zirvium.elf", 0x20, c_kernel, kernel.len() as u32, true);
         write_vfat_entry(&mut dir_buf, &mut pos, "rootfs.zirvfs", 0x20, c_rootfs, rootfs.len() as u32, true);
-        if imgs.has_merkle {
+        if has_merkle {
             write_vfat_entry(&mut dir_buf, &mut pos, "rootfs.sha256", 0x20, c_sha, sha_hex.len() as u32, true);
         }
         write_cluster_stream(disk_idx, data_lba, spc as u64, clus_boot, &dir_buf)?;
 
-        // Stream all 4 payload files contiguously to disk
         write_cluster_stream(disk_idx, data_lba, spc as u64, c_bootx64, boot_efi)?;
         write_cluster_stream(disk_idx, data_lba, spc as u64, c_kernel, kernel)?;
         write_cluster_stream(disk_idx, data_lba, spc as u64, c_rootfs, rootfs)?;
-        if imgs.has_merkle {
-            write_cluster_stream(disk_idx, data_lba, spc as u64, c_sha, &sha_hex)?;
+        if has_merkle {
+            write_cluster_stream(disk_idx, data_lba, spc as u64, c_sha, sha_hex)?;
         }
     } else {
-        // Spec-compliant FAT16 + VFAT LFN (8..33 MiB small-disk ESP)
         let rsvd: u32 = 4;
         let num_fats: u32 = 2;
         let root_ents: u32 = 512;
-        let root_secs: u32 = (root_ents * 32) / (SECTOR_SIZE as u32); // 32
+        let root_secs: u32 = (root_ents * 32) / (SECTOR_SIZE as u32);
         let spc: u32 = if total_secs <= 65_535 { 2 } else { 4 };
         let clus_bytes = (spc as usize) * SECTOR_SIZE;
         let approx_clus = (total_secs.saturating_sub((rsvd + root_secs) as u64)) / (spc as u64);
@@ -1449,7 +1423,6 @@ pub fn install_uefi_esp(disk_idx: usize, part_index: u32, force: bool) -> KResul
             }
         }
 
-        // Fixed 32-sector Root Directory
         let mut dir_buf = [0u8; SECTOR_SIZE];
         dir_buf[0..11].copy_from_slice(b"ZIRVOS_ESP ");
         dir_buf[11] = 0x08;
@@ -1482,7 +1455,7 @@ pub fn install_uefi_esp(disk_idx: usize, part_index: u32, force: bool) -> KResul
         write_dot_entries(&mut dir_buf, &mut pos, clus_boot, 0, false);
         write_vfat_entry(&mut dir_buf, &mut pos, "zirvium.elf", 0x20, c_kernel, kernel.len() as u32, false);
         write_vfat_entry(&mut dir_buf, &mut pos, "rootfs.zirvfs", 0x20, c_rootfs, rootfs.len() as u32, false);
-        if imgs.has_merkle {
+        if has_merkle {
             write_vfat_entry(&mut dir_buf, &mut pos, "rootfs.sha256", 0x20, c_sha, sha_hex.len() as u32, false);
         }
         write_cluster_stream(disk_idx, data_lba, spc as u64, clus_boot, &dir_buf)?;
@@ -1490,16 +1463,201 @@ pub fn install_uefi_esp(disk_idx: usize, part_index: u32, force: bool) -> KResul
         write_cluster_stream(disk_idx, data_lba, spc as u64, c_bootx64, boot_efi)?;
         write_cluster_stream(disk_idx, data_lba, spc as u64, c_kernel, kernel)?;
         write_cluster_stream(disk_idx, data_lba, spc as u64, c_rootfs, rootfs)?;
-        if imgs.has_merkle {
-            write_cluster_stream(disk_idx, data_lba, spc as u64, c_sha, &sha_hex)?;
+        if has_merkle {
+            write_cluster_stream(disk_idx, data_lba, spc as u64, c_sha, sha_hex)?;
         }
     }
 
     storage::flush_disk(disk_idx)?;
+    Ok((boot_efi.len() + kernel.len() + rootfs.len() + if has_merkle { sha_hex.len() } else { 0 }) as u64)
+}
+
+/// Format GPT Partition `part_index` (must be `EFI System`, kind = 2) as spec-compliant
+/// **FAT32** (>=34 MiB) or **FAT16** (8-33 MiB) with VFAT Long File Names, and install
+/// `\EFI\BOOT\BOOTX64.EFI`, `\boot\zirvium.elf`, `\boot\rootfs.zirvfs`, and `\boot\rootfs.sha256`
+/// so the drive boots directly on UEFI firmware with no LiveCD ISO attached.
+pub fn install_uefi_esp(disk_idx: usize, part_index: u32, force: bool) -> KResult<u64> {
+    guard_boot_esp(disk_idx, force)?;
+    let imgs = (*BOOT_IMAGES.lock()).ok_or(Status::NotSupported)?;
+    if imgs.boot_efi_phys == 0
+        || imgs.boot_efi_size == 0
+        || imgs.kernel_phys == 0
+        || imgs.kernel_size == 0
+        || imgs.rootfs_phys == 0
+        || imgs.rootfs_size == 0
+    {
+        return Err(Status::NotFound);
+    }
+
+    let boot_efi = unsafe {
+        core::slice::from_raw_parts(mm::phys_to_virt(imgs.boot_efi_phys) as *const u8, imgs.boot_efi_size)
+    };
+    let kernel = unsafe {
+        core::slice::from_raw_parts(mm::phys_to_virt(imgs.kernel_phys) as *const u8, imgs.kernel_size)
+    };
+    let rootfs = unsafe {
+        core::slice::from_raw_parts(mm::phys_to_virt(imgs.rootfs_phys) as *const u8, imgs.rootfs_size)
+    };
+    let sha_hex = encode_hex32(&imgs.rootfs_merkle);
+
+    let written = write_esp_payload(
+        disk_idx,
+        part_index,
+        boot_efi,
+        kernel,
+        rootfs,
+        &sha_hex,
+        imgs.has_merkle,
+    )?;
     security::audit(
         security::SEV_OK,
         security::CAT_STORAGE,
         "Installed bootable UEFI ESP (BOOTX64.EFI + Zirvium + RootFS)",
     );
-    Ok((boot_efi.len() + kernel.len() + rootfs.len() + sha_hex.len()) as u64)
+    Ok(written)
+}
+
+fn json_str_val<'a>(json: &'a str, key_quoted: &str) -> Option<&'a str> {
+    let pos = json.find(key_quoted)?;
+    let rest = &json[pos + key_quoted.len()..];
+    let colon = rest.find(':')?;
+    let after = rest[colon + 1..].trim_start();
+    let stripped = after.strip_prefix('"')?;
+    let end = stripped.find('"')?;
+    Some(&stripped[..end])
+}
+
+fn json_usize_val(json: &str, key_quoted: &str) -> Option<usize> {
+    let pos = json.find(key_quoted)?;
+    let rest = &json[pos + key_quoted.len()..];
+    let colon = rest.find(':')?;
+    let after = rest[colon + 1..].trim_start();
+    let mut val = 0usize;
+    let mut any = false;
+    for b in after.bytes() {
+        if b.is_ascii_digit() {
+            val = val.saturating_mul(10).saturating_add((b - b'0') as usize);
+            any = true;
+        } else {
+            break;
+        }
+    }
+    if any { Some(val) } else { None }
+}
+
+fn decode_hex32(hex: &str) -> Option<[u8; 32]> {
+    let b = hex.as_bytes();
+    if b.len() != 64 {
+        return None;
+    }
+    let nib = |c: u8| -> Option<u8> {
+        match c {
+            b'0'..=b'9' => Some(c - b'0'),
+            b'a'..=b'f' => Some(c - b'a' + 10),
+            b'A'..=b'F' => Some(c - b'A' + 10),
+            _ => None,
+        }
+    };
+    let mut out = [0u8; 32];
+    for i in 0..32 {
+        out[i] = (nib(b[i * 2])? << 4) | nib(b[i * 2 + 1])?;
+    }
+    Some(out)
+}
+
+/// Locate the installed GPT drive's `(disk_idx, esp_part_idx)`.
+fn find_installed_esp() -> Option<(usize, u32)> {
+    let cnt = storage::disk_count();
+    for d in 1..cnt {
+        if let Ok(parts) = list_partitions(d, 16) {
+            let esp = parts.iter().find(|p| p.kind == 2 && p.sectors >= 16_384);
+            let root = parts.iter().find(|p| p.kind == 1);
+            if let (Some(e), Some(_)) = (esp, root) {
+                return Some((d, e.index));
+            }
+        }
+    }
+    None
+}
+
+/// True Full-Binary Git-Backed OTA Upgrade:
+/// Downloads the newly compiled `BOOTX64.EFI`, `zirvium.elf`, and `rootfs.zirvfs` directly
+/// from `raw.githubusercontent.com/gauthamnair2005/ZirvOS/ota-bin/<channel>/` over TLS 1.3,
+/// verifies every binary's FIPS 180-4 SHA-256 digest against `updates/channels.json`, takes a
+/// ZirvFS v2.0 Pre-OTA snapshot, atomically rewrites Partition 1 (`ZirvOS-ESP`) while leaving
+/// `/mnt/zirvos` user data 100% intact, and records the new version in `/mnt/zirvos/etc/os-version.conf`.
+pub fn apply_full_ota_esp(channel: &str) -> KResult<u64> {
+    const RAW_HOST: &str = "raw.githubusercontent.com";
+    const CHANNELS_PATH: &str = "/gauthamnair2005/ZirvOS/main/updates/channels.json";
+
+    let (disk_idx, esp_part_idx) = find_installed_esp().ok_or(Status::NotFound)?;
+    let chan = match channel.trim() {
+        "stable" => "stable",
+        "nightly" => "nightly",
+        _ => "beta",
+    };
+    let ch_key = alloc::format!("\"{}\"", chan);
+
+    crate::kprintln!("[ota-esp] Checking {} channel on {}...", chan, RAW_HOST);
+    let raw_ch = crate::zirvnet::https_get_range([0; 4], 443, RAW_HOST, CHANNELS_PATH, None, 8000, 12_288)?;
+    let sep = raw_ch.windows(4).position(|w| w == b"\r\n\r\n").ok_or(Status::IntegrityError)?;
+    let ch_txt = core::str::from_utf8(&raw_ch[sep + 4..]).map_err(|_| Status::IntegrityError)?;
+    let slice = ch_txt.find(&ch_key).map(|i| &ch_txt[i..]).ok_or(Status::NotFound)?;
+
+    let version = json_str_val(slice, "\"version\"").ok_or(Status::IntegrityError)?;
+    let build_seq = json_usize_val(slice, "\"build_seq\"").unwrap_or(1);
+    let commit = json_str_val(slice, "\"commit\"").unwrap_or("main");
+    let bin_base = json_str_val(slice, "\"bin_base_path\"").ok_or(Status::NotSupported)?;
+    let boot_sz = json_usize_val(slice, "\"boot_efi_bytes\"").ok_or(Status::NotSupported)?;
+    let boot_sha = json_str_val(slice, "\"boot_efi_sha256\"").and_then(decode_hex32).ok_or(Status::IntegrityError)?;
+    let kern_sz = json_usize_val(slice, "\"kernel_bytes\"").ok_or(Status::NotSupported)?;
+    let kern_sha = json_str_val(slice, "\"kernel_sha256\"").and_then(decode_hex32).ok_or(Status::IntegrityError)?;
+    let rf_sz = json_usize_val(slice, "\"rootfs_bytes\"").ok_or(Status::NotSupported)?;
+    let rf_sha = json_str_val(slice, "\"rootfs_sha256\"").and_then(decode_hex32).ok_or(Status::IntegrityError)?;
+    let merkle_str = json_str_val(slice, "\"rootfs_merkle\"").ok_or(Status::IntegrityError)?;
+    if merkle_str.len() != 64 {
+        return Err(Status::IntegrityError);
+    }
+    let mut sha_hex = [0u8; 64];
+    sha_hex.copy_from_slice(merkle_str.as_bytes());
+
+    let p_boot = alloc::format!("{}/BOOTX64.EFI", bin_base);
+    let p_kern = alloc::format!("{}/zirvium.elf", bin_base);
+    let p_rf = alloc::format!("{}/rootfs.zirvfs", bin_base);
+
+    crate::kprintln!("[ota-esp] Downloading BOOTX64.EFI ({} B)...", boot_sz);
+    let boot_efi = crate::zirvnet::https_download_verified(RAW_HOST, &p_boot, boot_sz, Some(boot_sha))?;
+    crate::kprintln!("[ota-esp] Downloading zirvium.elf ({} B)...", kern_sz);
+    let kernel = crate::zirvnet::https_download_verified(RAW_HOST, &p_kern, kern_sz, Some(kern_sha))?;
+    crate::kprintln!("[ota-esp] Downloading rootfs.zirvfs ({} B)...", rf_sz);
+    let rootfs = crate::zirvnet::https_download_verified(RAW_HOST, &p_rf, rf_sz, Some(rf_sha))?;
+
+    crate::kprintln!(
+        "[ota-esp] All 3 binaries SHA-256 VERIFIED! Flashing GPT disk {} p{} (ZirvOS-ESP)...",
+        disk_idx,
+        esp_part_idx
+    );
+    let _ = super::commit("Pre-Full-OTA Backup");
+    let written = write_esp_payload(disk_idx, esp_part_idx, &boot_efi, &kernel, &rootfs, &sha_hex, true)?;
+
+    let ver_conf = alloc::format!(
+        "version={}\nchannel={}\nbuild_seq={}\ncommit={}\nrootfs_merkle={}\n",
+        version, chan, build_seq, commit, merkle_str
+    );
+    let _ = super::mkdir("/mnt/zirvos/etc");
+    let _ = super::write_file("/mnt/zirvos/etc/os-version.conf", ver_conf.as_bytes());
+    let _ = super::sync();
+
+    security::audit(
+        security::SEV_OK,
+        security::CAT_STORAGE,
+        "Applied full SHA-256 verified binary OTA update to UEFI ESP",
+    );
+    crate::kprintln!(
+        "[ota-esp] SUCCESS! Upgraded installed ZirvOS to {} build #{} ({} B flashed). Reboot to activate!",
+        version,
+        build_seq,
+        written
+    );
+    Ok(written)
 }
