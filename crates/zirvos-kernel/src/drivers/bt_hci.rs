@@ -42,10 +42,14 @@ const HCI_SET_CONN_ENCRYPTION: u16 = 0x0413;
 const HCI_REMOTE_NAME_REQ: u16 = 0x0419;
 const HCI_IO_CAP_REQ_REPLY: u16 = 0x042B;
 const HCI_USER_CONFIRM_REPLY: u16 = 0x042C;
+const HCI_USER_PASSKEY_NEG_REPLY: u16 = 0x042F;
+
+const HCI_WRITE_DEFAULT_LINK_POLICY: u16 = 0x080F;
 
 const HCI_SET_EVENT_MASK: u16 = 0x0C01;
 const HCI_RESET: u16 = 0x0C03;
 const HCI_WRITE_LOCAL_NAME: u16 = 0x0C13;
+const HCI_WRITE_PAGE_TIMEOUT: u16 = 0x0C18;
 const HCI_WRITE_SCAN_ENABLE: u16 = 0x0C1A;
 const HCI_WRITE_CLASS_OF_DEV: u16 = 0x0C24;
 const HCI_WRITE_INQUIRY_MODE: u16 = 0x0C45;
@@ -85,6 +89,7 @@ const EVT_EXTENDED_INQUIRY_RESULT: u8 = 0x2F;
 const EVT_IO_CAP_REQ: u8 = 0x31;
 const EVT_IO_CAP_RESP: u8 = 0x32;
 const EVT_USER_CONFIRM_REQ: u8 = 0x33;
+const EVT_USER_PASSKEY_REQ: u8 = 0x34;
 const EVT_SIMPLE_PAIRING_COMPLETE: u8 = 0x36;
 const EVT_LE_META: u8 = 0x3E;
 
@@ -101,6 +106,8 @@ struct BtPeerEntry {
     seen_classic: bool,
     seen_ble: bool,
     ble_connectable: bool,
+    auth_done: bool,
+    encrypted: bool,
     page_scan_rep_mode: u8,
     clock_offset: u16,
     le_addr_type: u8,
@@ -128,6 +135,8 @@ impl BtPeerEntry {
             seen_classic: !is_ble,
             seen_ble: is_ble,
             ble_connectable: is_ble,
+            auth_done: false,
+            encrypted: false,
             page_scan_rep_mode: 0x01,
             clock_offset: 0,
             le_addr_type,
@@ -832,13 +841,33 @@ pub fn initialize_controller() {
         }
     }
 
-    // 6. Standard HCI Host Setup: Event Mask, SSP, EIR Inquiry Mode, Local Name, CoD, Scan Enable
-    // CRITICAL: Bits 49..=55 MUST be 1 (IO Cap Req/Resp, User Confirm, Simple Pairing Complete)
-    // plus bit 61 (LE Meta Event) -> 0x20FF_FFFF_FFFF_FFFF!
-    let evt_mask: u64 = 0x20FF_FFFF_FFFF_FFFF;
-    let _ = send_hci_cmd_sync(HCI_SET_EVENT_MASK, &evt_mask.to_le_bytes(), 300);
-    let _ = send_hci_cmd_sync(HCI_WRITE_SSP_MODE, &[0x01], 300);
+    // 6. Standard HCI Host Setup: Spec-strict zero-reserved-bit Event Mask, SSP, EIR, Local Name,
+    //    CoD, Page Timeout, Default Link Policy, and Scan Enable.
+    //    CRITICAL: Setting reserved bits (e.g. 0x20FF_FFFF_FFFF_FFFF) makes Realtek RTL8723D reject
+    //    HCI_Set_Event_Mask with 0x12, leaving bit 61 (LE Meta), bit 46 (EIR) & bits 48..53 (SSP) OFF!
+    //    Exact zero-reserved-bit Bluetooth 4.2 mask: [FF, FF, FB, FF, 07, F8, BF, 3D]
+    let evt_mask: [u8; 8] = [0xFF, 0xFF, 0xFB, 0xFF, 0x07, 0xF8, 0xBF, 0x3D];
+    let mask_res = send_hci_cmd_sync(HCI_SET_EVENT_MASK, &evt_mask, 350);
+    let mask_st = mask_res.as_ref().map(|(s, _)| *s).unwrap_or(0xFF);
+    if mask_st != 0x00 {
+        // Minimal safe fallback (Core + RSSI + EIR + SSP + LE Meta, zero optional bits)
+        let fallback_mask: [u8; 8] = [0xFF, 0xFF, 0xFB, 0xFF, 0x07, 0xC0, 0x3F, 0x20];
+        let fb_st = send_hci_cmd_sync(HCI_SET_EVENT_MASK, &fallback_mask, 350)
+            .map(|(s, _)| s)
+            .unwrap_or(0xFF);
+        kprintln!(
+            "[bt]  HCI_Set_Event_Mask primary={:#04x}, fallback={:#04x}",
+            mask_st,
+            fb_st
+        );
+    }
+
+    let ssp_st = send_hci_cmd_sync(HCI_WRITE_SSP_MODE, &[0x01], 300)
+        .map(|(s, _)| s)
+        .unwrap_or(0xFF);
     let _ = send_hci_cmd_sync(HCI_WRITE_INQUIRY_MODE, &[0x02], 300); // Extended Inquiry Response
+    let _ = send_hci_cmd_sync(HCI_WRITE_DEFAULT_LINK_POLICY, &[0x05, 0x00], 300); // Role Switch + Sniff
+    let _ = send_hci_cmd_sync(HCI_WRITE_PAGE_TIMEOUT, &[0x00, 0x20], 300); // 5.12s page timeout
 
     let mut local_name = [0u8; 248];
     let nm = b"ZirvOS Workstation";
@@ -851,10 +880,18 @@ pub fn initialize_controller() {
     // Enable Inquiry Scan + Page Scan (discoverable & connectable)
     let _ = send_hci_cmd_sync(HCI_WRITE_SCAN_ENABLE, &[0x03], 300);
 
-    // Enable LE Meta Event Mask & Read LE Buffer Size (Bluetooth 4.0+)
+    // Enable LE Meta Event Mask (Conn Complete, Adv Report, Conn Update, Read Remote Features, LTK Req)
     let le_mask: u64 = 0x0000_0000_0000_001F;
-    let _ = send_hci_cmd_sync(HCI_LE_SET_EVENT_MASK, &le_mask.to_le_bytes(), 300);
+    let le_st = send_hci_cmd_sync(HCI_LE_SET_EVENT_MASK, &le_mask.to_le_bytes(), 300)
+        .map(|(s, _)| s)
+        .unwrap_or(0xFF);
     let _ = send_hci_cmd_sync(HCI_LE_READ_BUFFER_SIZE, &[], 300);
+    kprintln!(
+        "[bt]  HCI masks configured: evt_mask={:#04x} ssp={:#04x} le_mask={:#04x}",
+        mask_st,
+        ssp_st,
+        le_st
+    );
 
     {
         let mut bt = BT.lock();
@@ -1047,11 +1084,18 @@ fn handle_hci_event(code: u8, body: &[u8]) {
                     let mut bt = BT.lock();
                     for p in bt.peers.iter_mut() {
                         if p.conn_handle == handle {
+                            p.auth_done = true;
                             p.rec.connected |= BT_DEV_PAIRED;
                         }
                     }
                 } else {
                     kprintln!("[bt]  Auth complete handle={:#06x} status={:#04x}", handle, st);
+                    let mut bt = BT.lock();
+                    for p in bt.peers.iter_mut() {
+                        if p.conn_handle == handle {
+                            p.auth_done = true;
+                        }
+                    }
                 }
             }
         }
@@ -1060,6 +1104,16 @@ fn handle_hci_event(code: u8, body: &[u8]) {
                 let st = body[0];
                 let handle = u16::from_le_bytes([body[1], body[2]]) & 0x0FFF;
                 let enc = body[3];
+                if st == 0 && enc != 0 {
+                    let mut bt = BT.lock();
+                    for p in bt.peers.iter_mut() {
+                        if p.conn_handle == handle {
+                            p.encrypted = true;
+                            p.auth_done = true;
+                            p.rec.connected |= BT_DEV_PAIRED;
+                        }
+                    }
+                }
                 kprintln!(
                     "[bt]  Encryption change handle={:#06x} status={:#04x} enc={}",
                     handle,
@@ -1127,6 +1181,11 @@ fn handle_hci_event(code: u8, body: &[u8]) {
         EVT_USER_CONFIRM_REQ => {
             if body.len() >= 6 {
                 let _ = send_hci_cmd(HCI_USER_CONFIRM_REPLY, &body[0..6]);
+            }
+        }
+        EVT_USER_PASSKEY_REQ => {
+            if body.len() >= 6 {
+                let _ = send_hci_cmd(HCI_USER_PASSKEY_NEG_REPLY, &body[0..6]);
             }
         }
         EVT_SIMPLE_PAIRING_COMPLETE => {
@@ -1351,7 +1410,7 @@ pub fn mark_peer_a2dp_state(bd_addr: [u8; 6], streaming: bool, shared: bool) {
 /// L2CAP/AVDTP packets to `bt_audio` and BLE ATT Device Name responses to peer records!
 pub fn poll_events() {
     let mut buf = [0u8; 260];
-    for _ in 0..16 {
+    for _ in 0..128 {
         let Some(n) = xhci::bt_pop_event(&mut buf) else {
             break;
         };
@@ -1362,7 +1421,7 @@ pub fn poll_events() {
         }
     }
     let mut acl = [0u8; 512];
-    for _ in 0..12 {
+    for _ in 0..32 {
         let Some(n) = xhci::bt_pop_acl(&mut acl) else {
             break;
         };
@@ -1418,6 +1477,23 @@ pub fn status() -> BtInfo {
     info
 }
 
+fn peer_sort_rank(p: &BtPeerEntry) -> (u8, i16) {
+    let tier = if (p.rec.connected & BT_DEV_CONNECTED) != 0 {
+        5
+    } else if (p.rec.connected & BT_DEV_PAIRED) != 0 {
+        4
+    } else if p.has_real_name && (p.seen_classic || (p.rec.connected & BT_DEV_AUDIO_SINK) != 0) {
+        3
+    } else if p.has_real_name && p.ble_connectable {
+        2
+    } else if p.seen_classic || p.ble_connectable {
+        1
+    } else {
+        0
+    };
+    (tier, p.rec.rssi as i16)
+}
+
 /// Trigger a sequential Classic BR/EDR (`HCI_Inquiry`) -> BLE (`LE_Set_Scan_Enable`) discovery scan,
 /// then run sequential `HCI_Remote_Name_Request` resolution so every nearby Bluetooth device shows
 /// its true friendly name (never just a bare MAC address!).
@@ -1447,46 +1523,56 @@ pub fn scan(max: usize) -> Vec<BtDeviceRecord> {
     }
 
     BT.lock().scanning = true;
+    // Give Bluetooth full single-antenna RF priority on RTL8723DE combo cards while scanning
+    crate::drivers::wifi::coex_favor_bt(true);
 
     // Ensure any stale scan state is cleared before starting
     let _ = send_hci_cmd_sync(HCI_INQUIRY_CANCEL, &[], 120);
     let _ = send_hci_cmd_sync(HCI_LE_SET_SCAN_ENABLE, &[0x00, 0x00], 120);
 
-    // 1. Phase 1: Classic BR/EDR General Inquiry (LAP=0x9E8B33, len=3 [~3.84s], max_resp=24)
-    let inq_params = [0x33u8, 0x8B, 0x9E, 0x03, 0x18];
-    let _ = send_hci_cmd_sync(HCI_INQUIRY, &inq_params, 300);
-    let dl_classic = Timeout::from_ms(2200);
+    // 1. Phase 1: Classic BR/EDR General Inquiry (LAP=0x9E8B33, len=4 [~5.12s], max_resp=0 [unlimited])
+    let inq_params = [0x33u8, 0x8B, 0x9E, 0x04, 0x00];
+    let inq_st = send_hci_cmd_sync(HCI_INQUIRY, &inq_params, 350)
+        .map(|(s, _)| s)
+        .unwrap_or(0xFF);
+    let dl_classic = Timeout::from_ms(3400);
     while !dl_classic.expired() {
         xhci::bt_pump();
         poll_events();
-        sched::sleep_ns(10_000_000);
+        sched::sleep_ns(2_000_000);
     }
     let _ = send_hci_cmd_sync(HCI_INQUIRY_CANCEL, &[], 200);
     sched::sleep_ns(60_000_000); // Allow RTL8723D radio baseband to settle before switching to BLE
 
-    // 2. Phase 2: Bluetooth Low Energy Active Scan (interval=0x0060 [60ms], window=0x0050 [50ms])
+    let classic_seen = BT.lock().peers.iter().filter(|p| p.seen_classic).count();
+
+    // 2. Phase 2: Bluetooth Low Energy Active Scan (interval=0x0040 [40ms], window=0x0038 [35ms] = 87.5% duty)
     //    filter_duplicates=0 so Active Scan receives both ADV_IND and SCAN_RSP carrying friendly names.
-    let le_params = [0x01u8, 0x60, 0x00, 0x50, 0x00, 0x00, 0x00];
-    let _ = send_hci_cmd_sync(HCI_LE_SET_SCAN_PARAMS, &le_params, 250);
-    let _ = send_hci_cmd_sync(HCI_LE_SET_SCAN_ENABLE, &[0x01, 0x00], 250);
-    let dl_ble = Timeout::from_ms(1800);
+    let le_params = [0x01u8, 0x40, 0x00, 0x38, 0x00, 0x00, 0x00];
+    let le_p_st = send_hci_cmd_sync(HCI_LE_SET_SCAN_PARAMS, &le_params, 300)
+        .map(|(s, _)| s)
+        .unwrap_or(0xFF);
+    let le_e_st = send_hci_cmd_sync(HCI_LE_SET_SCAN_ENABLE, &[0x01, 0x00], 300)
+        .map(|(s, _)| s)
+        .unwrap_or(0xFF);
+    let dl_ble = Timeout::from_ms(2600);
     while !dl_ble.expired() {
         xhci::bt_pump();
         poll_events();
-        sched::sleep_ns(10_000_000);
+        sched::sleep_ns(2_000_000);
     }
     let _ = send_hci_cmd_sync(HCI_LE_SET_SCAN_ENABLE, &[0x00, 0x00], 200);
     sched::sleep_ns(40_000_000);
 
-    // 3. Phase 3: Sequential HCI_Remote_Name_Request (1 in-flight at a time, up to 6 Classic peers)
+    // 3. Phase 3: Sequential HCI_Remote_Name_Request (1 in-flight at a time, up to 10 Classic peers)
     let to_resolve: Vec<([u8; 6], u8, u16)> = {
         let mut bt = BT.lock();
         let mut list = Vec::new();
         for p in bt.peers.iter_mut() {
-            if list.len() >= 6 {
+            if list.len() >= 10 {
                 break;
             }
-            if !p.has_real_name && (p.rec.connected & BT_DEV_BLE) == 0 && !p.name_requested {
+            if !p.has_real_name && p.seen_classic && !p.name_requested {
                 p.name_requested = true;
                 list.push((p.rec.bd_addr, p.page_scan_rep_mode, p.clock_offset));
             }
@@ -1494,18 +1580,28 @@ pub fn scan(max: usize) -> Vec<BtDeviceRecord> {
         list
     };
     for (bd, psr, clk) in to_resolve {
-        resolve_remote_name_sync(bd, psr, clk, 350);
+        resolve_remote_name_sync(bd, psr, clk, 450);
     }
 
-    let (peers, init_ok, fw_ok) = {
+    crate::drivers::wifi::coex_favor_bt(false);
+
+    let (peers, ble_seen, init_ok, fw_ok) = {
         let mut bt = BT.lock();
         bt.scanning = false;
+        // Sort most relevant devices (Connected, Paired, Named Classic/Audio, Named Connectable BLE, Strongest RSSI) first
+        bt.peers.sort_by(|a, b| peer_sort_rank(b).cmp(&peer_sort_rank(a)));
+        let ble_cnt = bt.peers.iter().filter(|p| p.seen_ble).count();
         let out: Vec<BtDeviceRecord> = bt.peers.iter().map(|p| p.rec).take(max).collect();
-        (out, bt.initialized, bt.fw_loaded)
+        (out, ble_cnt, bt.initialized, bt.fw_loaded)
     };
     kprintln!(
-        "[bt]  scan complete: peers={} (init={}, fw={})",
+        "[bt]  scan complete: peers={} (classic={}, ble={}, inq={:#04x}, le_p={:#04x}, le_e={:#04x}, init={}, fw={})",
         peers.len(),
+        classic_seen,
+        ble_seen,
+        inq_st,
+        le_p_st,
+        le_e_st,
         init_ok,
         fw_ok
     );
@@ -1562,11 +1658,21 @@ pub fn set_power(on: bool) -> KResult<()> {
 /// so Realtek controllers never wedge in `0x0C Command Disallowed`, runs SSP Authentication +
 /// Link Encryption on Classic ACL links, and opens A2DP SBC streaming for Bluetooth audio sinks!
 pub fn connect(bd_addr: [u8; 6]) -> KResult<()> {
-    let (present, powered, seen_classic, seen_ble, ble_conn, le_addr_type, is_audio, psr, clk_off) = {
+    let (present, need_init) = {
+        let bt = BT.lock();
+        (bt.present, bt.present && (!bt.initialized || !bt.fw_loaded))
+    };
+    if !present {
+        return Err(Status::NotFound);
+    }
+    if need_init {
+        initialize_controller();
+    }
+
+    let (powered, seen_classic, seen_ble, ble_conn, le_addr_type, is_audio, psr, clk_off) = {
         let bt = BT.lock();
         let peer = bt.peers.iter().find(|p| p.rec.bd_addr == bd_addr);
         (
-            bt.present,
             bt.powered,
             peer.map(|p| p.seen_classic).unwrap_or(false),
             peer.map(|p| p.seen_ble).unwrap_or(false),
@@ -1577,12 +1683,11 @@ pub fn connect(bd_addr: [u8; 6]) -> KResult<()> {
             peer.map(|p| p.clock_offset).unwrap_or(0),
         )
     };
-    if !present {
-        return Err(Status::NotFound);
-    }
     if !powered {
         return Err(Status::BadState);
     }
+
+    crate::drivers::wifi::coex_favor_bt(true);
 
     // Cancel any ongoing scan or stale pending connection before initiating paging
     let _ = send_hci_cmd_sync(HCI_INQUIRY_CANCEL, &[], 150);
@@ -1590,27 +1695,38 @@ pub fn connect(bd_addr: [u8; 6]) -> KResult<()> {
     let _ = send_hci_cmd_sync(HCI_LE_CREATE_CONN_CANCEL, &[], 120);
     sched::sleep_ns(40_000_000);
 
-    // Choose transport order: Classic BR/EDR first for any Classic/Audio/Dual-Mode device,
-    // BLE first only for pure BLE-only devices (with Classic fallback if public addr).
+    // Build explicit transport attempt list:
+    // - Classic/Audio/Dual-Mode: try Classic BR/EDR first, then connectable BLE if seen
+    // - Pure BLE: try BLE first (if connectable), then Classic BR/EDR fallback if Public BD_ADDR
     let prefer_classic = seen_classic || is_audio || !seen_ble;
-    let try_order: [bool; 2] = if prefer_classic {
-        [false, seen_ble && ble_conn] // false=Classic, true=BLE
+    let mut attempts: Vec<bool> = Vec::with_capacity(2);
+    if prefer_classic {
+        attempts.push(false);
+        if seen_ble && ble_conn {
+            attempts.push(true);
+        }
     } else {
-        [true, le_addr_type == 0]
-    };
+        if ble_conn {
+            attempts.push(true);
+        }
+        if le_addr_type == 0 || !ble_conn {
+            attempts.push(false);
+        }
+    }
 
     let mut connected_handle: Option<(u16, bool)> = None;
 
-    for (attempt_idx, &use_ble) in try_order.iter().enumerate() {
-        if attempt_idx == 1 && !use_ble && !prefer_classic && le_addr_type != 0 {
-            break;
+    for &use_ble in &attempts {
+        {
+            let mut bt = BT.lock();
+            bt.last_conn_err = 0;
+            if let Some(p) = bt.peers.iter_mut().find(|p| p.rec.bd_addr == bd_addr) {
+                p.auth_done = false;
+                p.encrypted = false;
+            }
         }
-        if attempt_idx == 1 && prefer_classic && !(seen_ble && ble_conn) {
-            break;
-        }
-        BT.lock().last_conn_err = 0;
 
-        let cmd_ok = if use_ble {
+        let cmd_res = if use_ble {
             let mut p = [0u8; 25];
             p[0..2].copy_from_slice(&0x0060u16.to_le_bytes()); // Scan Interval 60ms
             p[2..4].copy_from_slice(&0x0050u16.to_le_bytes()); // Scan Window 50ms
@@ -1622,7 +1738,7 @@ pub fn connect(bd_addr: [u8; 6]) -> KResult<()> {
             p[15..17].copy_from_slice(&0x0028u16.to_le_bytes()); // Conn Interval Max (50ms)
             p[17..19].copy_from_slice(&0u16.to_le_bytes()); // Latency 0
             p[19..21].copy_from_slice(&0x0190u16.to_le_bytes()); // Supervision Timeout (4.0s)
-            send_hci_cmd_sync(HCI_LE_CREATE_CONN, &p, 400).is_some_and(|(st, _)| st == 0)
+            send_hci_cmd_sync(HCI_LE_CREATE_CONN, &p, 450)
         } else {
             let mut p = [0u8; 13];
             p[0..6].copy_from_slice(&bd_addr);
@@ -1632,19 +1748,21 @@ pub fn connect(bd_addr: [u8; 6]) -> KResult<()> {
             let clk = if clk_off != 0 { clk_off | 0x8000 } else { 0 };
             p[10..12].copy_from_slice(&clk.to_le_bytes());
             p[12] = 0x01; // Allow Role Switch
-            send_hci_cmd_sync(HCI_CREATE_CONNECTION, &p, 400).is_some_and(|(st, _)| st == 0)
+            send_hci_cmd_sync(HCI_CREATE_CONNECTION, &p, 450)
         };
 
-        if !cmd_ok {
+        let cmd_st = cmd_res.map(|(s, _)| s).unwrap_or(0xFF);
+        if cmd_st != 0x00 {
             kprintln!(
-                "[bt]  {} create_conn cmd rejected for {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
+                "[bt]  {} create_conn cmd rejected (st={:#04x}) for {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
                 if use_ble { "BLE" } else { "Classic" },
+                cmd_st,
                 bd_addr[5], bd_addr[4], bd_addr[3], bd_addr[2], bd_addr[1], bd_addr[0]
             );
             continue;
         }
 
-        // Wait up to 6.5s (Classic) / 4.5s (BLE) while actively servicing SSP IO_Cap / User_Confirm / PIN events
+        // Wait up to 6.5s (Classic) / 4.5s (BLE) at 2ms poll cadence while servicing SSP events
         let wait_ms = if use_ble { 4500 } else { 6500 };
         let dl = Timeout::from_ms(wait_ms);
         while !dl.expired() {
@@ -1668,7 +1786,7 @@ pub fn connect(bd_addr: [u8; 6]) -> KResult<()> {
             if err_code != 0 {
                 break;
             }
-            sched::sleep_ns(12_000_000);
+            sched::sleep_ns(2_000_000);
         }
 
         if connected_handle.is_some() {
@@ -1682,6 +1800,7 @@ pub fn connect(bd_addr: [u8; 6]) -> KResult<()> {
             let _ = send_hci_cmd_sync(HCI_CREATE_CONNECTION_CANCEL, &bd_addr, 250);
         }
         sched::sleep_ns(50_000_000);
+        xhci::bt_pump();
         poll_events();
     }
 
@@ -1690,26 +1809,38 @@ pub fn connect(bd_addr: [u8; 6]) -> KResult<()> {
             // Proactively authenticate + encrypt Classic ACL link so phones & earbuds complete SSP pairing
             let auth_params = [(h & 0xFF) as u8, (h >> 8) as u8];
             let _ = send_hci_cmd_sync(HCI_AUTHENTICATION_REQUESTED, &auth_params, 350);
-            let auth_dl = Timeout::from_ms(1200);
+            let auth_dl = Timeout::from_ms(4500);
             while !auth_dl.expired() {
                 xhci::bt_pump();
                 poll_events();
-                sched::sleep_ns(12_000_000);
+                let done = {
+                    let bt = BT.lock();
+                    bt.peers
+                        .iter()
+                        .find(|p| p.conn_handle == h)
+                        .is_some_and(|p| p.encrypted || (p.auth_done && p.has_link_key))
+                };
+                if done {
+                    break;
+                }
+                sched::sleep_ns(2_000_000);
             }
             send_l2cap_info_probe(h);
             if is_audio {
                 let _ = bt_audio::connect_a2dp(h, bd_addr);
-                let adl = Timeout::from_ms(800);
+                let adl = Timeout::from_ms(1200);
                 while !adl.expired() && !bt_audio::is_peer_streaming(bd_addr) {
                     xhci::bt_pump();
                     poll_events();
-                    sched::sleep_ns(12_000_000);
+                    sched::sleep_ns(4_000_000);
                 }
             }
         }
+        crate::drivers::wifi::coex_favor_bt(false);
         return Ok(());
     }
 
+    crate::drivers::wifi::coex_favor_bt(false);
     Err(Status::TimedOut)
 }
 

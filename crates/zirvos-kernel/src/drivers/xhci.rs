@@ -222,6 +222,9 @@ struct Ep0Slot {
     ctrl_buf_virt: u64,
 }
 
+const BT_EVT_SLOTS: usize = 16; // 16 x 256 B = 4096 B pipelined Interrupt IN slots
+const BT_ACL_IN_SLOTS: usize = 8; // 8 x 512 B = 4096 B pipelined Bulk IN ACL slots
+
 /// Bound USB Bluetooth HCI Primary Controller transport pipes (EP0 Cmd + Intr IN Evt + Bulk IN/OUT ACL).
 struct BtUsbDevice {
     slot_id: u8,
@@ -233,6 +236,7 @@ struct BtUsbDevice {
     evt_ring: Ring,
     evt_buf_phys: u64,
     evt_buf_virt: u64,
+    evt_slot_head: usize,
     evt_reasm: [u8; 264],
     evt_reasm_len: usize,
     evt_rx_queue: VecDeque<([u8; 260], usize)>,
@@ -240,6 +244,7 @@ struct BtUsbDevice {
     acl_in_ring: Option<Ring>,
     acl_in_buf_phys: u64,
     acl_in_buf_virt: u64,
+    acl_in_slot_head: usize,
     acl_rx_queue: VecDeque<([u8; 512], usize)>,
     acl_out_dci: u8,
     acl_out_ring: Option<Ring>,
@@ -440,15 +445,21 @@ impl XhciController {
                     matched = true;
                     if cc == CC_SUCCESS || cc == CC_SHORT_PACKET {
                         bt.err_streak = 0;
+                        let slot = bt.evt_slot_head;
+                        bt.evt_slot_head = (slot + 1) % BT_EVT_SLOTS;
+                        let slot_off = (slot * 256) as u64;
+                        let slot_virt = bt.evt_buf_virt + slot_off;
+                        let slot_phys = bt.evt_buf_phys + slot_off;
+
                         let transferred = (bt.evt_mps as usize).saturating_sub(residual);
                         if transferred > 0 {
                             let avail = bt.evt_reasm.len().saturating_sub(bt.evt_reasm_len);
                             let take = transferred.min(avail);
                             unsafe {
-                                arch::hw::clflush_range(bt.evt_buf_virt as *const u8, take);
+                                arch::hw::clflush_range(slot_virt as *const u8, take);
                                 arch::hw::dma_rmb();
                                 core::ptr::copy_nonoverlapping(
-                                    bt.evt_buf_virt as *const u8,
+                                    slot_virt as *const u8,
                                     bt.evt_reasm.as_mut_ptr().add(bt.evt_reasm_len),
                                     take,
                                 );
@@ -466,7 +477,7 @@ impl XhciController {
                                 }
                                 let mut pkt = [0u8; 260];
                                 pkt[..expected].copy_from_slice(&bt.evt_reasm[..expected]);
-                                if bt.evt_rx_queue.len() >= 32 {
+                                if bt.evt_rx_queue.len() >= 128 {
                                     bt.evt_rx_queue.pop_front();
                                 }
                                 bt.evt_rx_queue.push_back((pkt, expected));
@@ -477,71 +488,81 @@ impl XhciController {
                                 bt.evt_reasm_len = rem;
                             }
                         }
-                        // Re-arm Interrupt IN TRB immediately
+                        // Re-arm this exact Interrupt IN slot immediately (keeps all 16 TRBs in flight!)
                         let mps = bt.evt_mps as u32;
-                        let buf_phys = bt.evt_buf_phys;
                         bt.evt_ring
-                            .push(buf_phys, mps, (TRB_NORMAL << 10) | (1 << 5) | (1 << 2));
+                            .push(slot_phys, mps, (TRB_NORMAL << 10) | (1 << 5) | (1 << 2));
                         ring_db = Some((slot_id, dci as u32));
                     } else if cc == CC_STALL_ERROR || cc == CC_USB_TX_ERROR {
                         bt.err_streak = bt.err_streak.saturating_add(1);
                         bt.evt_reasm_len = 0;
+                        bt.evt_slot_head = 0;
                         if bt.err_streak <= 6 {
                             let mps = bt.evt_mps as u32;
-                            let buf_phys = bt.evt_buf_phys;
                             let dq = bt.evt_ring.enqueue_ptr_with_cycle();
-                            bt.evt_ring
-                                .push(buf_phys, mps, (TRB_NORMAL << 10) | (1 << 5) | (1 << 2));
+                            for s in 0..BT_EVT_SLOTS {
+                                let sp = bt.evt_buf_phys + (s * 256) as u64;
+                                bt.evt_ring
+                                    .push(sp, mps, (TRB_NORMAL << 10) | (1 << 5) | (1 << 2));
+                            }
                             need_reset_ep = Some((slot_id, dci, dq));
                         } else {
                             bt.active = false;
                         }
                     } else {
-                        // Other transient completion codes: keep Interrupt IN armed
+                        // Other transient completion codes: advance slot & keep pipeline full
+                        let slot = bt.evt_slot_head;
+                        bt.evt_slot_head = (slot + 1) % BT_EVT_SLOTS;
                         let mps = bt.evt_mps as u32;
-                        let buf_phys = bt.evt_buf_phys;
+                        let slot_phys = bt.evt_buf_phys + (slot * 256) as u64;
                         bt.evt_ring
-                            .push(buf_phys, mps, (TRB_NORMAL << 10) | (1 << 5) | (1 << 2));
+                            .push(slot_phys, mps, (TRB_NORMAL << 10) | (1 << 5) | (1 << 2));
                         ring_db = Some((slot_id, dci as u32));
                     }
                 } else if bt.acl_in_dci != 0 && dci == bt.acl_in_dci {
                     matched = true;
                     if cc == CC_SUCCESS || cc == CC_SHORT_PACKET {
+                        let slot = bt.acl_in_slot_head;
+                        bt.acl_in_slot_head = (slot + 1) % BT_ACL_IN_SLOTS;
+                        let slot_off = (slot * 512) as u64;
+                        let slot_virt = bt.acl_in_buf_virt + slot_off;
+                        let slot_phys = bt.acl_in_buf_phys + slot_off;
+
                         let req_len = 512usize;
                         let transferred = req_len.saturating_sub(residual);
                         if transferred > 0 {
                             let mut pkt = [0u8; 512];
                             let n = transferred.min(pkt.len());
                             unsafe {
-                                arch::hw::clflush_range(bt.acl_in_buf_virt as *const u8, n);
+                                arch::hw::clflush_range(slot_virt as *const u8, n);
                                 arch::hw::dma_rmb();
                                 core::ptr::copy_nonoverlapping(
-                                    bt.acl_in_buf_virt as *const u8,
+                                    slot_virt as *const u8,
                                     pkt.as_mut_ptr(),
                                     n,
                                 );
                             }
-                            if bt.acl_rx_queue.len() >= 16 {
+                            if bt.acl_rx_queue.len() >= 32 {
                                 bt.acl_rx_queue.pop_front();
                             }
                             bt.acl_rx_queue.push_back((pkt, n));
                         }
                         if let Some(ref mut ring) = bt.acl_in_ring {
                             ring.push(
-                                bt.acl_in_buf_phys,
+                                slot_phys,
                                 512,
                                 (TRB_NORMAL << 10) | (1 << 5) | (1 << 2),
                             );
                             ring_db = Some((slot_id, dci as u32));
                         }
                     } else if cc == CC_STALL_ERROR || cc == CC_USB_TX_ERROR {
+                        bt.acl_in_slot_head = 0;
                         if let Some(ref mut ring) = bt.acl_in_ring {
                             let dq = ring.enqueue_ptr_with_cycle();
-                            ring.push(
-                                bt.acl_in_buf_phys,
-                                512,
-                                (TRB_NORMAL << 10) | (1 << 5) | (1 << 2),
-                            );
+                            for s in 0..BT_ACL_IN_SLOTS {
+                                let sp = bt.acl_in_buf_phys + (s * 512) as u64;
+                                ring.push(sp, 512, (TRB_NORMAL << 10) | (1 << 5) | (1 << 2));
+                            }
                             need_reset_ep = Some((slot_id, dci, dq));
                         }
                     }
@@ -2106,13 +2127,21 @@ impl XhciController {
         }
         arch::hw::dma_mb();
 
-        // Arm Interrupt IN (HCI Events) & Bulk IN (ACL RX) immediately
-        evt_ring.push(evt_buf_phys, evt_mps, (TRB_NORMAL << 10) | (1 << 5) | (1 << 2));
+        // Arm full pipelined Interrupt IN (16 x 256B) & Bulk IN (8 x 512B) rings immediately
+        // so high-rate Extended Inquiry Results (257B = 17 x 16B) and BLE Advertising bursts
+        // stream at full 1ms USB hardware pace with zero HCI FIFO overflow!
+        for s in 0..BT_EVT_SLOTS {
+            let sp = evt_buf_phys + (s * 256) as u64;
+            evt_ring.push(sp, evt_mps, (TRB_NORMAL << 10) | (1 << 5) | (1 << 2));
+        }
         unsafe {
             self.ring_doorbell(slot_id, evt_dci as u32);
         }
         if let Some(ref mut ring) = acl_in_ring {
-            ring.push(acl_in_buf_phys, 512, (TRB_NORMAL << 10) | (1 << 5) | (1 << 2));
+            for s in 0..BT_ACL_IN_SLOTS {
+                let sp = acl_in_buf_phys + (s * 512) as u64;
+                ring.push(sp, 512, (TRB_NORMAL << 10) | (1 << 5) | (1 << 2));
+            }
             unsafe {
                 self.ring_doorbell(slot_id, acl_in_dci as u32);
             }
@@ -2128,14 +2157,16 @@ impl XhciController {
             evt_ring,
             evt_buf_phys,
             evt_buf_virt,
+            evt_slot_head: 0,
             evt_reasm: [0u8; 264],
             evt_reasm_len: 0,
-            evt_rx_queue: VecDeque::with_capacity(16),
+            evt_rx_queue: VecDeque::with_capacity(64),
             acl_in_dci,
             acl_in_ring,
             acl_in_buf_phys,
             acl_in_buf_virt,
-            acl_rx_queue: VecDeque::with_capacity(8),
+            acl_in_slot_head: 0,
+            acl_rx_queue: VecDeque::with_capacity(16),
             acl_out_dci,
             acl_out_ring,
             acl_out_buf_phys,
@@ -2659,7 +2690,7 @@ impl XhciController {
     fn poll_events_inner(&mut self, allow_hotplug: bool) {
         let mut need_reset_ep: Option<(u8, u8, u64)> = None;
 
-        for _ in 0..32 {
+        for _ in 0..64 {
             let Some(ev) = self.pop_event() else {
                 break;
             };

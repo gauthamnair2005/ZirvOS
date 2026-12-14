@@ -81,7 +81,7 @@ pub const ID_WIFI_FIELD_SSID: usize = 163;
 pub const ID_WIFI_FIELD_PASS: usize = 164;
 pub const ID_WIFI_TOGGLE_PASS: usize = 165;
 pub const ID_WIFI_CONNECT: usize = 166;
-pub const ID_WIFI_AP_BASE: usize = 170;    // 170..=185
+pub const ID_WIFI_AP_BASE: usize = 300;    // 300..=331 (up to 32 Wi-Fi networks)
 pub const ID_WIFI_SCROLL_UP: usize = 186;
 pub const ID_WIFI_SCROLL_DN: usize = 187;
 pub const ID_WIFI_SCROLL_TRACK: usize = 188;
@@ -93,7 +93,7 @@ pub const ID_BT_CONNECT: usize = 193;
 pub const ID_BT_DISCONNECT: usize = 194;
 pub const ID_BT_AUDIO_CONNECT: usize = 195;
 pub const ID_BT_AUDIO_SHARE: usize = 196;
-pub const ID_BT_DEV_BASE: usize = 200;     // 200..=215
+pub const ID_BT_DEV_BASE: usize = 340;     // 340..=371 (up to 32 Bluetooth devices)
 pub const ID_BT_SCROLL_UP: usize = 216;
 pub const ID_BT_SCROLL_DN: usize = 217;
 pub const ID_BT_SCROLL_TRACK: usize = 218;
@@ -113,7 +113,7 @@ pub const BT_VISIBLE_ROWS: usize = 4;
 
 /// Stateful controller for Settings -> **Wi-Fi** & **Bluetooth** interactive pages.
 pub struct WirelessUiState {
-    pub aps: [WifiApRecord; 16],
+    pub aps: [WifiApRecord; 32],
     pub ap_count: usize,
     pub wifi_scroll: usize,
     pub selected_ap: Option<usize>,
@@ -127,7 +127,7 @@ pub struct WirelessUiState {
     pub wifi_msg: [u8; 96],
     pub wifi_msg_len: usize,
 
-    pub bt_devs: [BtDeviceRecord; 16],
+    pub bt_devs: [BtDeviceRecord; 32],
     pub bt_count: usize,
     pub bt_scroll: usize,
     pub selected_bt: Option<usize>,
@@ -145,7 +145,7 @@ impl WirelessUiState {
                 signal_pct: 0,
                 security: 1,
                 _pad: [0; 3],
-            }; 16],
+            }; 32],
             ap_count: 0,
             wifi_scroll: 0,
             selected_ap: None,
@@ -163,7 +163,7 @@ impl WirelessUiState {
                 connected: 0,
                 class_of_dev: 0,
                 name: [0; 32],
-            }; 16],
+            }; 32],
             bt_count: 0,
             bt_scroll: 0,
             selected_bt: None,
@@ -313,7 +313,7 @@ impl WirelessUiState {
                     *tel_wifi = w;
                 }
                 if n > 0 {
-                    if self.selected_ap.is_none() {
+                    if self.selected_ap.is_none() || self.selected_ap.unwrap_or(0) >= n {
                         self.select_ap(0);
                     }
                     self.set_wifi_msg("Scan complete. Choose a network below to connect.");

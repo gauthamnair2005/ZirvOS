@@ -3403,7 +3403,7 @@ impl Desktop {
                 self.show_toast(msg, self.tone_color(tone));
                 false
             }
-            170..=185 => {
+            300..=331 => {
                 wireless_ui().select_ap(v - settings_app::ID_WIFI_AP_BASE);
                 false
             }
@@ -3442,7 +3442,7 @@ impl Desktop {
                 self.show_toast(msg, self.tone_color(tone));
                 false
             }
-            200..=215 => {
+            340..=371 => {
                 let idx = v - settings_app::ID_BT_DEV_BASE;
                 let ws = wireless_ui();
                 if idx < ws.bt_count {

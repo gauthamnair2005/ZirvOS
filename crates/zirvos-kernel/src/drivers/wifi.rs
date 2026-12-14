@@ -174,7 +174,7 @@ const REG_OFDM1_CSI2: u64 = 0x0D44;
 const REG_OFDM1_CSI3: u64 = 0x0D48;
 const REG_OFDM1_CSI4: u64 = 0x0D4C;
 
-const RX_RING_COUNT: usize = 32;
+const RX_RING_COUNT: usize = 64;
 const TX_RING_COUNT: usize = 16;
 const RX_BUF_SIZE: usize = 2048;
 const TX_BUF_SIZE: usize = 2048;
@@ -425,12 +425,15 @@ impl Rtl8723dDma {
         // W9: SW_SEQ[23:12]
         desc[9] = (sw_seq & 0x0FFF) << 12;
 
-        // Exact rtw8723x_fill_txdesc_checksum: 16-bit XOR checksum of first 32 bytes stored in W7[15:0]
+        // Exact __rtw8723x_fill_txdesc_checksum: inverted 16-bit XOR checksum (~chksum) of
+        // the first 32 bytes (16 u16 words) stored in W7[15:0]. Without `!chksum`, RTL8723DE
+        // hardware silently discards every single TX frame in the DMA engine!
         let mut chksum: u16 = 0;
         for &dw in &desc[0..8] {
             chksum ^= (dw & 0xFFFF) as u16;
             chksum ^= ((dw >> 16) & 0xFFFF) as u16;
         }
+        chksum = !chksum;
         desc[7] = (desc[7] & 0xFFFF_0000) | (chksum as u32);
 
         unsafe {
@@ -487,7 +490,9 @@ impl Rtl8723dDma {
             let slot = self.rx_rp;
             dma_mb();
 
-            let bvirt = self.rx_buf_virt[slot] as *const u8;
+            let bvirt = self.rx_buf_virt[slot] as *mut u8;
+            clflush_range(bvirt as *const u8, RX_BUF_SIZE);
+            dma_mb();
             // Parse exact 24-byte Realtek RX descriptor (rx.c:306-358, rx.h:26-46)
             let dw0 = core::ptr::read_volatile(bvirt as *const u32);
             let dw2 = core::ptr::read_volatile((bvirt as *const u32).add(2));
@@ -524,6 +529,10 @@ impl Rtl8723dDma {
                 copied = Some((copy_len, rssi_pct));
             }
 
+            // Clear descriptor word 0 & flush RX buffer before handing slot back to NIC DMA
+            core::ptr::write_volatile(bvirt as *mut u32, 0);
+            clflush_range(bvirt as *const u8, RX_DESC_SIZE + 64);
+
             // Re-arm 8-byte RXBD back to NIC ownership (pci.c:235-250)
             let bd_ptr = (self.rx_ring_virt as *mut RtlRxBd).add(slot);
             core::ptr::write_volatile(
@@ -541,6 +550,39 @@ impl Rtl8723dDma {
             mmio_write16(mmio + RTK_PCI_RXBD_IDX_MPDUQ, (self.rx_rp as u16) & 0x0FFF);
 
             copied
+        }
+    }
+
+    /// Discard all currently queued RX frames (e.g., stale pre-scan or previous-channel packets)
+    /// and re-arm every consumed RXBD so the ring always starts empty and ready.
+    fn drain_rx_ring(&mut self, mmio: u64) {
+        if mmio == 0 {
+            return;
+        }
+        unsafe {
+            for _ in 0..RX_RING_COUNT {
+                let idx_reg = mmio_read32(mmio + RTK_PCI_RXBD_IDX_MPDUQ);
+                let cur_wp = ((idx_reg >> 16) & 0x0FFF) as usize;
+                if cur_wp == self.rx_rp || cur_wp >= RX_RING_COUNT {
+                    break;
+                }
+                let slot = self.rx_rp;
+                let bvirt = self.rx_buf_virt[slot] as *mut u8;
+                core::ptr::write_volatile(bvirt as *mut u32, 0);
+                let bd_ptr = (self.rx_ring_virt as *mut RtlRxBd).add(slot);
+                core::ptr::write_volatile(
+                    bd_ptr,
+                    RtlRxBd {
+                        buf_size: RX_BUF_SIZE as u16,
+                        total_pkt_size: 0,
+                        dma: self.rx_buf_phys[slot] as u32,
+                    },
+                );
+                clflush_range(bd_ptr as *const u8, core::mem::size_of::<RtlRxBd>());
+                dma_wmb();
+                self.rx_rp = (slot + 1) % RX_RING_COUNT;
+                mmio_write16(mmio + RTK_PCI_RXBD_IDX_MPDUQ, (self.rx_rp as u16) & 0x0FFF);
+            }
         }
     }
 }
@@ -874,6 +916,7 @@ struct WifiState {
     signal_pct: u8,
     security: u8,
     ant_sel_btg: u16,
+    ant_calibrated: bool,
     share_ant: bool,
     seq_num: u16,
     tx_pn: u64,
@@ -906,6 +949,7 @@ impl WifiState {
             signal_pct: 0,
             security: 1,
             ant_sel_btg: 0x0200,
+            ant_calibrated: false,
             share_ant: true,
             seq_num: 1,
             tx_pn: 1,
@@ -1711,6 +1755,63 @@ unsafe fn init_bt_coex_rtl8723d(mmio: u64, fw_loaded: bool, efuse: &Rtl8723dEfus
     (true, ant_btg)
 }
 
+/// Adjust RTL8723DE shared-antenna PTA table priority:
+/// - `mode = 0`: Balanced 50/50 Wi-Fi / BT (`0x5555_5555`)
+/// - `mode = 1`: Favor Wi-Fi (`0xAAAA_AAAA`, prevents BT scan/page from preempting Wi-Fi Auth/EAPOL/Scan)
+/// - `mode = 2`: Favor Bluetooth (`0x5A5A_5A5A` + grant BT antenna path when Wi-Fi is idle)
+unsafe fn coex_set_pta_mode(mmio: u64, mode: u8) {
+    if mmio == 0 {
+        return;
+    }
+    match mode {
+        1 => {
+            coex_ctrl_owner(mmio, true);
+            mmio_write32(mmio + REG_BT_COEX_TABLE0, 0xAAAA_AAAA);
+            mmio_write32(mmio + REG_BT_COEX_TABLE1, 0xAAAA_AAAA);
+        }
+        2 => {
+            mmio_write32(mmio + REG_BT_COEX_TABLE0, 0x5A5A_5A5A);
+            mmio_write32(mmio + REG_BT_COEX_TABLE1, 0x5555_5555);
+        }
+        _ => {
+            coex_ctrl_owner(mmio, true);
+            mmio_write32(mmio + REG_BT_COEX_TABLE0, 0x5555_5555);
+            mmio_write32(mmio + REG_BT_COEX_TABLE1, 0x5555_5555);
+        }
+    }
+}
+
+/// Called by `bt_hci` during Bluetooth discovery/pairing on single-antenna RTL8723DE combo cards
+/// so Bluetooth gets clean RF airtime without stalling Wi-Fi when idle.
+pub fn coex_favor_bt(favor: bool) {
+    let (mmio, is_rtl, radio_on, associated) = {
+        let w = WIFI.lock();
+        (
+            w.mmio,
+            w.present && w.vendor_id == 0x10EC && w.device_id == 0xD723,
+            w.radio_enabled,
+            w.associated,
+        )
+    };
+    if !is_rtl || mmio == 0 {
+        return;
+    }
+    unsafe {
+        if favor {
+            if !associated || !radio_on {
+                // Wi-Fi is idle: hand shared 2.4 GHz antenna control directly to BT PTA!
+                coex_ctrl_owner(mmio, false);
+                mmio_write32(mmio + REG_BT_COEX_TABLE0, 0x5555_5555);
+                mmio_write32(mmio + REG_BT_COEX_TABLE1, 0x5555_5555);
+            } else {
+                coex_set_pta_mode(mmio, 2);
+            }
+        } else if radio_on {
+            coex_set_pta_mode(mmio, 0);
+        }
+    }
+}
+
 /// Tune RTL8723DE 2.4 GHz RF, MAC, and BB to 20 MHz channel `ch` (`1..=13`) matching
 /// exact Linux `rtw8723d_set_channel` (`rtw8723d.c:309-388`, `mac.c:12-60`).
 unsafe fn set_channel_rtl8723d(mmio: u64, ch: u8) {
@@ -1992,23 +2093,39 @@ pub fn init() -> bool {
 // =============================================================================
 
 fn build_probe_request(out: &mut [u8], src_mac: [u8; 6], seq_ctrl: u16) -> usize {
+    build_probe_request_ssid(out, src_mac, seq_ctrl, &[0xFF; 6], &[])
+}
+
+fn build_probe_request_ssid(
+    out: &mut [u8],
+    src_mac: [u8; 6],
+    seq_ctrl: u16,
+    da_bssid: &[u8; 6],
+    ssid: &[u8],
+) -> usize {
     // 802.11 Probe Request: FC = 0x0040 (Type=0 Mgmt, Subtype=4 ProbeReq)
     out[0..2].copy_from_slice(&0x0040u16.to_le_bytes());
     out[2..4].copy_from_slice(&0x0000u16.to_le_bytes()); // Duration
-    out[4..10].copy_from_slice(&[0xFF; 6]); // DA = Broadcast
+    out[4..10].copy_from_slice(da_bssid); // DA (Broadcast or specific AP)
     out[10..16].copy_from_slice(&src_mac); // SA
-    out[16..22].copy_from_slice(&[0xFF; 6]); // BSSID = Wildcard
+    out[16..22].copy_from_slice(da_bssid); // BSSID (Wildcard or specific AP)
     out[22..24].copy_from_slice(&seq_ctrl.to_le_bytes());
-    // IE 0: Wildcard SSID (len 0)
+    let slen = ssid.len().min(32);
     out[24] = 0x00;
-    out[25] = 0x00;
+    out[25] = slen as u8;
+    if slen > 0 {
+        out[26..26 + slen].copy_from_slice(&ssid[..slen]);
+    }
+    let mut off = 26 + slen;
     // IE 1: Supported Rates (1, 2, 5.5, 11, 6, 9, 12, 18 Mbps)
     let rates: [u8; 10] = [0x01, 0x08, 0x82, 0x84, 0x8B, 0x96, 0x0C, 0x12, 0x18, 0x24];
-    out[26..36].copy_from_slice(&rates);
+    out[off..off + 10].copy_from_slice(&rates);
+    off += 10;
     // IE 50: Extended Supported Rates (24, 36, 48, 54 Mbps)
     let erates: [u8; 6] = [0x32, 0x04, 0x30, 0x48, 0x60, 0x6C];
-    out[36..42].copy_from_slice(&erates);
-    42
+    out[off..off + 6].copy_from_slice(&erates);
+    off += 6;
+    off
 }
 
 fn build_open_auth_req(out: &mut [u8], bssid: [u8; 6], src_mac: [u8; 6], seq_ctrl: u16) -> usize {
@@ -2122,8 +2239,11 @@ fn parse_beacon_or_probe_resp(
         let body = &frame[off + 2..off + 2 + len];
         match tag {
             0x00 if len > 0 => {
-                ssid_len = len.min(32);
-                ssid[..ssid_len].copy_from_slice(&body[..ssid_len]);
+                // Ignore hidden-SSID zero-padded IE bodies (`\0\0\0...`)
+                if !body.iter().all(|&b| b == 0) {
+                    ssid_len = len.min(32);
+                    ssid[..ssid_len].copy_from_slice(&body[..ssid_len]);
+                }
             }
             0x03 if len >= 1 => {
                 channel = body[0].clamp(1, 14);
@@ -2335,24 +2455,33 @@ pub fn disconnect() -> KResult<()> {
     Ok(())
 }
 
-/// Scan a slice of 2.4 GHz channels with Probe Request TX + Beacon/ProbeResp RX dwell.
-/// Returns `(total_rx_frames, parsed_aps_seen)`.
+/// Scan a slice of 2.4 GHz channels with multi-Probe Request TX + full Beacon/ProbeResp RX dwell.
+/// Returns `(total_rx_frames, unique_aps_in_slice, rssi_sum_in_slice)` for accurate antenna scoring.
 fn scan_channel_slice(
     mmio: u64,
     mac: [u8; 6],
     channels: &[u8],
     dwell_ms: u64,
     rx_buf: &mut [u8],
-    probe_buf: &mut [u8; 64],
-) -> (u32, u32) {
+    probe_buf: &mut [u8; 96],
+) -> (u32, u32, u32) {
     let mut rx_total = 0u32;
-    let mut ap_hits = 0u32;
+    let mut slice_aps: Vec<([u8; 32], u8)> = Vec::new();
 
     for &ch in channels {
+        {
+            let mut w = WIFI.lock();
+            if let Some(ref mut dma) = w.dma {
+                dma.drain_rx_ring(mmio);
+            }
+        }
         unsafe {
             set_channel_rtl8723d(mmio, ch);
         }
-        // Transmit 2 active Probe Requests (spaced by 15 ms) so both noisy and power-saving APs respond
+        crate::arch::busy_wait_us(600);
+
+        // Transmit active Probe Requests spaced across the dwell window (0 ms, 35 ms, 75 ms)
+        // so both normal and power-saving APs respond alongside their 102.4 ms periodic beacons.
         let mut send_probe = || {
             let mut w = WIFI.lock();
             let seq = w.next_seq_ctrl();
@@ -2364,25 +2493,43 @@ fn scan_channel_slice(
         send_probe();
 
         let dl = Timeout::from_ms(dwell_ms);
-        let probe2_dl = Timeout::from_ms(18);
+        let probe2_dl = Timeout::from_ms(35);
+        let probe3_dl = Timeout::from_ms(75);
         let mut sent_second = false;
+        let mut sent_third = dwell_ms < 110;
         while !dl.expired() {
             if !sent_second && probe2_dl.expired() {
                 send_probe();
                 sent_second = true;
             }
-            let frame = {
-                let mut w = WIFI.lock();
-                w.dma.as_mut().and_then(|d| d.poll_rx_80211(mmio, rx_buf))
-            };
-            if let Some((flen, rssi_pct)) = frame {
+            if !sent_third && probe3_dl.expired() {
+                send_probe();
+                sent_third = true;
+            }
+            // Drain all available frames in a burst before yielding so busy channels never drop beacons
+            let mut got_any = false;
+            for _ in 0..16 {
+                let frame = {
+                    let mut w = WIFI.lock();
+                    w.dma.as_mut().and_then(|d| d.poll_rx_80211(mmio, rx_buf))
+                };
+                let Some((flen, rssi_pct)) = frame else {
+                    break;
+                };
+                got_any = true;
                 rx_total += 1;
                 if let Some((ap, gc)) = parse_beacon_or_probe_resp(&rx_buf[..flen], rssi_pct, ch) {
-                    ap_hits += 1;
+                    if let Some(sa) = slice_aps.iter_mut().find(|(s, _)| *s == ap.ssid) {
+                        if ap.signal_pct > sa.1 {
+                            sa.1 = ap.signal_pct;
+                        }
+                    } else {
+                        slice_aps.push((ap.ssid, ap.signal_pct));
+                    }
                     let mut w = WIFI.lock();
                     if let Some(gc_ent) = w.ap_group_ciphers.iter_mut().find(|(b, _)| *b == ap.bssid) {
                         gc_ent.1 = gc;
-                    } else if w.ap_group_ciphers.len() < 48 {
+                    } else if w.ap_group_ciphers.len() < 64 {
                         w.ap_group_ciphers.push((ap.bssid, gc));
                     }
                     if let Some(existing) = w.aps.iter_mut().find(|a| a.ssid == ap.ssid) {
@@ -2393,18 +2540,23 @@ fn scan_channel_slice(
                         w.aps.push(ap);
                     }
                 }
-            } else {
-                sched::sleep_ns(2_000_000);
+            }
+            if !got_any {
+                sched::sleep_ns(1_000_000);
             }
         }
     }
-    (rx_total, ap_hits)
+    let unique_cnt = slice_aps.len() as u32;
+    let rssi_sum: u32 = slice_aps.iter().map(|(_, r)| *r as u32).sum();
+    (rx_total, unique_cnt, rssi_sum)
 }
 
-/// Actively scan 2.4 GHz 802.11 channels (`1, 6, 11, 2..13`) via Probe Requests & Beacon RX,
-/// automatically probing S1/S0 antenna paths on single-antenna laptops (e.g. HP 15s) if needed.
+/// Actively scan 2.4 GHz 802.11 channels (`1, 6, 11, 2..13`) via active Probe Requests & >102.4 ms
+/// Beacon RX dwell, automatically calibrating single-antenna S0/S1 RF paths (e.g. HP 15s laptops)
+/// by scoring ALL antenna paths by `(unique APs + total RSSI)` so leaked beacons on an unwired port
+/// never lock onto the wrong antenna!
 pub fn scan(max: usize) -> Vec<WifiApRecord> {
-    let (present, radio_on, mmio, mac, is_rtl, cur_ant_btg) = {
+    let (present, radio_on, mmio, mac, is_rtl, cur_ant_btg, ant_calibrated) = {
         let w = WIFI.lock();
         (
             w.present,
@@ -2413,6 +2565,7 @@ pub fn scan(max: usize) -> Vec<WifiApRecord> {
             w.mac,
             w.vendor_id == 0x10EC && w.device_id == 0xD723,
             w.ant_sel_btg,
+            w.ant_calibrated,
         )
     };
     if !present || !radio_on {
@@ -2421,71 +2574,96 @@ pub fn scan(max: usize) -> Vec<WifiApRecord> {
 
     if is_rtl && mmio != 0 {
         let mut rx_buf = [0u8; 2048];
-        let mut probe_buf = [0u8; 64];
+        let mut probe_buf = [0u8; 96];
 
-        // Ensure RCR receives all Beacons & Probe Responses (no CBSSID filter) & AGC at max sensitivity
+        // Favor Wi-Fi on shared-antenna PTA during scan, disable CBSSID filter, max RX sensitivity
         unsafe {
+            coex_set_pta_mode(mmio, 1);
             mmio_write32(mmio + REG_RCR, 0x7000_600E);
-            mmio_write32_mask(mmio, REG_OFDM0_XAAGC1, 0xFF, 0x1C); // DIG_CVRG_MIN max coverage
+            mmio_write32_mask(mmio, REG_OFDM0_XAAGC1, 0xFF, 0x1C);
             mmio_write16(mmio + REG_BB_SEL_BTG, cur_ant_btg);
         }
 
-        // 1. Scan primary non-overlapping channels (1, 6, 11) on current antenna path
         let primary_ch: [u8; 3] = [1, 6, 11];
-        let (mut total_rx, mut total_hits) =
-            scan_channel_slice(mmio, mac, &primary_ch, 85, &mut rx_buf, &mut probe_buf);
-
-        // 2. Single-antenna laptop auto-probe (HP 15s-du1052tu wires only S0 or S1):
-        //    if 0 APs heard on [1, 6, 11], test alternate REG_BB_SEL_BTG paths and lock onto winner!
+        let mut total_rx = 0u32;
         let mut active_ant = cur_ant_btg;
-        if total_hits == 0 {
-            for &cand in &[0x0280u16, 0x0080, 0x0000, 0x0200] {
-                if cand == cur_ant_btg {
+
+        if !ant_calibrated {
+            // Single-antenna HP 15s calibration: compare ALL candidate RF antenna switch settings
+            // (`0x0200`, `0x0080`, `0x0280`, `0x0000`) on `[1, 6, 11]` and pick the true wired port!
+            let all_cands = [cur_ant_btg, 0x0080u16, 0x0280u16, 0x0200u16, 0x0000u16];
+            let mut tested: [u16; 5] = [0xFFFF; 5];
+            let mut tested_n = 0usize;
+            let mut best_score = 0u32;
+
+            for &cand in &all_cands {
+                if tested[..tested_n].contains(&cand) {
                     continue;
                 }
+                tested[tested_n] = cand;
+                tested_n += 1;
                 unsafe {
                     mmio_write16(mmio + REG_BB_SEL_BTG, cand);
                 }
-                let (rx_c, hits_c) =
-                    scan_channel_slice(mmio, mac, &primary_ch, 75, &mut rx_buf, &mut probe_buf);
+                crate::arch::busy_wait_ms(2);
+                let (rx_c, uniq_c, rssi_c) =
+                    scan_channel_slice(mmio, mac, &primary_ch, 110, &mut rx_buf, &mut probe_buf);
                 total_rx += rx_c;
-                if hits_c > 0 || (rx_c > 0 && total_hits == 0) {
+                let score = uniq_c * 120 + rssi_c + if rx_c > 0 { 1 } else { 0 };
+                kprintln!(
+                    "[wifi] ant probe btg={:#06x}: rx={} aps={} rssi_sum={} score={}",
+                    cand,
+                    rx_c,
+                    uniq_c,
+                    rssi_c,
+                    score
+                );
+                if score > best_score {
+                    best_score = score;
                     active_ant = cand;
-                    total_hits += hits_c;
-                    if hits_c > 0 {
-                        break;
-                    }
                 }
             }
             unsafe {
                 mmio_write16(mmio + REG_BB_SEL_BTG, active_ant);
             }
+        } else {
+            let (rx_p, _, _) =
+                scan_channel_slice(mmio, mac, &primary_ch, 135, &mut rx_buf, &mut probe_buf);
+            total_rx += rx_p;
         }
 
-        // 3. Scan remaining 2.4 GHz channels on the locked antenna path
+        // Scan remaining 2.4 GHz channels with >102.4 ms beacon dwell on the winning antenna path
         let rest_ch: [u8; 10] = [2, 3, 4, 5, 7, 8, 9, 10, 12, 13];
-        let (rx_r, _) = scan_channel_slice(mmio, mac, &rest_ch, 55, &mut rx_buf, &mut probe_buf);
+        let (rx_r, _, _) = scan_channel_slice(mmio, mac, &rest_ch, 115, &mut rx_buf, &mut probe_buf);
         total_rx += rx_r;
 
-        // 4. Restore operating channel, normal AGC gain, and sort strongest signal first
-        let (ap_count, hw_rx_idx) = {
+        // Restore operating channel, balanced PTA, normal AGC gain, and sort strongest signal first
+        let (ap_count, hw_rx_idx, hw_mgq_idx) = {
             let mut w = WIFI.lock();
             w.ant_sel_btg = active_ant;
+            if !w.aps.is_empty() {
+                w.ant_calibrated = true;
+            }
             let ch = w.channel.clamp(1, 13);
-            let idx = unsafe {
+            let (ridx, midx) = unsafe {
                 mmio_write32_mask(mmio, REG_OFDM0_XAAGC1, 0xFF, 0x20);
                 set_channel_rtl8723d(mmio, ch);
-                mmio_read32(mmio + RTK_PCI_RXBD_IDX_MPDUQ)
+                coex_set_pta_mode(mmio, 0);
+                (
+                    mmio_read32(mmio + RTK_PCI_RXBD_IDX_MPDUQ),
+                    mmio_read32(mmio + RTK_PCI_TXBD_IDX_MGMTQ),
+                )
             };
             w.aps.sort_by(|a, b| b.signal_pct.cmp(&a.signal_pct));
-            (w.aps.len(), idx)
+            (w.aps.len(), ridx, midx)
         };
         kprintln!(
-            "[wifi] scan complete: ant_btg={:#06x} rx_pkts={} aps={} rxbd_idx={:#010x}",
+            "[wifi] scan complete: ant_btg={:#06x} rx_pkts={} aps={} rxbd={:#010x} mgq={:#010x}",
             active_ant,
             total_rx,
             ap_count,
-            hw_rx_idx
+            hw_rx_idx,
+            hw_mgq_idx
         );
     }
 
@@ -2522,7 +2700,7 @@ pub fn connect(req: &WifiConnectRequest) -> KResult<()> {
         let _ = scan(32);
     }
 
-    let (present, radio_on, fw_loaded, mmio, mac, target_bssid, target_ch, target_sec, group_cipher, is_rtl) = {
+    let (present, radio_on, fw_loaded, mmio, mac, cur_ant_btg, target_bssid, target_ch, target_sec, group_cipher, is_rtl) = {
         let w = WIFI.lock();
         let matched_ap = w.aps.iter().find(|ap| {
             let l = ap.ssid.iter().position(|&b| b == 0).unwrap_or(ap.ssid.len());
@@ -2541,6 +2719,7 @@ pub fn connect(req: &WifiConnectRequest) -> KResult<()> {
             w.firmware_loaded,
             w.mmio,
             w.mac,
+            w.ant_sel_btg,
             bssid,
             matched_ap.map(|a| a.channel).unwrap_or(6),
             matched_ap
@@ -2595,16 +2774,21 @@ pub fn connect(req: &WifiConnectRequest) -> KResult<()> {
 
     // 2. Real RTL8723DE 802.11 Auth -> Assoc -> 4-Way EAPOL Handshake over DMA rings
     let mut auth_ok = false;
+    let mut auth_status: u16 = 0xFFFF;
     let mut assoc_ok = false;
     let mut assoc_status: u16 = 0xFFFF;
     let mut m1_seen = false;
     let mut m3_seen = false;
     let mut gtk_ok = false;
     let mut ccmp_ok = false;
+    let mut used_ant_btg = cur_ant_btg;
+    let mut hw_mgq_idx = 0u32;
+    let mut hw_beq_idx = 0u32;
 
     if is_rtl && mmio != 0 {
+        // Favor Wi-Fi on shared-antenna PTA so Bluetooth doesn't preempt Auth/Assoc/EAPOL
         unsafe {
-            // Clear stale encryption before sending unencrypted Auth/Assoc/EAPOL frames
+            coex_set_pta_mode(mmio, 1);
             mmio_write16(mmio + REG_SECCFG, 0x0000);
             mmio_write8(mmio + 0x0522, 0x00); // Unpause all TX queues
             mmio_write8(mmio + 0x0301, 0x00); // Unstop PCIe DMA queues
@@ -2620,46 +2804,89 @@ pub fn connect(req: &WifiConnectRequest) -> KResult<()> {
         let mut tx_buf = [0u8; 512];
         let mut rx_buf = [0u8; 2048];
 
-        // 2a. Send 802.11 Open Authentication (Seq 1) with up to 3 retries
-        for _attempt in 0..3 {
+        // Try current calibrated antenna first; if Open Auth gets zero response, fall back to
+        // alternate S0/S1 antenna path (protects single-antenna HP 15s laptops even on manual SSID).
+        let alt_ant = if cur_ant_btg == 0x0080 || cur_ant_btg == 0x0280 {
+            0x0200u16
+        } else {
+            0x0080u16
+        };
+        let ant_candidates = [cur_ant_btg, alt_ant];
+
+        for (ant_try, &cand_ant) in ant_candidates.iter().enumerate() {
+            if ant_try > 0 && auth_ok {
+                break;
+            }
+            used_ant_btg = cand_ant;
+            unsafe {
+                mmio_write16(mmio + REG_BB_SEL_BTG, cand_ant);
+            }
             {
                 let mut w = WIFI.lock();
-                let seq = w.next_seq_ctrl();
-                let n = build_open_auth_req(&mut tx_buf, target_bssid, mac, seq);
                 if let Some(ref mut dma) = w.dma {
-                    dma.tx_80211(mmio, &tx_buf[..n], true, false);
+                    dma.drain_rx_ring(mmio);
+                }
+                // Wake target AP with a directed Probe Request on its operating channel
+                let seq = w.next_seq_ctrl();
+                let pn = build_probe_request_ssid(
+                    &mut tx_buf,
+                    mac,
+                    seq,
+                    &target_bssid,
+                    &req.ssid[..ssid_len],
+                );
+                if let Some(ref mut dma) = w.dma {
+                    dma.tx_80211(mmio, &tx_buf[..pn], true, false);
                 }
             }
-            let dl_auth = Timeout::from_ms(400);
-            while !dl_auth.expired() {
-                let pkt = {
+            sched::sleep_ns(45_000_000);
+
+            // 2a. Send 802.11 Open Authentication (Seq 1) with up to 4 retries (550 ms each)
+            for _attempt in 0..4 {
+                {
                     let mut w = WIFI.lock();
-                    w.dma.as_mut().and_then(|d| d.poll_rx_80211(mmio, &mut rx_buf))
-                };
-                if let Some((flen, _)) = pkt {
-                    if flen >= 30
-                        && (rx_buf[0] & 0xFC) == 0xB0
-                        && (rx_buf[16..22] == target_bssid || rx_buf[10..16] == target_bssid)
-                        && rx_buf[4..10] == mac
-                    {
-                        let status_code = u16::from_le_bytes([rx_buf[28], rx_buf[29]]);
-                        if status_code == 0 {
-                            auth_ok = true;
-                            break;
-                        }
+                    let seq = w.next_seq_ctrl();
+                    let n = build_open_auth_req(&mut tx_buf, target_bssid, mac, seq);
+                    if let Some(ref mut dma) = w.dma {
+                        dma.tx_80211(mmio, &tx_buf[..n], true, false);
                     }
-                } else {
-                    sched::sleep_ns(2_000_000);
+                }
+                let dl_auth = Timeout::from_ms(550);
+                while !dl_auth.expired() {
+                    let pkt = {
+                        let mut w = WIFI.lock();
+                        w.dma.as_mut().and_then(|d| d.poll_rx_80211(mmio, &mut rx_buf))
+                    };
+                    if let Some((flen, _)) = pkt {
+                        if flen >= 30
+                            && (rx_buf[0] & 0xFC) == 0xB0
+                            && (rx_buf[16..22] == target_bssid || rx_buf[10..16] == target_bssid)
+                            && rx_buf[4..10] == mac
+                        {
+                            auth_status = u16::from_le_bytes([rx_buf[28], rx_buf[29]]);
+                            if auth_status == 0 {
+                                auth_ok = true;
+                                break;
+                            }
+                        }
+                    } else {
+                        sched::sleep_ns(1_000_000);
+                    }
+                }
+                if auth_ok {
+                    break;
                 }
             }
-            if auth_ok {
-                break;
+            if auth_ok && cand_ant != cur_ant_btg {
+                let mut w = WIFI.lock();
+                w.ant_sel_btg = cand_ant;
+                w.ant_calibrated = true;
             }
         }
 
-        // 2b. Send 802.11 Association Request with up to 3 retries
+        // 2b. Send 802.11 Association Request with up to 4 retries (550 ms each)
         if auth_ok {
-            for _attempt in 0..3 {
+            for _attempt in 0..4 {
                 {
                     let mut w = WIFI.lock();
                     let seq = w.next_seq_ctrl();
@@ -2676,7 +2903,7 @@ pub fn connect(req: &WifiConnectRequest) -> KResult<()> {
                         dma.tx_80211(mmio, &tx_buf[..n], true, false);
                     }
                 }
-                let dl_assoc = Timeout::from_ms(450);
+                let dl_assoc = Timeout::from_ms(550);
                 while !dl_assoc.expired() {
                     let pkt = {
                         let mut w = WIFI.lock();
@@ -2696,7 +2923,7 @@ pub fn connect(req: &WifiConnectRequest) -> KResult<()> {
                             }
                         }
                     } else {
-                        sched::sleep_ns(2_000_000);
+                        sched::sleep_ns(1_000_000);
                     }
                 }
                 if assoc_ok {
@@ -2705,7 +2932,7 @@ pub fn connect(req: &WifiConnectRequest) -> KResult<()> {
             }
         }
 
-        // 2c. WPA2-PSK 4-Way EAPOL Handshake (handles BOTH 24B Data AND 26B QoS Data frames!)
+        // 2c. WPA2-PSK 4-Way EAPOL Handshake (supports 24B Data, 26B QoS Data & 30B QoS+HTC!)
         if assoc_ok && target_sec > 0 {
             let mut snonce = [0u8; 32];
             crate::security::random_bytes(&mut snonce);
@@ -2717,7 +2944,7 @@ pub fn connect(req: &WifiConnectRequest) -> KResult<()> {
                 0x01, 0x00, 0x00, 0x0F, 0xAC, 0x02, 0x00, 0x00,
             ];
 
-            let dl_eapol = Timeout::from_ms(3000);
+            let dl_eapol = Timeout::from_ms(4000);
             while !dl_eapol.expired() {
                 let pkt = {
                     let mut w = WIFI.lock();
@@ -2726,7 +2953,8 @@ pub fn connect(req: &WifiConnectRequest) -> KResult<()> {
                 if let Some((flen, _)) = pkt {
                     let ftype = (rx_buf[0] >> 2) & 0x03;
                     let is_qos = (rx_buf[0] & 0x80) != 0;
-                    let hdr_len = if is_qos { 26usize } else { 24usize };
+                    let has_htc = is_qos && (rx_buf[1] & 0x80) != 0;
+                    let hdr_len = 24usize + if is_qos { 2 } else { 0 } + if has_htc { 4 } else { 0 };
                     // Accept Data (ftype=2) addressed to our MAC carrying LLC/SNAP EtherType 0x888E (EAPOL)
                     if ftype == 2
                         && flen >= hdr_len + 8 + 99
@@ -2736,6 +2964,7 @@ pub fn connect(req: &WifiConnectRequest) -> KResult<()> {
                     {
                         let eapol = &rx_buf[hdr_len + 8..flen];
                         if eapol[1] == 0x03 && eapol.len() >= 99 {
+                            let eapol_ver = if eapol[0] == 0x02 { 0x02 } else { 0x01 };
                             let key_info = u16::from_be_bytes([eapol[5], eapol[6]]);
                             let key_ver = key_info & 0x0007;
                             let has_mic = (key_info & 0x0100) != 0;
@@ -2750,13 +2979,13 @@ pub fn connect(req: &WifiConnectRequest) -> KResult<()> {
                                 ptk = prf_384(&pmk, target_bssid, mac, &anonce, &snonce);
 
                                 let mut m2 = [0u8; 99 + 22];
-                                m2[0] = 0x01; // 802.1X-2001
+                                m2[0] = eapol_ver;
                                 m2[1] = 0x03; // EAPOL-Key
                                 m2[2..4].copy_from_slice(&((95 + rsn_ie.len()) as u16).to_be_bytes());
                                 m2[4] = 0x02; // RSN Key Descriptor
                                 let m2_info: u16 = 0x0108 | (if key_ver != 0 { key_ver } else { 2 });
                                 m2[5..7].copy_from_slice(&m2_info.to_be_bytes());
-                                m2[7..9].copy_from_slice(&0u16.to_be_bytes()); // Key Length = 0 per 802.11i §11.6.6.3
+                                m2[7..9].copy_from_slice(&0u16.to_be_bytes());
                                 m2[9..17].copy_from_slice(replay);
                                 m2[17..49].copy_from_slice(&snonce);
                                 m2[97..99].copy_from_slice(&(rsn_ie.len() as u16).to_be_bytes());
@@ -2773,7 +3002,7 @@ pub fn connect(req: &WifiConnectRequest) -> KResult<()> {
                                 }
                                 m2_sent = true;
                             } else if has_ack && has_mic && m2_sent {
-                                // EAPOL Message 3 -> unwrap GTK, send M4 in the clear, wait 35ms, install TK+GTK!
+                                // EAPOL Message 3 -> unwrap GTK, send M4 in the clear, wait 40ms, install TK+GTK!
                                 m3_seen = true;
                                 let kd_len = u16::from_be_bytes([eapol[97], eapol[98]]) as usize;
                                 let gtk_pair = if 99 + kd_len <= eapol.len() && kd_len >= 24 {
@@ -2785,7 +3014,7 @@ pub fn connect(req: &WifiConnectRequest) -> KResult<()> {
                                 };
 
                                 let mut m4 = [0u8; 99];
-                                m4[0] = 0x01;
+                                m4[0] = eapol_ver;
                                 m4[1] = 0x03;
                                 m4[2..4].copy_from_slice(&95u16.to_be_bytes());
                                 m4[4] = 0x02;
@@ -2805,7 +3034,7 @@ pub fn connect(req: &WifiConnectRequest) -> KResult<()> {
                                     w.ptk = ptk;
                                 }
                                 // CRITICAL: allow unencrypted M4 to leave TX FIFO before enabling HW CCMP CAM!
-                                sched::sleep_ns(35_000_000);
+                                sched::sleep_ns(40_000_000);
 
                                 let mut tk = [0u8; 16];
                                 tk.copy_from_slice(&ptk[32..48]);
@@ -2829,26 +3058,36 @@ pub fn connect(req: &WifiConnectRequest) -> KResult<()> {
                         }
                     }
                 } else {
-                    sched::sleep_ns(2_000_000);
+                    sched::sleep_ns(1_000_000);
                 }
             }
+        }
+
+        unsafe {
+            hw_mgq_idx = mmio_read32(mmio + RTK_PCI_TXBD_IDX_MGMTQ);
+            hw_beq_idx = mmio_read32(mmio + RTK_PCI_TXBD_IDX_BEQ);
+            coex_set_pta_mode(mmio, 0);
         }
     }
 
     let ssid_dbg = core::str::from_utf8(&req.ssid[..ssid_len]).unwrap_or("?");
     kprintln!(
-        "[wifi] connect '{}': ch={} sec={} gc={:#04x} auth={} assoc={} (st={}) m1={} m3={} gtk={} ccmp={}",
+        "[wifi] connect '{}': ch={} ant={:#06x} sec={} gc={:#04x} auth={}({:#x}) assoc={}({:#x}) m1={} m3={} gtk={} ccmp={} mgq={:#010x} beq={:#010x}",
         ssid_dbg,
         target_ch,
+        used_ant_btg,
         target_sec,
         group_cipher,
         auth_ok,
+        auth_status,
         assoc_ok,
         assoc_status,
         m1_seen,
         m3_seen,
         gtk_ok,
-        ccmp_ok
+        ccmp_ok,
+        hw_mgq_idx,
+        hw_beq_idx
     );
 
     {
